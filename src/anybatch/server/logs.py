@@ -1,0 +1,133 @@
+"""Logging of the server: one JSON object per line on stdout.
+
+Lines of anybatch (structlog) and of libraries (standard logging: uvicorn,
+ultralytics) take the same path, so the stream stays parseable::
+
+    structlog.get_logger().info(...) ──┐
+                                       ├─> shared processors ──> renderer ──> stdout
+    logging.getLogger("uvicorn") ──────┘
+
+Exception messages may quote a client's input, so they appear only at debug
+level. The types and the stack are always there.
+"""
+
+import logging
+import sys
+import traceback
+from collections.abc import MutableMapping
+from enum import StrEnum
+from typing import cast
+
+import structlog
+from structlog.typing import ExcInfo, Processor
+
+
+class LogLevel(StrEnum):
+    """Least severe level that is written."""
+
+    DEBUG = "debug"
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+
+
+class LogFormat(StrEnum):
+    """How a line looks: JSON for machines, console for people."""
+
+    JSON = "json"
+    CONSOLE = "console"
+
+
+def configure_logging(level: LogLevel, log_format: LogFormat) -> None:
+    """Send all logs of the process to stdout in one format.
+
+    Parameters
+    ----------
+    level : LogLevel
+        Least severe level to write.
+    log_format : LogFormat
+        Rendering of a line.
+    """
+    is_json = log_format is LogFormat.JSON
+    shared: list[Processor] = [
+        structlog.contextvars.merge_contextvars,
+        structlog.stdlib.add_log_level,
+        structlog.processors.TimeStamper(fmt="iso", utc=True, key="ts" if is_json else "timestamp"),
+    ]
+    renderer: list[Processor] = [structlog.dev.ConsoleRenderer()]
+    if is_json:
+        shows_messages = level is LogLevel.DEBUG
+
+        def add_exception(
+            logger: object, method: str, event: MutableMapping[str, object]
+        ) -> MutableMapping[str, object]:
+            """Replace ``exc_info`` with a text field.
+
+            Parameters
+            ----------
+            logger : object
+                Unused; part of the processor interface.
+            method : str
+                Unused; part of the processor interface.
+            event : MutableMapping[str, object]
+                Fields of the line.
+
+            Returns
+            -------
+            MutableMapping[str, object]
+                The same fields with ``exception`` instead of ``exc_info``.
+            """
+            exc_info = event.pop("exc_info", None)
+            error = exc_info if isinstance(exc_info, BaseException) else None
+            if error is None and exc_info:
+                error = cast(ExcInfo, exc_info if isinstance(exc_info, tuple) else sys.exc_info())[1]
+            if error is not None:
+                event["exception"] = format_exception(error, with_messages=shows_messages)
+            return event
+
+        renderer = [add_exception, structlog.processors.JSONRenderer(ensure_ascii=False, default=str)]
+
+    structlog.configure(
+        processors=[*shared, structlog.stdlib.ProcessorFormatter.wrap_for_formatter],
+        wrapper_class=structlog.make_filtering_bound_logger(level.value),
+        logger_factory=structlog.stdlib.LoggerFactory(),
+    )
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(
+        structlog.stdlib.ProcessorFormatter(
+            foreign_pre_chain=shared,
+            processors=[structlog.stdlib.ProcessorFormatter.remove_processors_meta, *renderer],
+        )
+    )
+    root = logging.getLogger()
+    root.handlers = [handler]
+    # Libraries are noisy at debug level, and Pillow logs image metadata.
+    root.setLevel(max(logging.INFO, logging.getLevelNamesMapping()[level.name]))
+    logging.getLogger("anybatch").setLevel(level.name)
+    logging.captureWarnings(True)
+
+
+def format_exception(error: BaseException, *, with_messages: bool) -> str:
+    """Render an exception and its causes.
+
+    Parameters
+    ----------
+    error : BaseException
+        Exception to render.
+    with_messages : bool
+        Whether to include messages, which may quote a client's input.
+
+    Returns
+    -------
+    str
+        Python's own format; without messages, a type name takes their place.
+    """
+    if with_messages:
+        return "".join(traceback.format_exception(error))
+    parts: list[str] = []
+    current: BaseException | None = error
+    while current is not None:
+        frames = "".join(traceback.format_tb(current.__traceback__))
+        parts.append(f"{frames}{type(current).__name__}")
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+    return "\n\nCaused by:\n\n".join(parts)

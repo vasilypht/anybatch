@@ -1,0 +1,604 @@
+"""The HTTP API, in the style of OpenAI's: ``model`` and ``input`` in, ``data`` out.
+
+One server runs one model, so there is one inference endpoint, named after the
+model's task. It reads its body by hand instead of declaring a schema, because
+the same path takes JSON and file uploads; the documentation at ``/docs`` is
+generated from the model's types.
+"""
+
+import asyncio
+import hmac
+import random
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, is_dataclass
+
+import structlog
+from fastapi import FastAPI, Request, Response
+from fastapi.openapi.utils import get_openapi
+from pydantic import BaseModel
+from pydantic_core import to_json
+from starlette.exceptions import HTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from anybatch.context import RequestContext
+from anybatch.engine import Engine
+from anybatch.errors import (
+    AnyBatchError,
+    EngineStoppedError,
+    InvalidInputError,
+    OverloadedError,
+    RequestTimeoutError,
+)
+from anybatch.model import InputT, ParamsT
+from anybatch.server.metrics import ServerMetrics
+from anybatch.server.requests import RESERVED_FIELDS, read_request
+
+# "object" of each entry in "data"; a task that is not here uses its own name.
+_OBJECT_NAMES = {
+    "detect": "detection",
+    "segment": "segmentation",
+    "classify": "classification",
+    "predict": "prediction",
+}
+_ERROR_STATUS: Mapping[type[AnyBatchError], int] = {
+    InvalidInputError: 400,
+    OverloadedError: 429,
+    EngineStoppedError: 503,
+    RequestTimeoutError: 504,
+}
+_ERROR_TYPES = {429: "rate_limit_error", 504: "timeout_error"}
+_CLIENT_CLOSED = 499
+
+_logger = structlog.get_logger("anybatch.server")
+
+
+@dataclass(frozen=True, slots=True)
+class ServerSettings:
+    """Settings of the HTTP layer; the engine has its own.
+
+    Attributes
+    ----------
+    model_name : str
+        Name clients use for the model.
+    api_key : str | None
+        Key required for ``/v1``; ``None`` leaves the API open.
+    max_body_bytes : int
+        Larger requests are rejected with 413.
+    access_log_sample : float
+        Share of successful requests to log, from 0 to 1. Failed and slow
+        requests are always logged.
+    slow_request_seconds : float
+        Requests at least this long count as slow.
+    """
+
+    model_name: str
+    api_key: str | None = None
+    max_body_bytes: int = 64 * 1024 * 1024
+    access_log_sample: float = 0.01
+    slow_request_seconds: float = 1.0
+
+
+class _BodyLimit:
+    """Middleware that stops reading a body once it is too large.
+
+    It counts the bytes received, because ``Content-Length`` may be missing.
+
+    Parameters
+    ----------
+    app : ASGIApp
+        Application to protect.
+    max_bytes : int
+        Largest body allowed.
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self._app: ASGIApp = app
+        self._max_bytes: int = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Handle one connection.
+
+        Parameters
+        ----------
+        scope : Scope
+            Connection details.
+        receive : Receive
+            Source of messages.
+        send : Send
+            Sink for messages.
+        """
+        received = 0
+
+        async def limited_receive() -> Message:
+            """Pass a message on, counting its body.
+
+            Returns
+            -------
+            Message
+                The next message.
+
+            Raises
+            ------
+            HTTPException
+                With status 413, if the body is too large.
+            """
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self._max_bytes:
+                raise HTTPException(413, f"The request is larger than {self._max_bytes} bytes.")
+            return message
+
+        await self._app(scope, limited_receive, send)
+
+
+def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metrics: ServerMetrics) -> FastAPI:
+    """Build the application; it starts and stops the engine with itself.
+
+    Parameters
+    ----------
+    engine : Engine[InputT, ParamsT]
+        Engine that is not started yet.
+    settings : ServerSettings
+        HTTP settings.
+    metrics : ServerMetrics
+        Metrics to serve. Pass ``metrics.record_batch`` to the engine as
+        ``on_batch`` to have batches counted.
+
+    Returns
+    -------
+    FastAPI
+        Application for an ASGI server.
+
+    Raises
+    ------
+    TypeError
+        If the model has a parameter that the API reserves, such as ``input``.
+    """
+    model = engine.model
+    clash = RESERVED_FIELDS & model.params_type.model_fields.keys()
+    if clash:
+        raise TypeError(f"{model.params_type.__name__} uses names reserved by the API: {sorted(clash)}.")
+    metrics.running.set_function(lambda: engine.running_requests)
+    metrics.waiting.set_function(lambda: engine.waiting_requests)
+    started_at = int(time.time())
+    path = f"/v1/{model.task}"
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+        """Keep the engine running while the server is.
+
+        Parameters
+        ----------
+        app : FastAPI
+            The application.
+
+        Yields
+        ------
+        None
+            Nothing.
+        """
+        async with engine:
+            yield
+
+    app = FastAPI(title=f"anybatch: {settings.model_name}", lifespan=lifespan)
+    app.add_middleware(_BodyLimit, max_bytes=settings.max_body_bytes)
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException) -> Response:
+        """Give errors of the framework, such as 404, the common shape.
+
+        Parameters
+        ----------
+        request : Request
+            Failed request.
+        exc : HTTPException
+            The error.
+
+        Returns
+        -------
+        Response
+            JSON error.
+        """
+        return _error_response(exc.status_code, str(exc.detail))
+
+    @app.get("/health", tags=["service"])
+    async def health() -> Response:
+        """Report whether the model accepts requests.
+
+        Returns
+        -------
+        Response
+            Status 200, or 503 while the server stops.
+        """
+        return _json_response({"status": "ok"} if engine.is_running else {"status": "stopping"}, _health_status(engine))
+
+    @app.get("/metrics", tags=["service"])
+    async def prometheus() -> Response:
+        """Serve metrics in the Prometheus format.
+
+        Returns
+        -------
+        Response
+            Plain text.
+        """
+        return Response(metrics.render(), media_type="text/plain; version=0.0.4")
+
+    @app.get("/v1/models", tags=["inference"])
+    async def models(request: Request) -> Response:
+        """List the model of this server.
+
+        Parameters
+        ----------
+        request : Request
+            Incoming request.
+
+        Returns
+        -------
+        Response
+            A list with one model.
+        """
+        if not _is_authorized(request, settings.api_key):
+            return _error_response(401, "Invalid API key.")
+        entry = {
+            "id": settings.model_name,
+            "object": "model",
+            "created": started_at,
+            "owned_by": "anybatch",
+            "task": model.task,
+        }
+        return _json_response({"object": "list", "data": [entry]})
+
+    async def infer(request: Request) -> Response:
+        """Run the model on one or more inputs.
+
+        Parameters
+        ----------
+        request : Request
+            Incoming request.
+
+        Returns
+        -------
+        Response
+            Results in ``data``, or an error.
+        """
+        began = time.monotonic()
+        record = engine.new_request()
+        inputs = 0
+        failure: Exception | None = None
+        try:
+            if not _is_authorized(request, settings.api_key):
+                raise HTTPException(401, "Invalid API key.")
+            parsed = await read_request(request, engine.parser)
+            inputs = len(parsed.inputs)
+            if parsed.model not in (None, settings.model_name):
+                raise HTTPException(404, f"Model {parsed.model!r} is not served here; use {settings.model_name!r}.")
+            outputs = await _unless_disconnected(
+                request, engine.infer_many(parsed.inputs, parsed.params, request=record)
+            )
+            if outputs is None:
+                response = Response(status_code=_CLIENT_CLOSED)
+            else:
+                body = {
+                    "id": record.request_id,
+                    "object": "list",
+                    "created": int(time.time()),
+                    "model": settings.model_name,
+                    "data": [_data_entry(index, model.task, output) for index, output in enumerate(outputs)],
+                    "timings": _timings(record, time.monotonic() - began),
+                }
+                response = _json_response(body)
+        except HTTPException as exc:
+            response = _error_response(exc.status_code, str(exc.detail))
+        except tuple(_ERROR_STATUS) as exc:
+            failure = exc
+            status = next(status for kind, status in _ERROR_STATUS.items() if isinstance(exc, kind))
+            response = _error_response(status, str(exc))
+        except Exception as exc:
+            # The client learns that it is our fault and the id to report; the
+            # details are in the log.
+            failure = exc
+            response = _error_response(500, f"The model failed; request id {record.request_id}.")
+        _report(record, response.status_code, inputs, time.monotonic() - began, failure)
+        return response
+
+    def _report(record: RequestContext, status: int, inputs: int, seconds: float, failure: Exception | None) -> None:
+        """Count a finished request and log it unless it is routine.
+
+        Parameters
+        ----------
+        record : RequestContext
+            Timings of the request.
+        status : int
+            HTTP status sent.
+        inputs : int
+            Number of inputs, 0 if the body was not read.
+        seconds : float
+            Total time.
+        failure : Exception | None
+            What went wrong in the engine or the model.
+        """
+        metrics.requests.labels(str(status)).inc()
+        metrics.duration.observe(seconds)
+        if record.decode_seconds:
+            metrics.decode.observe(record.decode_seconds)
+        is_routine = status == 200 and seconds < settings.slow_request_seconds
+        if is_routine and random.random() >= settings.access_log_sample:
+            return
+        fields: dict[str, object] = {
+            "request_id": record.request_id,
+            "model": settings.model_name,
+            "status": status,
+            "inputs": inputs,
+            **_timings(record, seconds),
+        }
+        if status == 500:
+            _logger.error("request_failed", exc_info=failure, **fields)
+        elif status in (429, 503, 504):
+            _logger.warning("request_finished", error=type(failure).__name__, **fields)
+        else:
+            _logger.info("request_finished", **fields)
+
+    app.add_api_route(path, infer, methods=["POST"], tags=["inference"], response_class=Response)
+
+    def openapi() -> dict[str, object]:
+        """Describe the API, with the body derived from the model's types.
+
+        Returns
+        -------
+        dict[str, object]
+            OpenAPI document.
+        """
+        if app.openapi_schema is None:
+            schema = get_openapi(title=app.title, version="1", routes=app.routes)
+            references = "#/components/schemas/{model}"
+            params = model.params_type.model_json_schema(ref_template=references)
+            one_input = dict(engine.parser.json_schema)
+            definitions = schema.setdefault("components", {}).setdefault("schemas", {})
+            for part in (params, one_input):
+                definitions.update(part.pop("$defs", {}))
+            schema["paths"][path]["post"]["requestBody"] = _request_body(settings.model_name, one_input, params)
+            app.openapi_schema = schema
+        return app.openapi_schema
+
+    app.openapi = openapi
+    return app
+
+
+def _health_status(engine: Engine[InputT, ParamsT]) -> int:
+    """Choose the status of the health check.
+
+    Parameters
+    ----------
+    engine : Engine[InputT, ParamsT]
+        Engine to check.
+
+    Returns
+    -------
+    int
+        200 if it accepts requests, otherwise 503.
+    """
+    return 200 if engine.is_running else 503
+
+
+async def _unless_disconnected[T](request: Request, work: Awaitable[T]) -> T | None:
+    """Wait for work, but cancel it when the client goes away.
+
+    Under load, clients that gave up would otherwise keep the model busy.
+
+    Parameters
+    ----------
+    request : Request
+        Request whose body has been read, so only a disconnect can follow.
+    work : Awaitable[T]
+        What to wait for.
+
+    Returns
+    -------
+    T | None
+        The result, or ``None`` if the client disconnected first.
+    """
+
+    async def disconnected() -> None:
+        """Return once the client has closed the connection."""
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    working = asyncio.ensure_future(work)
+    watching = asyncio.create_task(disconnected())
+    try:
+        _ = await asyncio.wait({working, watching}, return_when=asyncio.FIRST_COMPLETED)
+        return working.result() if working.done() else None
+    finally:
+        _ = working.cancel()
+        _ = watching.cancel()
+        _ = await asyncio.gather(working, watching, return_exceptions=True)
+
+
+def _is_authorized(request: Request, api_key: str | None) -> bool:
+    """Check the ``Authorization: Bearer`` header.
+
+    Parameters
+    ----------
+    request : Request
+        Incoming request.
+    api_key : str | None
+        Expected key; ``None`` accepts everyone.
+
+    Returns
+    -------
+    bool
+        Whether the request may proceed.
+    """
+    if api_key is None:
+        return True
+    expected = f"Bearer {api_key}".encode()
+    return hmac.compare_digest(request.headers.get("authorization", "").encode(), expected)
+
+
+def _data_entry(index: int, task: str, output: object) -> dict[str, object]:
+    """Wrap one output of the model for the ``data`` list.
+
+    Parameters
+    ----------
+    index : int
+        Position of the input in the request.
+    task : str
+        Task of the model.
+    output : object
+        What ``Model.run`` returned.
+
+    Returns
+    -------
+    dict[str, object]
+        Fields of a dict, dataclass, or pydantic model side by side with
+        ``index`` and ``object``; any other value under ``output``.
+    """
+    if isinstance(output, BaseModel):
+        fields: Mapping[str, object] = output.model_dump()
+    elif is_dataclass(output) and not isinstance(output, type):
+        fields = {name: getattr(output, name) for name in output.__dataclass_fields__}
+    elif isinstance(output, Mapping):
+        fields = output
+    else:
+        fields = {"output": output}
+    head = {"index": index, "object": _OBJECT_NAMES.get(task, task)}
+    return {**head, **fields, **head}
+
+
+def _timings(record: RequestContext, total_seconds: float) -> dict[str, object]:
+    """Summarize where the time of a request went.
+
+    Parameters
+    ----------
+    record : RequestContext
+        Timings of the request.
+    total_seconds : float
+        Time since the request arrived.
+
+    Returns
+    -------
+    dict[str, object]
+        Milliseconds. ``queue_ms`` and ``infer_ms`` are summed over stages.
+    """
+    return {
+        "decode_ms": round(record.decode_seconds * 1000, 2),
+        "queue_ms": round(sum(stage.queue_seconds for stage in record.stages.values()) * 1000, 2),
+        "infer_ms": round(sum(stage.infer_seconds for stage in record.stages.values()) * 1000, 2),
+        "total_ms": round(total_seconds * 1000, 2),
+    }
+
+
+def _json_response(body: object, status: int = 200) -> Response:
+    """Serialize a body, NumPy arrays and scalars included.
+
+    Parameters
+    ----------
+    body : object
+        Data to send.
+    status : int
+        HTTP status.
+
+    Returns
+    -------
+    Response
+        JSON response; NaN and infinity become ``null``.
+    """
+    return Response(to_json(body, fallback=_to_plain, inf_nan_mode="null"), status, media_type="application/json")
+
+
+def _to_plain(value: object) -> object:
+    """Convert a value that JSON does not know.
+
+    Parameters
+    ----------
+    value : object
+        NumPy array or scalar, or a tensor of any framework.
+
+    Returns
+    -------
+    object
+        Lists and numbers.
+
+    Raises
+    ------
+    TypeError
+        If the value has no ``tolist`` method.
+    """
+    to_list: Callable[[], object] | None = getattr(value, "tolist", None)
+    if to_list is None:
+        raise TypeError(f"Cannot send a {type(value).__name__} as JSON; return dicts, lists, numbers, or arrays.")
+    return to_list()
+
+
+def _error_response(status: int, message: str) -> Response:
+    """Build an error in OpenAI's format.
+
+    Parameters
+    ----------
+    status : int
+        HTTP status.
+    message : str
+        Explanation for the client.
+
+    Returns
+    -------
+    Response
+        JSON response.
+    """
+    kind = _ERROR_TYPES.get(status) or ("server_error" if status >= 500 else "invalid_request_error")
+    response = _json_response({"error": {"message": message, "type": kind, "code": status}}, status)
+    if status == 429:
+        response.headers["Retry-After"] = "1"
+    return response
+
+
+def _request_body(model_name: str, one_input: Mapping[str, object], params: Mapping[str, object]) -> dict[str, object]:
+    """Describe the body of an inference request for OpenAPI.
+
+    Parameters
+    ----------
+    model_name : str
+        Served name, shown as an example.
+    one_input : Mapping[str, object]
+        Schema of one input.
+    params : Mapping[str, object]
+        Schema of the model's parameter class.
+
+    Returns
+    -------
+    dict[str, object]
+        ``requestBody`` with a JSON and a multipart variant.
+    """
+    fields = params.get("properties")
+    properties = dict(fields) if isinstance(fields, Mapping) else {}
+    names = params.get("required")
+    required = list(names) if isinstance(names, list) else []
+    model_field = {"type": "string", "example": model_name}
+
+    def body(name: str, schema: object) -> dict[str, object]:
+        """Describe one variant of the body.
+
+        Parameters
+        ----------
+        name : str
+            Field that carries the inputs.
+        schema : object
+            Its schema.
+
+        Returns
+        -------
+        dict[str, object]
+            Media type object.
+        """
+        content = {"model": model_field, name: schema, **properties}
+        return {"schema": {"type": "object", "properties": content, "required": [name, *required]}}
+
+    many_inputs = {"anyOf": [one_input, {"type": "array", "items": one_input}]}
+    files = {"type": "array", "items": {"type": "string", "format": "binary"}}
+    return {
+        "required": True,
+        "content": {"application/json": body("input", many_inputs), "multipart/form-data": body("file", files)},
+    }

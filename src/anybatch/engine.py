@@ -5,7 +5,7 @@ It uses three kinds of threads::
 
     event loop     requests, queues, batch composition, Model.run
     model thread   Model.load and every batched method, one batch at a time
-    CPU pool       Model.offload
+    CPU pool       decoding of inputs, Model.offload
 
 Weights are loaded in the thread that uses them because some runtimes tie
 state to it, and a single thread means model code needs no locks.
@@ -14,7 +14,7 @@ state to it, and a single thread means model code needs no locks.
 import asyncio
 import os
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
@@ -25,9 +25,10 @@ from typing import Generic, Self, cast
 import structlog
 from pydantic import ValidationError
 
-from anybatch.batcher import BatchConfig, Batcher
+from anybatch.batcher import BatchConfig, Batcher, BatchReport
 from anybatch.context import RequestContext, StageTiming, current_request
 from anybatch.errors import EngineStoppedError, InvalidInputError, OverloadedError, RequestTimeoutError
+from anybatch.inputs import InputParser, build_parser, describe_problems
 from anybatch.model import InputT, Model, ParamsT, attach_runtime, check_runnable
 
 _logger = structlog.get_logger(__name__)
@@ -45,7 +46,7 @@ class _State(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class InferenceResult:
-    """Result of one request.
+    """Result of one input.
 
     Attributes
     ----------
@@ -75,14 +76,20 @@ class Engine(Generic[InputT, ParamsT]):
     batch_configs : Mapping[str, BatchConfig] | None
         Limits that replace the ones in ``@batched``, by stage name.
     max_pending : int
-        Most unfinished requests; further ones get :class:`OverloadedError`.
+        Most unfinished inputs; further ones get :class:`OverloadedError`.
         Kept small on purpose: a longer queue adds latency, not throughput.
     timeout_seconds : float
         Time limit of a request, waiting included.
     drain_seconds : float
         How long :meth:`stop` lets unfinished requests complete.
     cpu_workers : int | None
-        Threads for ``Model.offload``. By default one per CPU core.
+        Threads for decoding and ``Model.offload``. By default one per core.
+    max_decoded : int | None
+        Most decoded inputs in memory; the rest wait encoded. A 12-megapixel
+        photo takes 36 MB decoded. By default 64, or two full batches if that
+        is more.
+    on_batch : Callable[[BatchReport], None] | None
+        Called on the event loop after every batch, for metrics.
 
     Raises
     ------
@@ -117,6 +124,8 @@ class Engine(Generic[InputT, ParamsT]):
         timeout_seconds: float = 60.0,
         drain_seconds: float = 30.0,
         cpu_workers: int | None = None,
+        max_decoded: int | None = None,
+        on_batch: Callable[[BatchReport], None] | None = None,
     ) -> None:
         check_runnable(model)
         if max_pending < 1:
@@ -133,8 +142,13 @@ class Engine(Generic[InputT, ParamsT]):
         self._timeout_seconds: float = timeout_seconds
         self._drain_seconds: float = drain_seconds
         self._cpu_workers: int = cpu_workers or os.cpu_count() or 1
+        self._on_batch: Callable[[BatchReport], None] | None = on_batch
+        self._parser = build_parser(model.input_type)
+        largest_batch = max((self._config(name).max_batch_size for name in model.stages()), default=1)
+        self._decode_slots: asyncio.Semaphore = asyncio.Semaphore(max_decoded or max(64, 2 * largest_batch))
         self._state: _State = _State.NEW
         self._pending: int = 0
+        self._requests: set[RequestContext] = set()
         self._idle: asyncio.Event = asyncio.Event()
         self._batchers: dict[str, Batcher[object, object]] = {}
         self._model_thread: ThreadPoolExecutor | None = None
@@ -142,8 +156,33 @@ class Engine(Generic[InputT, ParamsT]):
 
     @property
     def pending(self) -> int:
-        """Number of admitted requests that have not finished."""
+        """Number of admitted inputs that have not finished."""
         return self._pending
+
+    @property
+    def model(self) -> Model[InputT, ParamsT]:
+        """The model this engine runs."""
+        return self._model
+
+    @property
+    def parser(self) -> InputParser:
+        """How the model's inputs are read."""
+        return self._parser
+
+    @property
+    def is_running(self) -> bool:
+        """Whether the engine accepts requests."""
+        return self._state is _State.RUNNING
+
+    @property
+    def waiting_requests(self) -> int:
+        """Number of admitted requests none of whose items has reached the model."""
+        return sum(not request.has_reached_model for request in self._requests)
+
+    @property
+    def running_requests(self) -> int:
+        """Number of admitted requests whose first batch has started."""
+        return len(self._requests) - self.waiting_requests
 
     async def __aenter__(self) -> Self:
         """Start the engine.
@@ -203,9 +242,10 @@ class Engine(Generic[InputT, ParamsT]):
             self._batchers[name] = Batcher(
                 name,
                 self._batch_runner(name),
-                config=self._batch_configs.get(name, method.config),
+                config=self._config(name),
                 key=method.key,
                 slot=slot,
+                on_batch=self._on_batch,
             )
             self._batchers[name].start()
         self._state = _State.RUNNING
@@ -248,9 +288,9 @@ class Engine(Generic[InputT, ParamsT]):
         *,
         request_id: str | None = None,
     ) -> InferenceResult:
-        """Run one request through the model.
+        """Run one input through the model.
 
-        Cancelling the call drops the request's items that have not started.
+        A shortcut for :meth:`infer_many`, which describes the errors.
 
         Parameters
         ----------
@@ -266,13 +306,60 @@ class Engine(Generic[InputT, ParamsT]):
         -------
         InferenceResult
             The model's output with timings.
+        """
+        request = self.new_request(request_id)
+        (output,) = await self.infer_many([item], params, request=request)
+        return InferenceResult(output=output, request_id=request.request_id, stages=request.stages)
+
+    def new_request(self, request_id: str | None = None) -> RequestContext:
+        """Create the record that collects a request's timings.
+
+        Parameters
+        ----------
+        request_id : str | None
+            Id for logs; generated when missing.
+
+        Returns
+        -------
+        RequestContext
+            Pass it to :meth:`infer_many` and read it afterwards, even when
+            the request failed.
+        """
+        return RequestContext(request_id or f"{self._model.task}-{uuid.uuid4().hex}")
+
+    async def infer_many(
+        self,
+        inputs: Sequence[object],
+        params: Mapping[str, object] | None = None,
+        *,
+        request: RequestContext | None = None,
+    ) -> list[object]:
+        """Run the inputs of one request, which succeed or fail together.
+
+        Cancelling the call drops the items that have not started.
+
+        Parameters
+        ----------
+        inputs : Sequence[object]
+            Raw inputs as a client sent them, such as the bytes of an image
+            file, or ready values of the model's input type.
+        params : Mapping[str, object] | None
+            Request parameters, shared by all inputs.
+        request : RequestContext | None
+            Record from :meth:`new_request`; created when missing.
+
+        Returns
+        -------
+        list[object]
+            Outputs of ``Model.run`` in the order of `inputs`.
 
         Raises
         ------
         InvalidInputError
-            If a parameter is unknown or invalid, or the model rejects the input.
+            If there are more inputs than ``max_pending``, a parameter is
+            unknown or invalid, or an input is rejected.
         OverloadedError
-            If ``max_pending`` requests are already unfinished.
+            If the inputs do not fit under ``max_pending`` now.
         RequestTimeoutError
             If the request takes longer than ``timeout_seconds``.
         EngineStoppedError
@@ -283,15 +370,20 @@ class Engine(Generic[InputT, ParamsT]):
         if self._state is not _State.RUNNING:
             raise EngineStoppedError(f"The engine is {self._state}.")
         validated = self._validate(params)
-        if self._pending >= self._max_pending:
-            raise OverloadedError(f"{self._pending} requests are already in progress; retry later.")
-        request = RequestContext(request_id or f"{self._model.task}-{uuid.uuid4().hex}")
-        self._pending += 1
+        if not inputs:
+            return []
+        if len(inputs) > self._max_pending:
+            raise InvalidInputError(f"A request may have at most {self._max_pending} inputs, got {len(inputs)}.")
+        if self._pending + len(inputs) > self._max_pending:
+            raise OverloadedError(f"{self._pending} inputs are already in progress; retry later.")
+        request = request or self.new_request()
+        self._pending += len(inputs)
+        self._requests.add(request)
         token = current_request.set(request)
         limit = asyncio.timeout(self._timeout_seconds)
         try:
             async with limit:
-                output = await self._model.run(item, validated)
+                return await self._run_all(inputs, validated, request)
         except TimeoutError as exc:
             # The model may raise its own TimeoutError; that one is not ours.
             if not limit.expired():
@@ -299,10 +391,10 @@ class Engine(Generic[InputT, ParamsT]):
             raise RequestTimeoutError(f"The request exceeded {self._timeout_seconds:g} s.") from exc
         finally:
             current_request.reset(token)
-            self._pending -= 1
+            self._requests.discard(request)
+            self._pending -= len(inputs)
             if not self._pending:
                 self._idle.set()
-        return InferenceResult(output=output, request_id=request.request_id, stages=request.stages)
 
     # --- services for the model, see ModelRuntime ---
 
@@ -347,6 +439,83 @@ class Engine(Generic[InputT, ParamsT]):
 
     # --- internals ---
 
+    def _config(self, stage: str) -> BatchConfig:
+        """Return the limits in effect for a stage.
+
+        Parameters
+        ----------
+        stage : str
+            Name of a batched method.
+
+        Returns
+        -------
+        BatchConfig
+            The override passed to the engine, or the method's own limits.
+        """
+        return self._batch_configs.get(stage) or self._model.stages()[stage].config
+
+    async def _run_all(self, inputs: Sequence[object], params: ParamsT, request: RequestContext) -> list[object]:
+        """Run every input of a request concurrently.
+
+        Parameters
+        ----------
+        inputs : Sequence[object]
+            Raw inputs.
+        params : ParamsT
+            Validated parameters.
+        request : RequestContext
+            Record of the request.
+
+        Returns
+        -------
+        list[object]
+            Outputs in the order of `inputs`.
+        """
+        tasks = [asyncio.create_task(self._run_one(item, params, request)) for item in inputs]
+        try:
+            _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+            for index, task in enumerate(tasks):
+                if not task.done() or not (error := task.exception()):
+                    continue
+                if isinstance(error, InvalidInputError) and len(tasks) > 1:
+                    raise InvalidInputError(f"input[{index}]: {error}") from error
+                raise error
+            return [task.result() for task in tasks]
+        finally:
+            # After a failure, a timeout, or a disconnect the others are of no
+            # use. Wait for them, so that nothing outlives the request.
+            for task in tasks:
+                _ = task.cancel()
+            _ = await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _run_one(self, raw: object, params: ParamsT, request: RequestContext) -> object:
+        """Read one input and pass it to the model.
+
+        Parameters
+        ----------
+        raw : object
+            Raw input.
+        params : ParamsT
+            Validated parameters.
+        request : RequestContext
+            Record of the request.
+
+        Returns
+        -------
+        object
+            Output of ``Model.run``.
+        """
+        if not self._parser.is_heavy:
+            return await self._model.run(cast(InputT, self._parser.parse(raw)), params)
+        # The slot is held until the model is done, because that is how long
+        # the decoded input stays in memory.
+        async with self._decode_slots:
+            loop = asyncio.get_running_loop()
+            started_at = loop.time()
+            item = await self.offload(lambda: self._parser.parse(raw))
+            request.decode_seconds += loop.time() - started_at
+            return await self._model.run(cast(InputT, item), params)
+
     def _validate(self, params: Mapping[str, object] | None) -> ParamsT:
         """Check request parameters against the model's parameter class.
 
@@ -369,10 +538,7 @@ class Engine(Generic[InputT, ParamsT]):
         try:
             validated = self._model.params_type.model_validate(dict(params or {}))
         except ValidationError as exc:
-            problems = "; ".join(
-                f"{'.'.join(map(str, error['loc'])) or 'parameters'}: {error['msg']}" for error in exc.errors()
-            )
-            raise InvalidInputError(f"Invalid parameters: {problems}") from exc
+            raise InvalidInputError(f"Invalid parameters: {describe_problems(exc)}") from exc
         # params_type comes from the same class argument as ParamsT.
         return cast(ParamsT, validated)
 

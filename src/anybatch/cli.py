@@ -1,0 +1,142 @@
+"""Command line: ``anybatch serve <model>``."""
+
+from importlib.metadata import version
+from typing import Annotated
+
+import typer
+import uvicorn
+
+from anybatch.batcher import BatchConfig
+from anybatch.engine import Engine
+from anybatch.errors import AnyBatchError
+from anybatch.loading import ModelLoadError, create_model, find_model, parse_options
+from anybatch.model import Model
+from anybatch.server.app import ServerSettings, create_app
+from anybatch.server.logs import LogFormat, LogLevel, configure_logging
+from anybatch.server.metrics import ServerMetrics
+
+app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False)
+
+
+@app.callback()
+def main() -> None:
+    """Serve models that are not LLMs, batching concurrent requests."""
+
+
+@app.command("version")
+def show_version() -> None:
+    """Print the installed version."""
+    typer.echo(version("anybatch"))
+
+
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def serve(
+    context: typer.Context,
+    model: Annotated[str, typer.Argument(help="Model class: file.py:Class or package.module:Class.")],
+    host: Annotated[str, typer.Option(help="Address to listen on; 0.0.0.0 for all.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port to listen on.")] = 8000,
+    served_model_name: Annotated[str | None, typer.Option(help="Name in the API. Default: the class name.")] = None,
+    api_key: Annotated[
+        str | None, typer.Option(envvar="ANYBATCH_API_KEY", help="Require this key for /v1.", show_envvar=True)
+    ] = None,
+    max_batch_size: Annotated[
+        list[str] | None, typer.Option(help="N for all stages or STAGE=N for one; repeatable.")
+    ] = None,
+    max_wait_ms: Annotated[
+        list[str] | None, typer.Option(help="MS for all stages or STAGE=MS for one; repeatable.")
+    ] = None,
+    max_pending: Annotated[int, typer.Option(min=1, help="Unfinished inputs before answering 429.")] = 256,
+    timeout: Annotated[float, typer.Option(min=0.001, help="Seconds before answering 504.")] = 60.0,
+    max_decoded: Annotated[int | None, typer.Option(min=1, help="Decoded images kept in memory.")] = None,
+    max_body_mb: Annotated[int, typer.Option(min=1, help="Largest request, in MB.")] = 64,
+    cpu_workers: Annotated[int | None, typer.Option(min=1, help="Threads for decoding. Default: CPU cores.")] = None,
+    log_level: Annotated[LogLevel, typer.Option(help="debug also logs every batch.")] = LogLevel.INFO,
+    log_format: Annotated[LogFormat, typer.Option(help="json or console.")] = LogFormat.JSON,
+    access_log_sample: Annotated[float, typer.Option(min=0, max=1, help="Share of successful requests to log.")] = 0.01,
+    slow_request_ms: Annotated[float, typer.Option(min=0, help="Always log requests this slow.")] = 1000,
+) -> None:
+    """Serve one model over HTTP.
+
+    Options that are not listed here go to the model: `--weights best.pt`
+    becomes the `weights` argument of its __init__.
+    """  # noqa: DOC101, DOC103
+    # The rules are off because Typer prints the docstring as the command's
+    # help, and each option already documents itself.
+    try:
+        model_class = find_model(model)
+        instance = create_model(model_class, parse_options(context.args))
+        metrics = ServerMetrics()
+        engine = Engine(
+            instance,
+            batch_configs=_batch_configs(instance, max_batch_size or [], max_wait_ms or []),
+            max_pending=max_pending,
+            timeout_seconds=timeout,
+            cpu_workers=cpu_workers,
+            max_decoded=max_decoded,
+            on_batch=metrics.record_batch,
+        )
+        settings = ServerSettings(
+            model_name=served_model_name or model_class.__name__,
+            api_key=api_key,
+            max_body_bytes=max_body_mb * 1024 * 1024,
+            access_log_sample=access_log_sample,
+            slow_request_seconds=slow_request_ms / 1000,
+        )
+        server = create_app(engine, settings, metrics)
+    except (AnyBatchError, TypeError, ValueError) as exc:
+        if log_level is LogLevel.DEBUG:
+            raise
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    configure_logging(log_level, log_format)
+    # Uvicorn's own access log is off: ours has the timings and the sampling.
+    # Not uvloop: its clock ticks once per millisecond, which hides the timings
+    # of fast models, and it was no faster here (3350 against 3815 requests per
+    # second for a no-op model, 100 clients, 2 cores).
+    uvicorn.run(server, host=host, port=port, loop="asyncio", log_config=None, access_log=False)
+
+
+def _batch_configs(model: Model[object], sizes: list[str], waits: list[str]) -> dict[str, BatchConfig]:
+    """Combine the limits from the command line with those of the model.
+
+    Parameters
+    ----------
+    model : Model[object]
+        Model whose stages to configure.
+    sizes : list[str]
+        Values of ``--max-batch-size``.
+    waits : list[str]
+        Values of ``--max-wait-ms``.
+
+    Returns
+    -------
+    dict[str, BatchConfig]
+        Limits of every stage.
+
+    Raises
+    ------
+    ModelLoadError
+        If a value is malformed or names a stage the model does not have.
+    """
+    stages = model.stages()
+    size_by_stage = {name: float(stage.config.max_batch_size) for name, stage in stages.items()}
+    wait_by_stage = {name: stage.config.max_wait_ms for name, stage in stages.items()}
+    for option, values, limits in (
+        ("--max-batch-size", sizes, size_by_stage),
+        ("--max-wait-ms", waits, wait_by_stage),
+    ):
+        # General values first, so that their order on the command line does not matter.
+        for value in sorted(values, key=lambda text: "=" in text):
+            stage, _, number = value.rpartition("=")
+            if stage and stage not in stages:
+                raise ModelLoadError(f"{option} {value}: the model has stages {', '.join(stages)}.")
+            try:
+                limit = float(int(number)) if option == "--max-batch-size" else float(number)
+            except ValueError as exc:
+                raise ModelLoadError(f"{option} {value}: expected a number or STAGE=number.") from exc
+            limits.update(dict.fromkeys([stage] if stage else stages, limit))
+    return {name: BatchConfig(int(size_by_stage[name]), wait_by_stage[name]) for name in stages}
+
+
+if __name__ == "__main__":
+    app(prog_name="anybatch")
