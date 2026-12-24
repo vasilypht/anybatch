@@ -111,6 +111,31 @@ Masks come as polygons, one per visible part of an object, or as exact COCO RLE 
 > licensed under AGPL-3.0. It is installed only with the extra, and whoever serves YOLO models has
 > to comply with that license or buy a commercial one.
 
+## Benchmark
+
+`anybatch bench` loads a running server and shows what the clients and the model experienced:
+
+```bash
+uv run anybatch bench photos/*.jpg --concurrency 1,8,32
+```
+
+| Column | What it tells |
+|---|---|
+| mean batch | Whether requests are batched at all |
+| model busy | Near 100%: the model is the bottleneck. Lower: it waits for the CPU or for clients |
+| CPU cores | What decoding and postprocessing cost the server |
+
+To compare a preset with the naive way, calling the library for each request, run this on a
+machine with a GPU:
+
+```bash
+uv run --all-extras python benchmarks/compare.py yolo
+uv run --all-extras python benchmarks/compare.py easyocr
+```
+
+There are no GPU results yet. On 2 CPU cores batching brings next to nothing, because the cores
+are busy either way.
+
 ## Writing a model
 
 The API has levels. Start at the simplest one that fits; the next one adds to it and changes
@@ -248,8 +273,9 @@ key, one request after another, and hands them over.
 | ✅ | Batching engine and the model API |
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
 | ✅ | Presets: YOLO detection and masks, EasyOCR |
+| ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ⏳ | Python client library: typed results and async calls instead of raw HTTP |
-| ⏳ | `anybatch bench`, then an engine in a subprocess and a comparison of the two |
+| ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
 | ⏳ | Image classifiers, scikit-learn and boosting, ONNX |
 | ⏳ | More OCR models, BERT, several GPUs |
 
@@ -263,11 +289,13 @@ src/anybatch/
   inputs.py     decoding and checking of inputs, ab.Image
   presets/      YOLO, EasyOCR
   loading.py    model class and options from the command line
-  cli.py        anybatch serve
+  bench.py      load generator
+  cli.py        anybatch serve, anybatch bench
   server/       HTTP API, logs, metrics
   context.py    per-request timings
   errors.py     errors a caller can handle
 examples/       models that run without weights
+benchmarks/     presets against calling the libraries directly
 tests/          unit tests, and presets compared with the original libraries
 tools/          the README banner
 ```

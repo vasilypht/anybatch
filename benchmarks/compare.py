@@ -1,0 +1,253 @@
+"""Compare a preset with the naive way and with itself without batching.
+
+Starts three servers, one after another, and loads each of them::
+
+    naive       the library is called for each request
+    batch 1     the preset with --max-batch-size 1
+    batched     the preset with its defaults
+
+Run it on the machine with the GPU, with nothing else running::
+
+    uv run --all-extras python benchmarks/compare.py yolo
+    uv run --all-extras python benchmarks/compare.py easyocr --files scans/*.png
+
+Without ``--files`` it uses the two sample photos of ultralytics, or drawn pages
+of text. The report goes to the terminal as Markdown, ready to be pasted, and
+the raw numbers to a JSON file.
+"""
+
+import argparse
+import asyncio
+import json
+import os
+import platform
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import asdict
+from pathlib import Path
+
+import torch
+from PIL import Image, ImageDraw, ImageFont
+
+from anybatch.bench import BenchError, LevelResult, file_payload, find_endpoint, run_level
+
+NAIVE = Path(__file__).with_name("naive.py")
+
+
+def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, list[str]]:
+    """List the servers to compare.
+
+    Parameters
+    ----------
+    preset : str
+        ``"yolo"`` or ``"easyocr"``.
+    weights : str
+        YOLO weights.
+    langs : str
+        Languages of EasyOCR.
+    device : str
+        PyTorch device.
+
+    Returns
+    -------
+    dict[str, list[str]]
+        Arguments of ``anybatch serve`` by name.
+    """
+    if preset == "yolo":
+        options = ["--weights", weights, "--device", device]
+        naive = f"{NAIVE}:NaiveYolo"
+    else:
+        options = ["--langs", langs, "--device", device]
+        naive = f"{NAIVE}:NaiveEasyOcr"
+    return {
+        "naive": [naive, *options],
+        "batch 1": [preset, *options, "--max-batch-size", "1"],
+        "batched": [preset, *options],
+    }
+
+
+@contextmanager
+def serving(arguments: list[str], log: Path) -> Generator[str, None, None]:
+    """Run a server for the duration of the block.
+
+    Parameters
+    ----------
+    arguments : list[str]
+        Arguments of ``anybatch serve``.
+    log : Path
+        File for its output.
+
+    Yields
+    ------
+    str
+        Address of the server, ready for requests.
+
+    Raises
+    ------
+    BenchError
+        If it does not start.
+    """
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = int(probe.getsockname()[1])
+    url = f"http://127.0.0.1:{port}"
+    command = [sys.executable, "-m", "anybatch.cli", "serve", *arguments, "--port", str(port), "--max-pending", "1024"]
+    with log.open("w") as output, subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT) as process:
+        try:
+            while True:
+                if process.poll() is not None:
+                    raise BenchError(f"The server stopped: {log.read_text()[-2000:]}")
+                try:
+                    _ = asyncio.run(find_endpoint(url))
+                    break
+                except BenchError:
+                    time.sleep(0.2)
+            yield url
+        finally:
+            process.terminate()
+
+
+def sample_files(preset: str, folder: Path) -> list[Path]:
+    """Provide inputs when the user gives none.
+
+    Parameters
+    ----------
+    preset : str
+        Preset to feed.
+    folder : Path
+        Where to write drawn pages.
+
+    Returns
+    -------
+    list[Path]
+        Images. Both presets get inputs of different sizes, because equal ones
+        would batch better than real traffic does.
+    """
+    if preset == "yolo":
+        from ultralytics.utils import ASSETS
+
+        return [ASSETS / "bus.jpg", ASSETS / "zidane.jpg"]
+    paths: list[Path] = []
+    for number, lines in enumerate((4, 12, 25)):
+        page = Image.new("RGB", (900, 60 + 50 * lines), "white")
+        draw = ImageDraw.Draw(page)
+        for line in range(lines):
+            text = f"Item {line + 1}: quantity {line * 7 % 13}, total {line * 137 % 1000}.50"
+            draw.text((40, 30 + 50 * line), text[: 18 + line * 5 % 24], "black", ImageFont.load_default(28))
+        paths.append(folder / f"page{number}.png")
+        page.save(paths[-1])
+    return paths
+
+
+async def measure(url: str, files: list[Path], levels: list[int], seconds: float) -> list[LevelResult]:
+    """Load one server at every level.
+
+    Parameters
+    ----------
+    url : str
+        Address of the server.
+    files : list[Path]
+        Files to send.
+    levels : list[int]
+        Numbers of clients.
+    seconds : float
+        Duration of each measurement.
+
+    Returns
+    -------
+    list[LevelResult]
+        Results in the order of `levels`.
+    """
+    _, path = await find_endpoint(url)
+    payloads = [file_payload(file, {}) for file in files]
+    return [
+        await run_level(url, path, payloads, concurrency=level, seconds=seconds, warmup_seconds=3) for level in levels
+    ]
+
+
+def describe_machine(device: str) -> str:
+    """Name what the numbers depend on.
+
+    Parameters
+    ----------
+    device : str
+        PyTorch device of the benchmark.
+
+    Returns
+    -------
+    str
+        One line: device, CPU cores, versions.
+    """
+    name = torch.cuda.get_device_name(device) if device.startswith("cuda") else "CPU"
+    return f"{name}, {os.cpu_count()} CPU cores, torch {torch.__version__}, Python {platform.python_version()}"
+
+
+def report(results: dict[str, list[LevelResult]]) -> str:
+    """Write the comparison as a Markdown table.
+
+    Parameters
+    ----------
+    results : dict[str, list[LevelResult]]
+        Results by variant.
+
+    Returns
+    -------
+    str
+        The table.
+    """
+    rows = [
+        "| clients | server | req/s | vs naive | p50 ms | p95 ms | mean batch | model busy | CPU cores | errors |",
+        "|---:|---|---:|---:|---:|---:|---|---:|---:|---:|",
+    ]
+    for position, base in enumerate(results["naive"]):
+        for name, levels in results.items():
+            level = levels[position]
+            batch = ", ".join(f"{stage} {load.mean_batch:.1f}" for stage, load in level.stages.items())
+            speed = level.requests_per_second
+            rate = f"{speed:.3g}" if speed < 100 else f"{speed:.0f}"
+            cores = "-" if level.server_cpu_cores is None else f"{level.server_cpu_cores:.1f}"
+            rows.append(
+                f"| {level.concurrency} | {name} | {rate} "
+                + f"| {level.requests_per_second / base.requests_per_second:.2f}x "
+                + f"| {level.p50_ms:.0f} | {level.p95_ms:.0f} | {batch} "
+                + f"| {sum(load.busy for load in level.stages.values()):.0%} | {cores} | {sum(level.errors.values())} |"
+            )
+    return "\n".join(rows)
+
+
+def main() -> None:
+    """Run the comparison."""
+    parser = argparse.ArgumentParser(description="Compare a preset with the naive way of serving the model.")
+    _ = parser.add_argument("preset", choices=["yolo", "easyocr"])
+    _ = parser.add_argument("--files", nargs="+", type=Path, help="images to send; default: samples")
+    _ = parser.add_argument("--weights", default="yolo11n.pt", help="YOLO weights")
+    _ = parser.add_argument("--langs", default="en", help="languages of EasyOCR")
+    _ = parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
+    _ = parser.add_argument("--concurrency", default="1,8,32,64")
+    _ = parser.add_argument("--seconds", type=float, default=15)
+    _ = parser.add_argument("--output", type=Path, help="JSON file; default: bench-<preset>.json")
+    options = parser.parse_args()
+    levels = [int(level) for level in options.concurrency.split(",")]
+    results: dict[str, list[LevelResult]] = {}
+    with tempfile.TemporaryDirectory() as folder:
+        files = options.files or sample_files(options.preset, Path(folder))
+        for name, arguments in variants(options.preset, options.weights, options.langs, options.device).items():
+            print(f"{name} ...", file=sys.stderr, flush=True)
+            with serving(arguments, Path(folder) / "server.log") as url:
+                results[name] = asyncio.run(measure(url, files, levels, options.seconds))
+    machine = describe_machine(options.device)
+    model = options.weights if options.preset == "yolo" else f"easyocr ({options.langs})"
+    print(f"**{model}**, {len(files)} images, {options.seconds:g} s per level. {machine}\n\n{report(results)}")
+    output = options.output or Path(f"bench-{options.preset}.json")
+    raw = {name: [asdict(level) for level in levels] for name, levels in results.items()}
+    _ = output.write_text(json.dumps({"model": model, "machine": machine, "results": raw}, indent=2))
+    print(f"\nRaw numbers: {output}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

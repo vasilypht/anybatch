@@ -1,12 +1,19 @@
-"""Command line: ``anybatch serve <model>``."""
+"""Command line: ``anybatch serve <model>`` and ``anybatch bench <files>``."""
 
+import asyncio
+import json
+from dataclasses import asdict
 from importlib.metadata import version
+from pathlib import Path
 from typing import Annotated
 
 import typer
 import uvicorn
+from rich.console import Console
+from rich.table import Table
 
 from anybatch.batcher import BatchConfig
+from anybatch.bench import LevelResult, Payload, file_payload, find_endpoint, json_payload, run_level
 from anybatch.engine import Engine
 from anybatch.errors import AnyBatchError
 from anybatch.loading import ModelLoadError, create_model, parse_options, resolve_model
@@ -94,6 +101,143 @@ def serve(
     # of fast models, and it was no faster here (3350 against 3815 requests per
     # second for a no-op model, 100 clients, 2 cores).
     uvicorn.run(server, host=host, port=port, loop="asyncio", log_config=None, access_log=False)
+
+
+@app.command()
+def bench(
+    files: Annotated[list[Path] | None, typer.Argument(exists=True, dir_okay=False, help="Files to send.")] = None,
+    url: Annotated[str, typer.Option(help="Address of a running server.")] = "http://127.0.0.1:8000",
+    text: Annotated[
+        list[str] | None, typer.Option("--input", help="JSON or text to send instead of files; repeatable.")
+    ] = None,
+    param: Annotated[list[str] | None, typer.Option(help="Model parameter, name=value; repeatable.")] = None,
+    concurrency: Annotated[str, typer.Option(help="Numbers of clients to try.")] = "1,8,32",
+    seconds: Annotated[float, typer.Option(min=0.1, help="Duration of each measurement.")] = 10.0,
+    api_key: Annotated[str | None, typer.Option(envvar="ANYBATCH_API_KEY", help="Key of the server.")] = None,
+    output: Annotated[Path | None, typer.Option(help="Also write the results to this JSON file.")] = None,
+) -> None:
+    """Load a running server and measure throughput, latency, and batch sizes.
+
+    To see what batching gives, run it against a server with the default
+    settings and against one started with `--max-batch-size 1`.
+    """  # noqa: DOC101, DOC103
+    try:
+        params = dict(_split_param(value) for value in param or [])
+        payloads = [file_payload(path, params) for path in files or []]
+        payloads += [json_payload(value, params) for value in text or []]
+        if not payloads:
+            raise ValueError("Nothing to send; give files, or --input for models that take text or numbers.")
+        levels = [int(level) for level in concurrency.split(",")]
+        if min(levels) < 1:
+            raise ValueError("--concurrency must be positive numbers, such as 1,8,32.")
+        name, results = asyncio.run(_measure(url, payloads, levels, seconds, api_key))
+    except (AnyBatchError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    Console().print(results_table(name, results))
+    if output is not None:
+        _ = output.write_text(json.dumps({"model": name, "levels": [asdict(result) for result in results]}, indent=2))
+
+
+async def _measure(
+    url: str, payloads: list[Payload], levels: list[int], seconds: float, api_key: str | None
+) -> tuple[str, list[LevelResult]]:
+    """Run every level, one after another.
+
+    Parameters
+    ----------
+    url : str
+        Address of the server.
+    payloads : list[Payload]
+        Requests to send.
+    levels : list[int]
+        Numbers of clients.
+    seconds : float
+        Duration of each measurement.
+    api_key : str | None
+        Key of the server.
+
+    Returns
+    -------
+    tuple[str, list[LevelResult]]
+        Name of the model and the results in the order of `levels`.
+    """
+    name, path = await find_endpoint(url, api_key)
+    results: list[LevelResult] = []
+    for level in levels:
+        typer.echo(f"{level} clients for {seconds:g} s ...", err=True)
+        results.append(await run_level(url, path, payloads, concurrency=level, seconds=seconds, api_key=api_key))
+    return name, results
+
+
+def results_table(title: str, results: list[LevelResult]) -> Table:
+    """Lay out results for the terminal.
+
+    Parameters
+    ----------
+    title : str
+        Heading of the table.
+    results : list[LevelResult]
+        One row each.
+
+    Returns
+    -------
+    Table
+        The table.
+    """
+    table = Table(title=title)
+    for heading in (
+        "clients",
+        "req/s",
+        "p50 ms",
+        "p95 ms",
+        "p99 ms",
+        "mean batch",
+        "model busy",
+        "CPU cores",
+        "errors",
+    ):
+        table.add_column(heading, justify="right")
+    for result in results:
+        stages = result.stages.items()
+        table.add_row(
+            str(result.concurrency),
+            f"{result.requests_per_second:.3g}"
+            if result.requests_per_second < 100
+            else f"{result.requests_per_second:.0f}",
+            f"{result.p50_ms:.1f}",
+            f"{result.p95_ms:.1f}",
+            f"{result.p99_ms:.1f}",
+            ", ".join(f"{name} {load.mean_batch:.1f}" for name, load in stages),
+            f"{sum(load.busy for _, load in stages):.0%}",
+            "-" if result.server_cpu_cores is None else f"{result.server_cpu_cores:.1f}",
+            ", ".join(f"{count} x {status}" for status, count in result.errors.items()) or "0",
+        )
+    return table
+
+
+def _split_param(value: str) -> tuple[str, str]:
+    """Read ``name=value``.
+
+    Parameters
+    ----------
+    value : str
+        Value of ``--param``.
+
+    Returns
+    -------
+    tuple[str, str]
+        Name and value.
+
+    Raises
+    ------
+    ValueError
+        If there is no ``=``.
+    """
+    name, separator, text = value.partition("=")
+    if not separator:
+        raise ValueError(f"--param {value}: expected name=value.")
+    return name, text
 
 
 def _batch_configs(model: Model[object], sizes: list[str], waits: list[str]) -> dict[str, BatchConfig]:
