@@ -50,10 +50,17 @@ class RequestContext:
         Id used in logs and returned to the client.
     stages : dict[str, StageTiming]
         Timings by stage name; a stage the request never used is absent.
+    decode_seconds : float
+        Total time spent decoding the request's inputs, e.g. JPEG files.
+    has_reached_model : bool
+        Whether any item of the request has been in a batch that started.
+        Until then the request counts as waiting in the metrics.
     """
 
     request_id: str
     stages: dict[str, StageTiming] = field(default_factory=dict)
+    decode_seconds: float = 0.0
+    has_reached_model: bool = False
 
 
 current_request: ContextVar[RequestContext | None] = ContextVar("anybatch_current_request", default=None)

@@ -72,6 +72,28 @@ class BatchConfig:
             raise ValueError(f"max_wait_ms must be a finite number of at least 0, got {self.max_wait_ms}.")
 
 
+@dataclass(frozen=True, slots=True)
+class BatchReport:
+    """Facts about a finished batch, for metrics.
+
+    Attributes
+    ----------
+    stage : str
+        Stage name.
+    size : int
+        Items in the batch.
+    infer_seconds : float
+        Run time, including any splitting.
+    queue_seconds : list[float]
+        How long each item waited for the batch.
+    """
+
+    stage: str
+    size: int
+    infer_seconds: float
+    queue_seconds: list[float]
+
+
 @dataclass(eq=False, slots=True)
 class _Pending[In, Out]:
     """An item waiting for its batch.
@@ -210,6 +232,8 @@ class Batcher[In, Out]:
     slot : asyncio.Lock
         Held while a batch runs. Stages of one model share it, which keeps
         one batch on the model at a time and makes the stages alternate.
+    on_batch : Callable[[BatchReport], None] | None
+        Called on the event loop after every batch; must be quick.
 
     Notes
     -----
@@ -225,12 +249,14 @@ class Batcher[In, Out]:
         config: BatchConfig,
         key: Callable[[In], Hashable] | None,
         slot: asyncio.Lock,
+        on_batch: Callable[[BatchReport], None] | None = None,
     ) -> None:
         self._name: str = name
         self._run_batch: Callable[[list[In]], Awaitable[Sequence[Out]]] = run_batch
         self._config: BatchConfig = config
         self._key: Callable[[In], Hashable] | None = key
         self._slot: asyncio.Lock = slot
+        self._on_batch: Callable[[BatchReport], None] | None = on_batch
         self._buckets: dict[Hashable, _Bucket[In, Out]] = {}
         self._wakeup: asyncio.Event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -411,6 +437,8 @@ class Batcher[In, Out]:
         """
         loop = asyncio.get_running_loop()
         started_at = loop.time()
+        for pending in batch:
+            pending.owner.has_reached_model = True
         try:
             outcomes = await self._run_or_split([pending.item for pending in batch])
         except asyncio.CancelledError:
@@ -499,6 +527,9 @@ class Batcher[In, Out]:
                 timing.batches += 1
                 timing.largest_batch = max(timing.largest_batch, len(batch))
                 timing.infer_seconds += infer_seconds
+        if self._on_batch is not None:
+            queue_seconds = [started_at - pending.enqueued_at for pending in batch]
+            self._on_batch(BatchReport(self._name, len(batch), infer_seconds, queue_seconds))
         _logger.debug(
             "batch_finished",
             stage=self._name,

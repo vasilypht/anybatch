@@ -10,10 +10,25 @@ requires-python = ">=3.12"
 # The core stays free of model runtimes: PyTorch, ONNX Runtime, or ultralytics
 # (AGPL-3.0) come only with the presets that need them.
 dependencies = [
+    "fastapi>=0.115",
+    "numpy>=2.0",
+    "pillow>=11.0",
+    "prometheus-client>=0.21",
     "pydantic>=2.10",
+    "python-multipart>=0.0.18",
     "structlog>=24.4",
+    "typer>=0.15",
     "typing-extensions>=4.12", # TypeVar defaults, in typing only from Python 3.13
+    "uvicorn[standard]>=0.32",
 ]
+
+# Named after the presets; an error message tells the user which one to install.
+[project.optional-dependencies]
+yolo = ["ultralytics>=8.4"] # AGPL-3.0
+easyocr = ["easyocr>=1.7.2"]
+
+[project.scripts]
+anybatch = "anybatch.cli:app"
 
 [project.urls]
 Repository = "https://github.com/vasilypht/anybatch"
@@ -25,6 +40,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "anyio>=4.6",
+    "httpx>=0.28",
     "pydoclint>=0.6",
     "pyright>=1.1.390",
     "pytest>=8.3",
@@ -88,9 +104,13 @@ skip-checking-raises = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "src"]
+# -m "not integration": the default run is the fast suite without weights.
 # --doctest-modules: the examples in docstrings are part of the documentation
 # of the model API and must keep working.
-addopts = ["-ra", "--strict-markers", "--strict-config", "--doctest-modules"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "--doctest-modules", "-m", "not integration"]
+markers = [
+    "integration: needs real weights and the extras of the presets; run with `pytest -m integration`",
+]
 xfail_strict = true
 # Warnings fail tests. Ignore a specific third-party warning here, with the
 # reason in a comment, rather than turning this off.

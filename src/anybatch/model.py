@@ -22,7 +22,7 @@ import inspect
 import re
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from types import get_original_bases
-from typing import ClassVar, Generic, Protocol, Self, cast, get_args, get_origin, overload
+from typing import ClassVar, ForwardRef, Generic, Protocol, Self, cast, get_args, get_origin, overload
 
 from pydantic import BaseModel, ConfigDict
 from typing_extensions import TypeVar
@@ -365,6 +365,9 @@ class Model(Generic[InputT, ParamsT]):
     task : ClassVar[str]
         What the model does; becomes the endpoint, ``/v1/<task>``. Use a
         built-in name such as ``"detect"`` or invent one, e.g. ``"depth"``.
+    input_type : ClassVar[object]
+        Type each input is checked against and converted to; ``object``
+        accepts anything. Set from the first type argument of the base class.
     params_type : ClassVar[type[Params]]
         Class that validates request parameters. Set from the second type
         argument of the base class.
@@ -387,6 +390,7 @@ class Model(Generic[InputT, ParamsT]):
     """
 
     task: ClassVar[str]
+    input_type: ClassVar[object] = object
     params_type: ClassVar[type[Params]] = Params
 
     def __init_subclass__(cls) -> None:
@@ -399,9 +403,7 @@ class Model(Generic[InputT, ParamsT]):
             overridden by a plain one, which would silently disable batching.
         """
         super().__init_subclass__()
-        params_type = _params_type_argument(cls)
-        if params_type is not None:
-            cls.params_type = params_type
+        _read_type_arguments(cls)
         task = getattr(cls, "task", None)
         if task is not None and not _TASK_PATTERN.fullmatch(task):
             raise TypeError(f"{cls.__name__}.task must match {_TASK_PATTERN.pattern}, got {task!r}.")
@@ -533,24 +535,23 @@ def attach_runtime(model: Model[InputT, ParamsT], runtime: ModelRuntime | None) 
     setattr(model, _RUNTIME_ATTRIBUTE, runtime)
 
 
-def _params_type_argument(cls: type) -> type[Params] | None:
-    """Read the parameter class from ``class Name(Model[Input, Parameters])``.
+def _read_type_arguments(cls: type[Model[InputT, ParamsT]]) -> None:
+    """Set ``input_type`` and ``params_type`` from ``Model[Input, Parameters]``.
+
+    An argument that is itself a type variable or a string says nothing at
+    runtime; the inherited attribute then stays in effect.
 
     Parameters
     ----------
-    cls : type
+    cls : type[Model[InputT, ParamsT]]
         Model class being defined.
-
-    Returns
-    -------
-    type[Params] | None
-        The class, or ``None`` when no base names a concrete one; the
-        inherited ``params_type`` then stays in effect.
     """
     for base in get_original_bases(cls):
         origin = get_origin(base)
-        if isinstance(origin, type) and issubclass(origin, Model):
-            for argument in get_args(base):
-                if isinstance(argument, type) and issubclass(argument, Params):
-                    return argument
-    return None
+        if not (isinstance(origin, type) and issubclass(origin, Model)):
+            continue
+        for argument in get_args(base):
+            if isinstance(argument, type) and issubclass(argument, Params):
+                cls.params_type = argument
+            elif not isinstance(argument, TypeVar | ForwardRef):
+                cls.input_type = argument

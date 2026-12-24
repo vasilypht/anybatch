@@ -15,6 +15,7 @@ from anybatch.errors import (
     RequestTimeoutError,
     StageError,
 )
+from anybatch.inputs import Image, InputDecoder
 from anybatch.model import Model, Params, Stage, batched
 
 __all__ = [
@@ -22,7 +23,9 @@ __all__ = [
     "BatchConfig",
     "Engine",
     "EngineStoppedError",
+    "Image",
     "InferenceResult",
+    "InputDecoder",
     "InvalidInputError",
     "Model",
     "OverloadedError",

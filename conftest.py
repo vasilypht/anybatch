@@ -1,5 +1,6 @@
 """Pytest settings for the tests and for the doctests in ``src``."""
 
+import importlib.util
 from collections.abc import Generator
 
 import pytest
@@ -17,3 +18,10 @@ def quiet_logs() -> Generator[None, None, None]:
     """
     with capture_logs():
         yield
+
+
+# Without the extras, the presets and their tests cannot be imported. Running
+# `pytest -m integration` then finds no tests and fails, rather than passing.
+collect_ignore_glob = (
+    [] if importlib.util.find_spec("torch") else ["src/anybatch/presets/[a-z]*.py", "tests/integration/*"]
+)

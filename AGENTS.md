@@ -23,7 +23,12 @@ service, one model per process.
 | `src/anybatch/model.py` | Public API for model authors: `Model`, `Params`, `@batched`. |
 | `src/anybatch/batcher.py` | Batch formation for one stage. Knows nothing about threads. |
 | `src/anybatch/engine.py` | Threads, admission, timeouts, shutdown. |
+| `src/anybatch/inputs.py` | Decoding and checking of inputs; `ab.Image`. |
+| `src/anybatch/server/` | HTTP API, request parsing, logs, metrics. |
+| `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
+| `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `examples/` | Models that run without weights; `tests/unit/test_examples.py` runs them. |
+| `tests/integration/` | Presets on real weights, compared with the original libraries. |
 | `tests/unit/` | Unit tests. Batcher tests use the virtual clock from `conftest.py`. |
 | `tools/readme_banner.py` | Draws `docs/images/banner.png`. |
 
@@ -31,11 +36,13 @@ service, one model per process.
 
 | Task | Command |
 | --- | --- |
-| Set up | `uv sync` |
+| Set up | `uv sync --all-extras` (without the extras, Pyright cannot check the presets) |
+| Run locally | `uv run anybatch serve examples/two_stages.py --log-format console` |
 | Format and lint | `uv run ruff format && uv run ruff check` |
 | Type check | `uv run pyright` |
 | Docstring check | `uv run pydoclint src examples tools` |
 | Tests and doctests | `uv run pytest` |
+| Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
 | Redraw the banner | `uv run --with pillow python tools/readme_banner.py` |
 
 ## Project decisions
@@ -47,28 +54,33 @@ Implemented:
 - Within a batch, requests take turns; overdue items go before full batches of other keys.
 - `Model` has no `preprocess` or `postprocess` hooks: `run` with `self.offload` covers them in
   plain, typed code.
+- One model per service: `anybatch serve <model>` runs one model on one port, so there is no
+  multi-model config.
+- The server calls the engine only through `infer_many(inputs, params)`. Inputs, parameters, and
+  outputs must stay serializable, so that the engine can move to a subprocess.
+- The API is OpenAI-style, not OpenAI-compatible: `model` and `input` in, `data` out,
+  milliseconds in `timings`. Every response has `usage` with the number of `inputs`; models that
+  work with tokens will add token counts to it, named as in OpenAI's API.
+- Queued images stay compressed, and the number of decoded images is bounded: a 12 MP photo
+  takes 36 MB decoded.
+- Logs are JSON on stdout via structlog. Errors, 429s and slow requests are always logged,
+  successful ones are sampled at 1% (`--access-log-sample`). Never log images, recognized text,
+  or keys; exception messages only at debug level. `request_id` is never a metric label.
+- `box` is always `[x1, y1, x2, y2]`; four-point OCR regions use `polygon`.
+- A preset must give the same results as the library it is built on. Its test compares them, with
+  several requests in a batch.
+- `ultralytics` (AGPL-3.0) is an optional extra, never a core dependency.
+- Model files are trusted input from the operator. The API never loads models.
 
 Agreed for the parts that are not written yet:
 
-- One model per service: `anybatch serve <model>` runs one model on one port, so there is no
-  multi-model config.
-- The server calls the engine only through `engine.infer(input, params)`.
-- The engine runs in a thread (`--engine thread`, default) or a subprocess (`--engine process`).
+- The engine will also run in a subprocess (`--engine process`; the thread stays the default).
   Both wrap the same engine code and pass the same tests; `bench` results decide the default.
-- The API is OpenAI-style, not OpenAI-compatible: `model` and `input` in, `data` out,
-  milliseconds in `timings`. `usage` is reserved for tokens.
-- `box` is always `[x1, y1, x2, y2]`; four-point OCR regions use `polygon`.
-- Queued images stay compressed, and the number of decoded images is bounded: a 12 MP photo
-  takes 36 MB decoded.
-- Image URLs in `input` are off by default and need a domain allowlist, to prevent SSRF.
-- Logs are JSON on stdout via structlog. Errors, 429s and slow requests are always logged,
-  successful ones are sampled at 1% (`--access-log-sample`). Never log images, recognized text,
-  or keys. `request_id` is never a metric label.
-- Model files are trusted input from the operator. The API never loads models.
-- `ultralytics` (AGPL-3.0) is an optional extra, never a core dependency.
+- Image URLs in `input` will be off by default and need a domain allowlist, to prevent SSRF.
+- A Python client library, as a convenience over the HTTP API, which stays usable on its own.
 
 ## Ask before changing
 
-- The public API for model authors and, once it exists, the HTTP API.
+- The public API for model authors and the HTTP API.
 - Dependencies of the core.
 - CI and release configuration.

@@ -12,7 +12,9 @@
 <p align="center">
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="#presets">Presets</a> ·
   <a href="#writing-a-model">Writing a model</a> ·
+  <a href="#serving">Serving</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#roadmap">Roadmap</a> ·
   <a href="#development">Development</a>
@@ -27,8 +29,8 @@ input at a time while the GPU sits mostly idle.
 served one request; the engine batches the calls of all requests in flight.
 
 > [!NOTE]
-> The batching engine and the model API work today, from Python. The HTTP server, the
-> `anybatch serve` command, and the ready-made presets are next: see the [roadmap](#roadmap).
+> Early development. The engine, the HTTP server, and the presets for YOLO and EasyOCR work, but
+> nothing has been measured on a GPU yet. What comes next is in the [roadmap](#roadmap).
 
 ## Features
 
@@ -42,6 +44,10 @@ served one request; the engine batches the calls of all requests in flight.
   neighbors get their results.
 - **Limits built in.** A full queue rejects at once, slow requests time out, and the queued work
   of a cancelled request never reaches the model.
+- **An API you already know.** `model` and `input` in, `data` out, as in OpenAI's embeddings
+  endpoint. Images go in as files or base64, and `/docs` shows the parameters of your model.
+- **Made to be operated.** Prometheus metrics for every stage, one JSON log line per event, and
+  no client data in the logs.
 - **Any runtime.** The core does not import PyTorch. Whatever runs inside a Python method can be
   batched: PyTorch, ONNX Runtime, scikit-learn.
 
@@ -49,9 +55,61 @@ served one request; the engine batches the calls of all requests in flight.
 
 ```bash
 git clone https://github.com/vasilypht/anybatch && cd anybatch
-uv sync
-uv run python examples/two_stages.py    # a toy OCR model, no weights needed
+uv sync --all-extras
+
+uv run anybatch serve yolo11n.pt                  # POST /v1/detect
+uv run anybatch serve yolo11n-seg.pt              # POST /v1/segment
+uv run anybatch serve easyocr --langs ru,en       # POST /v1/ocr
 ```
+
+```bash
+curl localhost:8000/v1/detect -F file=@photo.jpg -F conf=0.4
+```
+
+Each command serves one model on one port. Missing weights are downloaded on the first start.
+See [presets](#presets) for their options.
+
+To look around without any weights, serve the toy OCR model from the examples:
+
+```bash
+uv sync && uv run anybatch serve examples/two_stages.py
+```
+
+```bash
+curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
+  -d '{"input": "milk/bread/total 12.50", "min_length": 5}'
+```
+
+```json
+{
+  "id": "ocr-5f0c…", "object": "list", "created": 1798233342, "model": "ToyOcr",
+  "data": [{"index": 0, "object": "ocr", "text": "BREAD\nTOTAL 12.50", "lines": ["BREAD", "TOTAL 12.50"]}],
+  "usage": {"inputs": 1},
+  "timings": {"decode_ms": 0.0, "queue_ms": 10.62, "infer_ms": 0.31, "total_ms": 11.84}
+}
+```
+
+## Presets
+
+| | `yolo` | `easyocr` |
+|---|---|---|
+| Serve | `yolo11n.pt`, or `yolo --weights best.pt` | `easyocr` |
+| Endpoint | `/v1/detect` or `/v1/segment`, by the weights | `/v1/ocr` |
+| Request parameters | `conf`, `iou`, `max_det`, `classes`, `mask_format` | `min_score`, `text_threshold`, `low_text`, `link_threshold` |
+| Options | `--device`, `--imgsz`, `--half` | `--langs`, `--device`, `--model-dir`, `--canvas-size` |
+| Batched stages | `forward` | `detect`, `recognize` |
+| Extra | `yolo` | `easyocr` |
+
+Results are compared with the original libraries in [the tests](tests/integration/test_presets.py):
+batched detections and texts match `ultralytics` and `readtext()` on the same images.
+
+Masks come as polygons, one per visible part of an object, or as exact COCO RLE with
+`mask_format=rle`.
+
+> [!IMPORTANT]
+> The `yolo` preset uses [ultralytics](https://github.com/ultralytics/ultralytics), which is
+> licensed under AGPL-3.0. It is installed only with the extra, and whoever serves YOLO models has
+> to comply with that license or buy a commercial one.
 
 ## Writing a model
 
@@ -94,23 +152,26 @@ class OcrParams(ab.Params):
     min_score: float = 0.3
 
 
-class Ocr(ab.Model[Image, OcrParams]):
+class Ocr(ab.Model[ab.Image, OcrParams]):  # files and base64 arrive as RGB arrays
     task = "ocr"
 
     @ab.batched(max_batch_size=8, key=image_shape)  # only equal shapes share a batch
-    def detect(self, images: list[Image]) -> list[Boxes]: ...
+    def detect(self, images: list[ab.Image]) -> list[Boxes]: ...
 
     @ab.batched(max_batch_size=64, key=width_bucket)
-    def recognize(self, crops: list[Image]) -> list[Line]: ...
+    def recognize(self, crops: list[ab.Image]) -> list[Line]: ...
 
-    async def run(self, item: Image, params: OcrParams) -> list[Line]:
+    async def run(self, item: ab.Image, params: OcrParams) -> list[Line]:
         boxes = await self.detect(item)
         crops = await self.offload(cut_out, item, boxes)
         lines = await self.recognize.map(crops)
         return [line for line in lines if line.score >= params.min_score]
 ```
 
-**Running it:**
+The type in brackets says what one input is. `ab.Image` is decoded for you; `str`,
+`list[float]`, or a pydantic model is checked, and a wrong input gets a clear 400.
+
+**From Python**, without a server:
 
 ```python
 async with ab.Engine(Ocr(), max_pending=256, timeout_seconds=30) as engine:
@@ -120,6 +181,44 @@ async with ab.Engine(Ocr(), max_pending=256, timeout_seconds=30) as engine:
 ```
 
 Complete versions that run without weights are in [examples](examples).
+
+## Serving
+
+```bash
+anybatch serve my_model.py:Ocr --port 8000 \
+  --max-batch-size recognize=128 --max-wait-ms 5 \
+  --weights best.pt --langs ru,en
+```
+
+Options the server does not know go to the `__init__` of your model, converted by its type
+annotations. `anybatch serve --help` lists the server's own.
+
+| Endpoint | |
+|---|---|
+| `POST /v1/<task>` | Inference: JSON with `input`, or files as `multipart/form-data` in the field `file` |
+| `GET /v1/models` | The served model |
+| `GET /health` | 200 while requests are accepted |
+| `GET /metrics` | Prometheus: requests, durations, queue time and batch size of every stage |
+| `GET /docs` | Interactive documentation |
+
+```bash
+curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg -F min_score=0.5
+```
+
+`usage` counts what was processed, `inputs` being images, texts, or rows; the total is in
+`anybatch:inputs_total`. `timings` shows where the time went.
+
+Errors look like OpenAI's: `{"error": {"message": …, "type": …, "code": 429}}`. A full queue
+answers 429, a slow request 504, a wrong one 400. When a client disconnects, its queued work is
+dropped.
+
+Logs go to stdout as JSON. Failed and slow requests are always logged, successful ones are
+sampled (`--access-log-sample`, 1% by default). Messages of model exceptions may quote a
+client's input, so they appear only with `--log-level debug`.
+
+> [!WARNING]
+> The server listens on `127.0.0.1` and has no authentication unless you set `--api-key` or
+> `ANYBATCH_API_KEY`. A model file is code: serve only files you trust.
 
 ## How it works
 
@@ -147,8 +246,9 @@ key, one request after another, and hands them over.
 | | |
 |---|---|
 | ✅ | Batching engine and the model API |
-| ⏳ | HTTP server and `anybatch serve`: OpenAI-style API (`model` and `input` in, `data` out), Prometheus metrics, JSON logs |
-| ⏳ | Presets: YOLO detection and masks, EasyOCR |
+| ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
+| ✅ | Presets: YOLO detection and masks, EasyOCR |
+| ⏳ | Python client library: typed results and async calls instead of raw HTTP |
 | ⏳ | `anybatch bench`, then an engine in a subprocess and a comparison of the two |
 | ⏳ | Image classifiers, scikit-learn and boosting, ONNX |
 | ⏳ | More OCR models, BERT, several GPUs |
@@ -160,18 +260,24 @@ src/anybatch/
   model.py      what model authors use: Model, Params, @batched
   batcher.py    queues, grouping, fairness, splitting of failed batches
   engine.py     threads, admission, timeouts, shutdown
+  inputs.py     decoding and checking of inputs, ab.Image
+  presets/      YOLO, EasyOCR
+  loading.py    model class and options from the command line
+  cli.py        anybatch serve
+  server/       HTTP API, logs, metrics
   context.py    per-request timings
   errors.py     errors a caller can handle
 examples/       models that run without weights
-tests/          unit tests; the batcher is tested on a virtual clock
+tests/          unit tests, and presets compared with the original libraries
 tools/          the README banner
 ```
 
 ## Development
 
 ```bash
-uv sync
+uv sync --all-extras
 uv run ruff format && uv run ruff check && uv run pyright && uv run pytest
+uv run pytest -m integration    # real weights, about 100 MB on the first run
 ```
 
 Conventions, commands, and design decisions for people and coding agents are in
