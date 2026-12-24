@@ -20,5 +20,8 @@ def quiet_logs() -> Generator[None, None, None]:
         yield
 
 
-# Doctests import every module in src, and the presets need their extras.
-collect_ignore_glob = [] if importlib.util.find_spec("torch") else ["src/anybatch/presets/[a-z]*.py"]
+# Without the extras, the presets and their tests cannot be imported. Running
+# `pytest -m integration` then finds no tests and fails, rather than passing.
+collect_ignore_glob = (
+    [] if importlib.util.find_spec("torch") else ["src/anybatch/presets/[a-z]*.py", "tests/integration/*"]
+)
