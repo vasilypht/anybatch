@@ -1,0 +1,520 @@
+"""Collect single items from concurrent requests into batches.
+
+One :class:`Batcher` serves one stage of a model::
+
+    request A: a1 a2 a3 ──┐   buckets by key       the slot is free
+    request B: b1 ────────┼─> 640x640: a1 b1 a2 ──> take a batch ──> run_batch
+    request C: c1 ────────┘   320x320: a3 c1
+
+Decisions that shape it:
+
+- A batch is composed after the model slot is acquired, not before. While the
+  model is busy, items keep arriving, so batches grow under load without
+  waiting for ``max_wait_ms``.
+- Within a bucket, requests take turns item by item. A document with 500
+  lines cannot hold back a receipt with 5.
+- Overdue items go before full batches of another bucket. Otherwise a rare
+  image size would starve behind a popular one.
+- When a batch fails, it is split in halves until the failing items are
+  isolated, so one bad input does not fail its neighbors. This also gets a
+  batch that ran out of memory through in smaller parts.
+
+The batcher runs on one event loop and knows nothing about threads: it awaits
+`run_batch`, which the engine implements with the model thread.
+"""
+
+import asyncio
+from collections import deque
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Sequence
+from dataclasses import dataclass
+
+import structlog
+
+from anybatch.context import RequestContext, StageTiming
+from anybatch.errors import EngineStoppedError, InvalidInputError, StageError
+
+# A timer can fire a rounding error before its deadline. Without a tolerance
+# the loop would go back to sleep for a few attoseconds, over and over.
+_CLOCK_TOLERANCE_SECONDS = 1e-6
+
+_logger = structlog.get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class BatchConfig:
+    """Limits of one stage's batches.
+
+    Attributes
+    ----------
+    max_batch_size : int
+        Most items passed to the stage at once; at least 1. Limited in
+        practice by GPU memory.
+    max_wait_ms : float
+        How long the oldest item may wait for company while the model is idle.
+        ``0`` starts a batch immediately, which suits models faster than the
+        wait itself. Under load the wait hardly matters: items collect while
+        the model is busy.
+
+    Raises
+    ------
+    ValueError
+        If a limit is out of range.
+    """
+
+    max_batch_size: int = 32
+    max_wait_ms: float = 5.0
+
+    def __post_init__(self) -> None:
+        """Reject limits that would make the batcher hang or spin."""
+        if self.max_batch_size < 1:
+            raise ValueError(f"max_batch_size must be at least 1, got {self.max_batch_size}.")
+        if not 0 <= self.max_wait_ms < float("inf"):
+            raise ValueError(f"max_wait_ms must be a finite number of at least 0, got {self.max_wait_ms}.")
+
+
+@dataclass(eq=False, slots=True)
+class _Pending[In, Out]:
+    """An item waiting for its batch.
+
+    Attributes
+    ----------
+    item : In
+        Input of the stage.
+    owner : RequestContext
+        Request the item belongs to.
+    enqueued_at : float
+        Event loop time at which it was submitted.
+    future : asyncio.Future[Out]
+        Resolved with the item's own output; cancelled when the request is.
+    """
+
+    item: In
+    owner: RequestContext
+    enqueued_at: float
+    future: asyncio.Future[Out]
+
+
+@dataclass(frozen=True, slots=True)
+class _Failure:
+    """The outcome of an item that failed after its batch was split.
+
+    Attributes
+    ----------
+    error : Exception
+        Exception to raise in the request that owns the item.
+    """
+
+    error: Exception
+
+
+class _Bucket[In, Out]:
+    """Items that may share a batch, queued separately for each request."""
+
+    def __init__(self) -> None:
+        self._queues: dict[RequestContext, deque[_Pending[In, Out]]] = {}
+        self._size: int = 0
+
+    def __len__(self) -> int:
+        """Count the waiting items.
+
+        Returns
+        -------
+        int
+            Items over all requests.
+        """
+        return self._size
+
+    def oldest_enqueued_at(self) -> float:
+        """Find when the longest-waiting item was submitted.
+
+        Returns
+        -------
+        float
+            Event loop time. Only valid for a bucket that is not empty.
+        """
+        return min(queue[0].enqueued_at for queue in self._queues.values())
+
+    def add(self, pending: _Pending[In, Out]) -> None:
+        """Queue an item behind the others of the same request.
+
+        Parameters
+        ----------
+        pending : _Pending[In, Out]
+            Item to queue.
+        """
+        self._queues.setdefault(pending.owner, deque()).append(pending)
+        self._size += 1
+
+    def take(self, limit: int) -> list[_Pending[In, Out]]:
+        """Remove up to `limit` items, one per request in turn.
+
+        The turn order survives between calls, so a request skipped in this
+        batch comes first in the next one.
+
+        Parameters
+        ----------
+        limit : int
+            Most items to take.
+
+        Returns
+        -------
+        list[_Pending[In, Out]]
+            Taken items; shorter than `limit` when the bucket runs out.
+        """
+        taken: list[_Pending[In, Out]] = []
+        while self._queues and len(taken) < limit:
+            owner = next(iter(self._queues))
+            queue = self._queues.pop(owner)
+            taken.append(queue.popleft())
+            if queue:
+                # Re-inserting moves the request to the end of the dict.
+                self._queues[owner] = queue
+        self._size -= len(taken)
+        return taken
+
+    def discard_cancelled(self, owner: RequestContext) -> None:
+        """Drop the cancelled items of one request.
+
+        Parameters
+        ----------
+        owner : RequestContext
+            Request whose items to check. Its other items stay queued: a
+            request may cancel one group of items and still await another.
+        """
+        queue = self._queues.get(owner)
+        if queue is None:
+            return
+        kept = deque(pending for pending in queue if not pending.future.cancelled())
+        self._size -= len(queue) - len(kept)
+        if kept:
+            self._queues[owner] = kept
+        else:
+            del self._queues[owner]
+
+
+class Batcher[In, Out]:
+    """Batch the items of one stage and return each output to its caller.
+
+    Parameters
+    ----------
+    name : str
+        Stage name, for errors, logs, and timings.
+    run_batch : Callable[[list[In]], Awaitable[Sequence[Out]]]
+        Runs the stage on a batch and returns one output per item, in order.
+    config : BatchConfig
+        Batch limits.
+    key : Callable[[In], Hashable] | None
+        Items share a batch only when their keys are equal, e.g. the image
+        shape. Runs on the event loop for every item, so it must be cheap.
+        ``None`` lets any items share a batch.
+    slot : asyncio.Lock
+        Held while a batch runs. Stages of one model share it, which keeps
+        one batch on the model at a time and makes the stages alternate.
+
+    Notes
+    -----
+    Call :meth:`start` on the event loop that will submit items, and
+    :meth:`close` before that loop ends.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        run_batch: Callable[[list[In]], Awaitable[Sequence[Out]]],
+        *,
+        config: BatchConfig,
+        key: Callable[[In], Hashable] | None,
+        slot: asyncio.Lock,
+    ) -> None:
+        self._name: str = name
+        self._run_batch: Callable[[list[In]], Awaitable[Sequence[Out]]] = run_batch
+        self._config: BatchConfig = config
+        self._key: Callable[[In], Hashable] | None = key
+        self._slot: asyncio.Lock = slot
+        self._buckets: dict[Hashable, _Bucket[In, Out]] = {}
+        self._wakeup: asyncio.Event = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+        self._is_closed: bool = False
+
+    def start(self) -> None:
+        """Start the background task that forms batches."""
+        self._task = asyncio.create_task(self._serve(), name=f"anybatch-{self._name}")
+
+    async def close(self) -> None:
+        """Stop forming batches and fail every unfinished item.
+
+        Requests that still wait get :class:`EngineStoppedError`. A batch
+        already on the model is abandoned, not interrupted. Safe to call more
+        than once.
+        """
+        self._is_closed = True
+        if self._task is not None:
+            _ = self._task.cancel()
+            _ = await asyncio.gather(self._task, return_exceptions=True)
+        for bucket in self._buckets.values():
+            self._fail_stopped(bucket.take(len(bucket)))
+        self._buckets.clear()
+
+    async def map(self, items: Iterable[In], owner: RequestContext) -> list[Out]:
+        """Run every item through the stage, sharing batches with other requests.
+
+        Parameters
+        ----------
+        items : Iterable[In]
+            Inputs of one request. May be empty, and may exceed the maximum
+            batch size.
+        owner : RequestContext
+            Request the items belong to.
+
+        Returns
+        -------
+        list[Out]
+            Outputs in the order of `items`.
+
+        Raises
+        ------
+        EngineStoppedError
+            If the batcher is closed, or closes before the items finish.
+        InvalidInputError
+            If the stage raised it for one of the items.
+        StageError
+            If the stage failed on one of the items in any other way. The
+            request's remaining items are cancelled.
+        """
+        if self._is_closed:
+            raise EngineStoppedError(f"Stage {self._name!r} is stopped.")
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        # Keys first: if one of them fails, nothing has been queued yet.
+        keyed_items = [(self._key(item) if self._key else None, item) for item in items]
+        futures: list[asyncio.Future[Out]] = []
+        for key, item in keyed_items:
+            future: asyncio.Future[Out] = loop.create_future()
+            futures.append(future)
+            self._buckets.setdefault(key, _Bucket()).add(_Pending(item, owner, now, future))
+        self._wakeup.set()
+        try:
+            return await asyncio.gather(*futures)
+        except BaseException:
+            # Cancellation, a timeout, or a failed sibling. Free the queued
+            # items now: while the model is stuck they would pile up in memory.
+            for future in futures:
+                _ = future.cancel()
+            self._discard_cancelled(owner)
+            raise
+
+    def _discard_cancelled(self, owner: RequestContext) -> None:
+        """Remove the cancelled items of one request from every bucket.
+
+        Parameters
+        ----------
+        owner : RequestContext
+            Request whose items were cancelled.
+        """
+        for key, bucket in list(self._buckets.items()):
+            bucket.discard_cancelled(owner)
+            if not len(bucket):
+                del self._buckets[key]
+
+    async def _serve(self) -> None:
+        """Form and run batches until cancelled."""
+        while True:
+            await self._wait_until_ready()
+            async with self._slot:
+                # Choose again: while waiting for the slot, items may have
+                # arrived or been cancelled.
+                batch = self._take_batch()
+                if batch:
+                    await self._execute(batch)
+
+    async def _wait_until_ready(self) -> None:
+        """Sleep until some bucket is full or its oldest item is overdue."""
+        loop = asyncio.get_running_loop()
+        while self._ready_key(loop.time()) is None:
+            self._wakeup.clear()
+            timeout: float | None = None
+            if self._buckets:
+                timeout = max(0.0, min(map(self._deadline, self._buckets.values())) - loop.time())
+            try:
+                async with asyncio.timeout(timeout):
+                    _ = await self._wakeup.wait()
+            except TimeoutError:
+                pass
+
+    def _deadline(self, bucket: _Bucket[In, Out]) -> float:
+        """Compute when the oldest item of a bucket has waited long enough.
+
+        Parameters
+        ----------
+        bucket : _Bucket[In, Out]
+            Bucket that is not empty.
+
+        Returns
+        -------
+        float
+            Event loop time.
+        """
+        return bucket.oldest_enqueued_at() + self._config.max_wait_ms / 1000
+
+    def _ready_key(self, now: float) -> tuple[Hashable] | None:
+        """Choose the bucket the next batch should come from.
+
+        Parameters
+        ----------
+        now : float
+            Event loop time.
+
+        Returns
+        -------
+        tuple[Hashable] | None
+            The key, wrapped because ``None`` is itself a valid key. ``None``
+            when every bucket should keep waiting.
+        """
+        if not self._buckets:
+            return None
+        deadline, key = min(
+            ((self._deadline(bucket), key) for key, bucket in self._buckets.items()),
+            key=lambda candidate: candidate[0],
+        )
+        if deadline <= now + _CLOCK_TOLERANCE_SECONDS:
+            return (key,)
+        for key, bucket in self._buckets.items():
+            if len(bucket) >= self._config.max_batch_size:
+                return (key,)
+        return None
+
+    def _take_batch(self) -> list[_Pending[In, Out]]:
+        """Remove the next batch from its bucket.
+
+        Returns
+        -------
+        list[_Pending[In, Out]]
+            Items with equal keys. Empty when nothing is ready any more.
+        """
+        ready = self._ready_key(asyncio.get_running_loop().time())
+        if ready is None:
+            return []
+        (key,) = ready
+        bucket = self._buckets[key]
+        batch = bucket.take(self._config.max_batch_size)
+        if not len(bucket):
+            del self._buckets[key]
+        return batch
+
+    async def _execute(self, batch: list[_Pending[In, Out]]) -> None:
+        """Run a batch and resolve the future of each item.
+
+        Parameters
+        ----------
+        batch : list[_Pending[In, Out]]
+            Items to run; not empty.
+        """
+        loop = asyncio.get_running_loop()
+        started_at = loop.time()
+        try:
+            outcomes = await self._run_or_split([pending.item for pending in batch])
+        except asyncio.CancelledError:
+            self._fail_stopped(batch)
+            raise
+        # Timings before futures: a resolved request may read them at once.
+        self._record_timings(batch, started_at, loop.time() - started_at)
+        for pending, outcome in zip(batch, outcomes, strict=True):
+            if pending.future.done():
+                continue
+            if isinstance(outcome, _Failure):
+                pending.future.set_exception(outcome.error)
+            else:
+                pending.future.set_result(outcome)
+
+    async def _run_or_split(self, items: list[In]) -> list[Out | _Failure]:
+        """Run items together, or in halves when the batch fails.
+
+        One bad item in a batch of 32 costs about 10 extra calls. A stage that
+        fails on everything costs twice the batch size.
+
+        Parameters
+        ----------
+        items : list[In]
+            Items to run; not empty.
+
+        Returns
+        -------
+        list[Out | _Failure]
+            One outcome per item, in order.
+        """
+        try:
+            outputs = await self._run_batch(items)
+        except Exception as exc:
+            if len(items) == 1:
+                return [_Failure(self._translate(exc))]
+            _logger.warning("batch_split", stage=self._name, batch_size=len(items), error=type(exc).__name__)
+            middle = len(items) // 2
+            return [*await self._run_or_split(items[:middle]), *await self._run_or_split(items[middle:])]
+        if len(outputs) != len(items):
+            # A bug in the stage, not a bad item, so splitting would not help.
+            reason = f"it returned {len(outputs)} outputs for {len(items)} items; return exactly one per item."
+            return [_Failure(StageError(self._name, reason)) for _ in items]
+        return list(outputs)
+
+    def _translate(self, exc: Exception) -> Exception:
+        """Turn an exception from model code into one callers can handle.
+
+        Parameters
+        ----------
+        exc : Exception
+            What the stage raised for a single item.
+
+        Returns
+        -------
+        Exception
+            `exc` itself if it blames the input, otherwise a
+            :class:`StageError` caused by it. The message names only the
+            exception type, because its text may quote the input.
+        """
+        if isinstance(exc, InvalidInputError):
+            return exc
+        error = StageError(self._name, type(exc).__name__)
+        error.__cause__ = exc
+        return error
+
+    def _record_timings(self, batch: list[_Pending[In, Out]], started_at: float, infer_seconds: float) -> None:
+        """Add a finished batch to the timings of every request in it.
+
+        Parameters
+        ----------
+        batch : list[_Pending[In, Out]]
+            Items that ran together.
+        started_at : float
+            Event loop time at which the batch started.
+        infer_seconds : float
+            Run time of the batch, including any splitting.
+        """
+        seen: set[RequestContext] = set()
+        for pending in batch:
+            timing = pending.owner.stages.setdefault(self._name, StageTiming())
+            timing.items += 1
+            timing.queue_seconds = max(timing.queue_seconds, started_at - pending.enqueued_at)
+            if pending.owner not in seen:
+                seen.add(pending.owner)
+                timing.batches += 1
+                timing.largest_batch = max(timing.largest_batch, len(batch))
+                timing.infer_seconds += infer_seconds
+        _logger.debug(
+            "batch_finished",
+            stage=self._name,
+            batch_size=len(batch),
+            requests=len(seen),
+            infer_ms=round(infer_seconds * 1000, 3),
+        )
+
+    def _fail_stopped(self, batch: list[_Pending[In, Out]]) -> None:
+        """Tell the owners of unfinished items that the engine stopped.
+
+        Parameters
+        ----------
+        batch : list[_Pending[In, Out]]
+            Items that will not run.
+        """
+        for pending in batch:
+            if not pending.future.done():
+                pending.future.set_exception(EngineStoppedError(f"Stage {self._name!r} stopped before the item ran."))

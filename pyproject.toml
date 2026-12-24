@@ -1,0 +1,97 @@
+[project]
+name = "anybatch"
+version = "0.0.1"
+description = "vLLM-style serving for non-LLM models: OCR, YOLO, classifiers and classic ML with async dynamic batching"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "vasilypht" }]
+requires-python = ">=3.12"
+# The core stays free of model runtimes: PyTorch, ONNX Runtime, or ultralytics
+# (AGPL-3.0) come only with the presets that need them.
+dependencies = [
+    "pydantic>=2.10",
+    "structlog>=24.4",
+    "typing-extensions>=4.12", # TypeVar defaults, in typing only from Python 3.13
+]
+
+[project.urls]
+Repository = "https://github.com/vasilypht/anybatch"
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "anyio>=4.6",
+    "pydoclint>=0.6",
+    "pyright>=1.1.390",
+    "pytest>=8.3",
+    "ruff>=0.9",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+indent-width = 4
+# Agent skills are copied from ai-development-skills and changed there, not here.
+extend-exclude = [".agents"]
+
+[tool.ruff.lint]
+# E4/E7/E9/F: Ruff's defaults. I: import order. UP: syntax of the target
+# Python version. B: likely bugs. SIM: simpler equivalent code. D: missing or
+# malformed docstrings, so no module, class, function, or method is left
+# undocumented.
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM", "D"]
+# UP046: Model and Engine need TypeVar defaults, which the PEP 695 syntax
+# supports only from Python 3.13.
+ignore = ["UP046"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test names describe the behavior; docstrings are optional there.
+"tests/**" = ["D"]
+
+[tool.ruff.lint.pydocstyle]
+# NumPy sections. This convention does not require a docstring on __init__:
+# constructor parameters are documented in the class docstring.
+convention = "numpy"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+# Read by both Pylance in the editor and the pyright CLI (`uv run pyright`),
+# so the editor and the command line report the same problems.
+[tool.pyright]
+include = ["src", "tests", "examples"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+reportImplicitOverride = "warning"
+reportUnusedCallResult = "warning"
+reportPrivateUsage = "warning"
+reportImplicitStringConcatenation = "warning"
+reportUnnecessaryTypeIgnoreComment = "warning"
+reportCallInDefaultInitializer = "warning"
+reportUnreachable = "warning"
+reportDeprecated = "warning"
+
+# Checks NumPy docstrings against signatures: parameter names, order and
+# types, and return types. Run with `uv run pydoclint <paths>`.
+[tool.pydoclint]
+style = "numpy"
+arg-type-hints-in-docstring = true
+check-return-types = true
+skip-checking-short-docstrings = false
+check-class-attributes = false
+skip-checking-raises = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "src"]
+# --doctest-modules: the examples in docstrings are part of the documentation
+# of the model API and must keep working.
+addopts = ["-ra", "--strict-markers", "--strict-config", "--doctest-modules"]
+xfail_strict = true
+# Warnings fail tests. Ignore a specific third-party warning here, with the
+# reason in a comment, rather than turning this off.
+filterwarnings = ["error"]
