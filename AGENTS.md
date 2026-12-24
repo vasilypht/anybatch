@@ -56,7 +56,8 @@ Implemented:
 - The server calls the engine only through `infer_many(inputs, params)`. Inputs, parameters, and
   outputs must stay serializable, so that the engine can move to a subprocess.
 - The API is OpenAI-style, not OpenAI-compatible: `model` and `input` in, `data` out,
-  milliseconds in `timings`. `usage` is reserved for tokens.
+  milliseconds in `timings`. Every response has `usage` with the number of `inputs`; models that
+  work with tokens will add token counts to it, named as in OpenAI's API.
 - Queued images stay compressed, and the number of decoded images is bounded: a 12 MP photo
   takes 36 MB decoded.
 - Logs are JSON on stdout via structlog. Errors, 429s and slow requests are always logged,
@@ -70,6 +71,7 @@ Agreed for the parts that are not written yet:
   Both wrap the same engine code and pass the same tests; `bench` results decide the default.
 - `box` is always `[x1, y1, x2, y2]`; four-point OCR regions use `polygon`.
 - Image URLs in `input` will be off by default and need a domain allowlist, to prevent SSRF.
+- A Python client library, as a convenience over the HTTP API, which stays usable on its own.
 - `ultralytics` (AGPL-3.0) is an optional extra, never a core dependency.
 
 ## Ask before changing

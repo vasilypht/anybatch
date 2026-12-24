@@ -104,6 +104,7 @@ async def test_json_request_returns_openai_style_list() -> None:
     assert body["data"][0]["object"] == "detection"
     assert body["data"][0]["detections"] == [{"label": "red", "score": 1.0, "box": [0, 0, 4, 2]}]
     assert body["data"][1]["detections"] == []
+    assert body["usage"] == {"inputs": 2}
     assert body["timings"].keys() == {"decode_ms", "queue_ms", "infer_ms", "total_ms"}
 
 
@@ -131,6 +132,7 @@ async def test_concurrent_requests_share_a_batch() -> None:
     batches = float(metrics.split('anybatch:batch_size_count{stage="forward"} ')[1].split("\n")[0])
     assert batches < 8
     assert 'anybatch:requests_total{status="200"} 8.0' in metrics
+    assert "anybatch:inputs_total 8.0" in metrics
     assert "anybatch:decode_seconds_count 8.0" in metrics
     assert "anybatch:requests_running 0.0" in metrics
 

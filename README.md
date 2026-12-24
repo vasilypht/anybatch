@@ -69,6 +69,7 @@ curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
 {
   "id": "ocr-5f0c…", "object": "list", "created": 1798233342, "model": "ToyOcr",
   "data": [{"index": 0, "object": "ocr", "text": "BREAD\nTOTAL 12.50", "lines": ["BREAD", "TOTAL 12.50"]}],
+  "usage": {"inputs": 1},
   "timings": {"decode_ms": 0.0, "queue_ms": 10.62, "infer_ms": 0.31, "total_ms": 11.84}
 }
 ```
@@ -167,6 +168,9 @@ annotations. `anybatch serve --help` lists the server's own.
 curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg -F min_score=0.5
 ```
 
+`usage` counts what was processed, `inputs` being images, texts, or rows; the total is in
+`anybatch:inputs_total`. `timings` shows where the time went.
+
 Errors look like OpenAI's: `{"error": {"message": …, "type": …, "code": 429}}`. A full queue
 answers 429, a slow request 504, a wrong one 400. When a client disconnects, its queued work is
 dropped.
@@ -206,6 +210,7 @@ key, one request after another, and hands them over.
 |---|---|
 | ✅ | Batching engine and the model API |
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
+| ⏳ | Python client library: typed results and async calls instead of raw HTTP |
 | ⏳ | Presets: YOLO detection and masks, EasyOCR |
 | ⏳ | `anybatch bench`, then an engine in a subprocess and a comparison of the two |
 | ⏳ | Image classifiers, scikit-learn and boosting, ONNX |

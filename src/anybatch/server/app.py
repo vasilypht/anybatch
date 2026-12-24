@@ -287,9 +287,11 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
                     "created": int(time.time()),
                     "model": settings.model_name,
                     "data": [_data_entry(index, model.task, output) for index, output in enumerate(outputs)],
+                    "usage": {"inputs": inputs},
                     "timings": _timings(record, time.monotonic() - began),
                 }
                 response = _json_response(body)
+                metrics.inputs.inc(inputs)
         except HTTPException as exc:
             response = _error_response(exc.status_code, str(exc.detail))
         except tuple(_ERROR_STATUS) as exc:
