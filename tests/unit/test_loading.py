@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from anybatch import Model
-from anybatch.loading import ModelLoadError, create_model, find_model
+from anybatch.loading import ModelLoadError, create_model, find_model, resolve_model
+from anybatch.presets import PresetError
 
 SOURCE = """
 import anybatch as ab
@@ -70,5 +71,21 @@ def test_model_without_init_takes_no_options() -> None:
         task = "echo"
 
     assert isinstance(create_model(Plain, {}), Plain)
-    with pytest.raises(ModelLoadError, match="Options of Plain: none"):
+    with pytest.raises(ModelLoadError, match="Options of the model: none"):
         _ = create_model(Plain, {"weights": "a"})
+
+
+def test_yolo_weights_are_served_under_their_own_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("anybatch.presets.Preset.factory", lambda self: self.name)
+    target = resolve_model("runs/best.pt")
+    assert (target.factory, target.name, target.options) == ("yolo", "best", {"weights": "runs/best.pt"})
+    assert resolve_model("easyocr").factory == "easyocr"
+
+
+def test_missing_packages_of_a_preset_name_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(name: str) -> None:
+        raise ModuleNotFoundError("No module named 'cv2'", name="cv2")
+
+    monkeypatch.setattr("importlib.import_module", fail)
+    with pytest.raises(PresetError, match=r"needs cv2; run: pip install 'anybatch\[yolo\]'"):
+        _ = resolve_model("yolo")

@@ -12,6 +12,7 @@
 <p align="center">
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="#presets">Presets</a> ·
   <a href="#writing-a-model">Writing a model</a> ·
   <a href="#serving">Serving</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -28,8 +29,8 @@ input at a time while the GPU sits mostly idle.
 served one request; the engine batches the calls of all requests in flight.
 
 > [!NOTE]
-> Early development. The engine, the model API, and the HTTP server work today. Ready-made
-> presets for YOLO, EasyOCR, and others are next: see the [roadmap](#roadmap).
+> Early development. The engine, the HTTP server, and the presets for YOLO and EasyOCR work, but
+> nothing has been measured on a GPU yet. What comes next is in the [roadmap](#roadmap).
 
 ## Features
 
@@ -52,12 +53,26 @@ served one request; the engine batches the calls of all requests in flight.
 
 ## Quick start
 
-A toy OCR model that needs no weights:
-
 ```bash
 git clone https://github.com/vasilypht/anybatch && cd anybatch
-uv sync
-uv run anybatch serve examples/two_stages.py
+uv sync --all-extras
+
+uv run anybatch serve yolo11n.pt                  # POST /v1/detect
+uv run anybatch serve yolo11n-seg.pt              # POST /v1/segment
+uv run anybatch serve easyocr --langs ru,en       # POST /v1/ocr
+```
+
+```bash
+curl localhost:8000/v1/detect -F file=@photo.jpg -F conf=0.4
+```
+
+Each command serves one model on one port. Missing weights are downloaded on the first start.
+See [presets](#presets) for their options.
+
+To look around without any weights, serve the toy OCR model from the examples:
+
+```bash
+uv sync && uv run anybatch serve examples/two_stages.py
 ```
 
 ```bash
@@ -73,6 +88,28 @@ curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
   "timings": {"decode_ms": 0.0, "queue_ms": 10.62, "infer_ms": 0.31, "total_ms": 11.84}
 }
 ```
+
+## Presets
+
+| | `yolo` | `easyocr` |
+|---|---|---|
+| Serve | `yolo11n.pt`, or `yolo --weights best.pt` | `easyocr` |
+| Endpoint | `/v1/detect` or `/v1/segment`, by the weights | `/v1/ocr` |
+| Request parameters | `conf`, `iou`, `max_det`, `classes`, `mask_format` | `min_score`, `text_threshold`, `low_text`, `link_threshold` |
+| Options | `--device`, `--imgsz`, `--half` | `--langs`, `--device`, `--model-dir`, `--canvas-size` |
+| Batched stages | `forward` | `detect`, `recognize` |
+| Extra | `yolo` | `easyocr` |
+
+Results are compared with the original libraries in [the tests](tests/integration/test_presets.py):
+batched detections and texts match `ultralytics` and `readtext()` on the same images.
+
+Masks come as polygons, one per visible part of an object, or as exact COCO RLE with
+`mask_format=rle`.
+
+> [!IMPORTANT]
+> The `yolo` preset uses [ultralytics](https://github.com/ultralytics/ultralytics), which is
+> licensed under AGPL-3.0. It is installed only with the extra, and whoever serves YOLO models has
+> to comply with that license or buy a commercial one.
 
 ## Writing a model
 
@@ -210,8 +247,8 @@ key, one request after another, and hands them over.
 |---|---|
 | ✅ | Batching engine and the model API |
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
+| ✅ | Presets: YOLO detection and masks, EasyOCR |
 | ⏳ | Python client library: typed results and async calls instead of raw HTTP |
-| ⏳ | Presets: YOLO detection and masks, EasyOCR |
 | ⏳ | `anybatch bench`, then an engine in a subprocess and a comparison of the two |
 | ⏳ | Image classifiers, scikit-learn and boosting, ONNX |
 | ⏳ | More OCR models, BERT, several GPUs |
@@ -224,21 +261,23 @@ src/anybatch/
   batcher.py    queues, grouping, fairness, splitting of failed batches
   engine.py     threads, admission, timeouts, shutdown
   inputs.py     decoding and checking of inputs, ab.Image
+  presets/      YOLO, EasyOCR
   loading.py    model class and options from the command line
   cli.py        anybatch serve
   server/       HTTP API, logs, metrics
   context.py    per-request timings
   errors.py     errors a caller can handle
 examples/       models that run without weights
-tests/          unit tests; the batcher is tested on a virtual clock
+tests/          unit tests, and presets compared with the original libraries
 tools/          the README banner
 ```
 
 ## Development
 
 ```bash
-uv sync
+uv sync --all-extras
 uv run ruff format && uv run ruff check && uv run pyright && uv run pytest
+uv run pytest -m integration    # real weights, about 100 MB on the first run
 ```
 
 Conventions, commands, and design decisions for people and coding agents are in

@@ -1,15 +1,16 @@
-"""Find a model class by name and create it from command-line options.
+"""Find a model by name and create it from command-line options.
 
-A model is written as ``path/to/file.py:ClassName`` or ``package.module:ClassName``.
+A model is a preset, ``easyocr``; YOLO weights, ``yolo11n.pt``; or a class, ``path/to/file.py:ClassName`` or ``package.module:ClassName``.
 The class may be left out when the module defines only one model. Importing a
-module runs it, so the name must come from the operator, never from a client.
+module or weights runs their code, so the name must come from the operator, never from a client.
 """
 
 import importlib
 import importlib.util
 import inspect
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType, UnionType
 from typing import Union, cast, get_args, get_origin, get_type_hints
@@ -19,10 +20,57 @@ from pydantic import TypeAdapter, ValidationError
 from anybatch.errors import AnyBatchError
 from anybatch.inputs import describe_problems
 from anybatch.model import Model
+from anybatch.presets import PRESETS
 
 
 class ModelLoadError(AnyBatchError):
     """The model cannot be found or its options are wrong."""
+
+
+@dataclass(frozen=True, slots=True)
+class ModelTarget:
+    """What a name on the command line stands for.
+
+    Attributes
+    ----------
+    factory : Callable[..., Model[object]]
+        Model class or function that creates the model.
+    name : str
+        Default name in the API.
+    options : Mapping[str, str]
+        Options implied by the name, such as the weights.
+    """
+
+    factory: Callable[..., Model[object]]
+    name: str
+    options: Mapping[str, str] = field(default_factory=dict)
+
+
+def resolve_model(spec: str) -> ModelTarget:
+    """Find a preset or a model class.
+
+    Parameters
+    ----------
+    spec : str
+        Name of a preset, a ``.pt`` file for the preset ``yolo``, or a class
+        as :func:`find_model` takes it.
+
+    Returns
+    -------
+    ModelTarget
+        How to create the model.
+
+    Raises
+    ------
+    AnyBatchError
+        If there is no such model, or the packages of the preset are missing.
+    """
+    if spec in PRESETS:
+        return ModelTarget(PRESETS[spec].factory(), name=spec)
+    if spec.endswith(".pt"):
+        return ModelTarget(PRESETS["yolo"].factory(), name=Path(spec).stem, options={"weights": spec})
+    cls = find_model(spec)
+    return ModelTarget(cls, name=cls.__name__)
 
 
 def find_model(spec: str) -> type[Model[object]]:
@@ -59,13 +107,13 @@ def find_model(spec: str) -> type[Model[object]]:
     return models[0]
 
 
-def create_model(cls: type[Model[object]], options: Mapping[str, str]) -> Model[object]:
-    """Create a model, converting text options by the types in ``__init__``.
+def create_model(factory: Callable[..., Model[object]], options: Mapping[str, str]) -> Model[object]:
+    """Create a model, converting text options by its type annotations.
 
     Parameters
     ----------
-    cls : type[Model[object]]
-        Model class.
+    factory : Callable[..., Model[object]]
+        Model class or function that creates the model.
     options : Mapping[str, str]
         Text by argument name. ``"ru,en"`` becomes two items for a ``list``.
 
@@ -81,22 +129,23 @@ def create_model(cls: type[Model[object]], options: Mapping[str, str]) -> Model[
     """
     accepted = {
         name: parameter
-        for name, parameter in list(inspect.signature(cls.__init__).parameters.items())[1:]
+        for name, parameter in inspect.signature(factory).parameters.items()
         if parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
     }
     known = ", ".join(_flag(name) for name in accepted) or "none"
     unknown = [_flag(name) for name in options if name not in accepted]
     if unknown:
-        raise ModelLoadError(f"Unknown option {', '.join(unknown)}. Options of {cls.__name__}: {known}.")
+        raise ModelLoadError(f"Unknown option {', '.join(unknown)}. Options of the model: {known}.")
     missing = [
         _flag(name)
         for name, parameter in accepted.items()
         if parameter.default is parameter.empty and name not in options
     ]
     if missing:
-        raise ModelLoadError(f"{cls.__name__} needs {', '.join(missing)}.")
-    hints = get_type_hints(cls.__init__) if accepted else {}
-    return cls(**{name: _convert(name, text, hints.get(name, str)) for name, text in options.items()})
+        raise ModelLoadError(f"The model needs {', '.join(missing)}.")
+    annotated = factory.__init__ if isinstance(factory, type) else factory
+    hints = get_type_hints(annotated) if accepted else {}
+    return factory(**{name: _convert(name, text, hints.get(name, str)) for name, text in options.items()})
 
 
 def parse_options(arguments: Sequence[str]) -> dict[str, str]:
@@ -166,7 +215,9 @@ def _import_module(location: str) -> ModuleType:
             return importlib.import_module(location)
         except ModuleNotFoundError as exc:
             if exc.name and (location == exc.name or location.startswith(f"{exc.name}.")):
-                raise ModelLoadError(f"No model {location!r}; give file.py:Class or package.module:Class.") from exc
+                raise ModelLoadError(
+                    f"No model {location!r}; give file.py:Class, package.module:Class, weights.pt, or a preset: {', '.join(PRESETS)}."
+                ) from exc
             raise
     path = Path(location).resolve()
     module_spec = importlib.util.spec_from_file_location(path.stem, path)

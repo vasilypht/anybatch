@@ -22,6 +22,11 @@ dependencies = [
     "uvicorn[standard]>=0.32",
 ]
 
+# Named after the presets; an error message tells the user which one to install.
+[project.optional-dependencies]
+yolo = ["ultralytics>=8.4"] # AGPL-3.0
+easyocr = ["easyocr>=1.7.2"]
+
 [project.scripts]
 anybatch = "anybatch.cli:app"
 
@@ -99,9 +104,13 @@ skip-checking-raises = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "src"]
+# -m "not integration": the default run is the fast suite without weights.
 # --doctest-modules: the examples in docstrings are part of the documentation
 # of the model API and must keep working.
-addopts = ["-ra", "--strict-markers", "--strict-config", "--doctest-modules"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "--doctest-modules", "-m", "not integration"]
+markers = [
+    "integration: needs real weights and the extras of the presets; run with `pytest -m integration`",
+]
 xfail_strict = true
 # Warnings fail tests. Ignore a specific third-party warning here, with the
 # reason in a comment, rather than turning this off.

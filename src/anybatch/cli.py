@@ -9,7 +9,7 @@ import uvicorn
 from anybatch.batcher import BatchConfig
 from anybatch.engine import Engine
 from anybatch.errors import AnyBatchError
-from anybatch.loading import ModelLoadError, create_model, find_model, parse_options
+from anybatch.loading import ModelLoadError, create_model, parse_options, resolve_model
 from anybatch.model import Model
 from anybatch.server.app import ServerSettings, create_app
 from anybatch.server.logs import LogFormat, LogLevel, configure_logging
@@ -32,10 +32,10 @@ def show_version() -> None:
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def serve(
     context: typer.Context,
-    model: Annotated[str, typer.Argument(help="Model class: file.py:Class or package.module:Class.")],
+    model: Annotated[str, typer.Argument(help="Preset (yolo, easyocr), YOLO weights (yolo11n.pt), or file.py:Class.")],
     host: Annotated[str, typer.Option(help="Address to listen on; 0.0.0.0 for all.")] = "127.0.0.1",
     port: Annotated[int, typer.Option(help="Port to listen on.")] = 8000,
-    served_model_name: Annotated[str | None, typer.Option(help="Name in the API. Default: the class name.")] = None,
+    served_model_name: Annotated[str | None, typer.Option(help="Name in the API. Default: from the model.")] = None,
     api_key: Annotated[
         str | None, typer.Option(envvar="ANYBATCH_API_KEY", help="Require this key for /v1.", show_envvar=True)
     ] = None,
@@ -58,13 +58,13 @@ def serve(
     """Serve one model over HTTP.
 
     Options that are not listed here go to the model: `--weights best.pt`
-    becomes the `weights` argument of its __init__.
+    becomes the `weights` argument of the model.
     """  # noqa: DOC101, DOC103
     # The rules are off because Typer prints the docstring as the command's
     # help, and each option already documents itself.
     try:
-        model_class = find_model(model)
-        instance = create_model(model_class, parse_options(context.args))
+        target = resolve_model(model)
+        instance = create_model(target.factory, {**target.options, **parse_options(context.args)})
         metrics = ServerMetrics()
         engine = Engine(
             instance,
@@ -76,7 +76,7 @@ def serve(
             on_batch=metrics.record_batch,
         )
         settings = ServerSettings(
-            model_name=served_model_name or model_class.__name__,
+            model_name=served_model_name or target.name,
             api_key=api_key,
             max_body_bytes=max_body_mb * 1024 * 1024,
             access_log_sample=access_log_sample,

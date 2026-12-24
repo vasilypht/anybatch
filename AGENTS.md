@@ -25,8 +25,10 @@ service, one model per process.
 | `src/anybatch/engine.py` | Threads, admission, timeouts, shutdown. |
 | `src/anybatch/inputs.py` | Decoding and checking of inputs; `ab.Image`. |
 | `src/anybatch/server/` | HTTP API, request parsing, logs, metrics. |
+| `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `examples/` | Models that run without weights; `tests/unit/test_examples.py` runs them. |
+| `tests/integration/` | Presets on real weights, compared with the original libraries. |
 | `tests/unit/` | Unit tests. Batcher tests use the virtual clock from `conftest.py`. |
 | `tools/readme_banner.py` | Draws `docs/images/banner.png`. |
 
@@ -34,12 +36,13 @@ service, one model per process.
 
 | Task | Command |
 | --- | --- |
-| Set up | `uv sync` |
+| Set up | `uv sync --all-extras` (without the extras, Pyright cannot check the presets) |
 | Run locally | `uv run anybatch serve examples/two_stages.py --log-format console` |
 | Format and lint | `uv run ruff format && uv run ruff check` |
 | Type check | `uv run pyright` |
 | Docstring check | `uv run pydoclint src examples tools` |
 | Tests and doctests | `uv run pytest` |
+| Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
 | Redraw the banner | `uv run --with pillow python tools/readme_banner.py` |
 
 ## Project decisions
@@ -63,16 +66,18 @@ Implemented:
 - Logs are JSON on stdout via structlog. Errors, 429s and slow requests are always logged,
   successful ones are sampled at 1% (`--access-log-sample`). Never log images, recognized text,
   or keys; exception messages only at debug level. `request_id` is never a metric label.
+- `box` is always `[x1, y1, x2, y2]`; four-point OCR regions use `polygon`.
+- A preset must give the same results as the library it is built on. Its test compares them, with
+  several requests in a batch.
+- `ultralytics` (AGPL-3.0) is an optional extra, never a core dependency.
 - Model files are trusted input from the operator. The API never loads models.
 
 Agreed for the parts that are not written yet:
 
 - The engine will also run in a subprocess (`--engine process`; the thread stays the default).
   Both wrap the same engine code and pass the same tests; `bench` results decide the default.
-- `box` is always `[x1, y1, x2, y2]`; four-point OCR regions use `polygon`.
 - Image URLs in `input` will be off by default and need a domain allowlist, to prevent SSRF.
 - A Python client library, as a convenience over the HTTP API, which stays usable on its own.
-- `ultralytics` (AGPL-3.0) is an optional extra, never a core dependency.
 
 ## Ask before changing
 

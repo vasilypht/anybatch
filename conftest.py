@@ -1,5 +1,6 @@
 """Pytest settings for the tests and for the doctests in ``src``."""
 
+import importlib.util
 from collections.abc import Generator
 
 import pytest
@@ -17,3 +18,7 @@ def quiet_logs() -> Generator[None, None, None]:
     """
     with capture_logs():
         yield
+
+
+# Doctests import every module in src, and the presets need their extras.
+collect_ignore_glob = [] if importlib.util.find_spec("torch") else ["src/anybatch/presets/[a-z]*.py"]

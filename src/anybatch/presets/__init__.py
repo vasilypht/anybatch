@@ -1,0 +1,66 @@
+"""Ready-made models: names and where they live.
+
+This module stays light. A preset is imported only when it is served, because
+it pulls in its runtime, which comes with an optional extra::
+
+    pip install "anybatch[yolo]"
+"""
+
+import importlib
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import cast
+
+from anybatch.errors import AnyBatchError
+from anybatch.model import Model
+
+
+class PresetError(AnyBatchError):
+    """A preset cannot be used: its packages are missing or its weights do not fit."""
+
+
+@dataclass(frozen=True, slots=True)
+class Preset:
+    """A model that can be served by name.
+
+    Attributes
+    ----------
+    name : str
+        Name on the command line, also the name of the extra with its packages.
+    module : str
+        Module that defines ``create``, a function that builds the model. Its
+        arguments are the options of the preset.
+    """
+
+    name: str
+    module: str
+
+    def factory(self) -> Callable[..., Model[object]]:
+        """Import the preset.
+
+        Returns
+        -------
+        Callable[..., Model[object]]
+            Function that creates the model.
+
+        Raises
+        ------
+        PresetError
+            If its packages are not installed.
+        """
+        try:
+            module = importlib.import_module(self.module)
+        except ModuleNotFoundError as exc:
+            raise PresetError(
+                f"The preset {self.name!r} needs {exc.name}; run: pip install 'anybatch[{self.name}]'"
+            ) from exc
+        return cast(Callable[..., Model[object]], module.create)
+
+
+PRESETS = {
+    preset.name: preset
+    for preset in (
+        Preset("yolo", "anybatch.presets.yolo"),
+        Preset("easyocr", "anybatch.presets.easyocr"),
+    )
+}

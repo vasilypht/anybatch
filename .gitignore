@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Weights, which ultralytics downloads into the current directory
+*.pt
