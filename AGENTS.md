@@ -27,6 +27,8 @@ service, one model per process.
 | `src/anybatch/server/` | HTTP API, request parsing, logs, metrics. |
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
+| `src/anybatch/bench.py` | Load generator behind `anybatch bench`. |
+| `benchmarks/` | `compare.py`: presets against calling the libraries for each request. |
 | `examples/` | Models that run without weights; `tests/unit/test_examples.py` runs them. |
 | `tests/integration/` | Presets on real weights, compared with the original libraries. |
 | `tests/unit/` | Unit tests. Batcher tests use the virtual clock from `conftest.py`. |
@@ -40,9 +42,10 @@ service, one model per process.
 | Run locally | `uv run anybatch serve examples/two_stages.py --log-format console` |
 | Format and lint | `uv run ruff format && uv run ruff check` |
 | Type check | `uv run pyright` |
-| Docstring check | `uv run pydoclint src examples tools` |
+| Docstring check | `uv run pydoclint src examples tools benchmarks` |
 | Tests and doctests | `uv run pytest` |
 | Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
+| Benchmark on a GPU | `uv run --all-extras python benchmarks/compare.py yolo` (or `easyocr`) |
 | Redraw the banner | `uv run --with pillow python tools/readme_banner.py` |
 
 ## Project decisions

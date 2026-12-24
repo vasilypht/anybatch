@@ -16,6 +16,7 @@ dependencies = [
     "prometheus-client>=0.21",
     "pydantic>=2.10",
     "python-multipart>=0.0.18",
+    "rich>=13.9",
     "structlog>=24.4",
     "typer>=0.15",
     "typing-extensions>=4.12", # TypeVar defaults, in typing only from Python 3.13
@@ -80,7 +81,7 @@ indent-style = "space"
 # Read by both Pylance in the editor and the pyright CLI (`uv run pyright`),
 # so the editor and the command line report the same problems.
 [tool.pyright]
-include = ["src", "tests", "examples"]
+include = ["src", "tests", "examples", "benchmarks"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 reportImplicitOverride = "warning"

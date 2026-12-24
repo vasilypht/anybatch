@@ -224,3 +224,6 @@ __marimo__/
 
 # Weights, which ultralytics downloads into the current directory
 *.pt
+
+# Results of benchmarks/compare.py
+bench-*.json

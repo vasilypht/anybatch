@@ -4,7 +4,7 @@ Labels stay few and bounded: a request id or a client's text in a label would
 create a time series per value and exhaust Prometheus.
 """
 
-from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, ProcessCollector, generate_latest
 
 from anybatch.batcher import BatchReport
 
@@ -34,6 +34,8 @@ class ServerMetrics:
 
     def __init__(self) -> None:
         self._registry: CollectorRegistry = CollectorRegistry()
+        # CPU time and memory of the process; reports nothing outside Linux.
+        _ = ProcessCollector(registry=self._registry)
         self.requests: Counter = Counter("anybatch:requests", "Finished requests.", ["status"], registry=self._registry)
         self.inputs: Counter = Counter(
             "anybatch:inputs", "Inputs processed in successful requests.", registry=self._registry
