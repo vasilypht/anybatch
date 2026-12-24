@@ -1,0 +1,14 @@
+interface:
+  display_name: ML Inference
+  short_description: Check model output parity, batching, and performance
+  default_prompt: Use $ml-inference to verify this inference pipeline against a reference
+    and check batching behavior.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

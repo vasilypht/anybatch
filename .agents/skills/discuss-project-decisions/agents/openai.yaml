@@ -1,0 +1,13 @@
+interface:
+  display_name: Project Decisions
+  short_description: Ask about borderline choices with options and a recommendation
+  default_prompt: Use $discuss-project-decisions to compare approaches to this task, recommend one, and ask what would change the choice.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

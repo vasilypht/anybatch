@@ -1,0 +1,98 @@
+# Tool defaults for a new project. Merge into its pyproject.toml and align
+# target-version and pythonVersion with the minimum supported Python.
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+indent-width = 4
+
+[tool.ruff.lint]
+# E4/E7/E9/F: Ruff's defaults. I: import order. UP: syntax of the target
+# Python version. B: likely bugs. SIM: simpler equivalent code. D: missing or
+# malformed docstrings, so no module, class, function, or method is left
+# undocumented.
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM", "D"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test names describe the behavior; docstrings are optional there.
+"tests/**" = ["D"]
+
+[tool.ruff.lint.pydocstyle]
+# NumPy sections. This convention does not require a docstring on __init__:
+# constructor parameters are documented in the class docstring.
+convention = "numpy"
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI declares dependencies and parameters as call defaults by design;
+# without this, B008 flags every route that does not use Annotated.
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Security",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Header",
+    "fastapi.Cookie",
+    "fastapi.Body",
+    "fastapi.Form",
+    "fastapi.File",
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+# Read by both Pylance in the editor and the pyright CLI (`uv run pyright`),
+# so the editor and the command line report the same problems.
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+reportImplicitOverride = "warning"
+reportUnusedCallResult = "warning"
+reportPrivateUsage = "warning"
+reportImplicitStringConcatenation = "warning"
+reportUnnecessaryTypeIgnoreComment = "warning"
+reportMissingSuperCall = "warning"
+reportCallInDefaultInitializer = "warning"
+reportUnreachable = "warning"
+reportDeprecated = "warning"
+
+# Checks NumPy docstrings against signatures: parameter names, order and
+# types, and return types. Run with `uv run pydoclint <paths>`.
+[tool.pydoclint]
+style = "numpy"
+# Types are written in the docstring too, and must match the annotations, so
+# a changed signature cannot leave a stale docstring behind.
+arg-type-hints-in-docstring = true
+check-return-types = true
+# A one-line docstring is checked too: every function with parameters or a
+# return value documents them, however small it is.
+skip-checking-short-docstrings = false
+# Attributes lists public instance attributes set in __init__ too, as numpydoc
+# allows; pydoclint only knows class-level attributes and would report those
+# entries as extra.
+check-class-attributes = false
+# Raises documents what a caller can get, including exceptions that pass
+# through from callees (a ValueError from strptime); pydoclint only sees
+# `raise` statements in the body and would report those entries as wrong.
+skip-checking-raises = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Lets tests import the application when it is not installed as a package
+# (a uv app without a build system). Drop it when the project is installed,
+# such as a src/ layout with a build backend.
+pythonpath = ["."]
+# -m "not integration": the default run is the fast, offline unit suite.
+# `pytest -m integration` on the command line replaces it and runs only the
+# tests that need real services. Strict flags turn a typo in a marker or a
+# setting into an error instead of a silently ignored option.
+addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not integration"]
+# An xfail test that starts passing fails the run, so a fixed bug's marker
+# gets removed instead of hiding a regression later.
+xfail_strict = true
+# Warnings fail tests. Ignore a specific third-party warning here, with the
+# reason in a comment, rather than turning this off.
+filterwarnings = ["error"]
+markers = [
+    "integration: needs a real database, broker, or external API; run with `pytest -m integration`",
+]

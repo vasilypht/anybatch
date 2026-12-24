@@ -1,0 +1,13 @@
+interface:
+  display_name: Commit Messages
+  short_description: Write commit messages and pull request descriptions that explain why
+  default_prompt: Use $commit-messages to write the commit message for the staged changes.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

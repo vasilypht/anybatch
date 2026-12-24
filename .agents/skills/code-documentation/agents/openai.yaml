@@ -1,0 +1,13 @@
+interface:
+  display_name: Code Documentation
+  short_description: Write docstrings and comments that explain contracts and decisions
+  default_prompt: Use $code-documentation to document this code.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true
