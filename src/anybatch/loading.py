@@ -1,6 +1,7 @@
 """Find a model by name and create it from command-line options.
 
-A model is a preset, ``easyocr``; YOLO weights, ``yolo11n.pt``; or a class, ``path/to/file.py:ClassName`` or ``package.module:ClassName``.
+A model is a preset, ``easyocr``; a file, ``yolo11n.pt`` or ``model.joblib``;
+or a class, ``path/to/file.py:ClassName`` or ``package.module:ClassName``.
 The class may be left out when the module defines only one model. Importing a
 module or weights runs their code, so the name must come from the operator, never from a client.
 """
@@ -20,7 +21,7 @@ from pydantic import TypeAdapter, ValidationError
 from anybatch.errors import AnyBatchError
 from anybatch.inputs import describe_problems
 from anybatch.model import Model
-from anybatch.presets import PRESETS
+from anybatch.presets import PRESET_BY_SUFFIX, PRESETS
 
 
 class ModelLoadError(AnyBatchError):
@@ -52,7 +53,8 @@ def resolve_model(spec: str) -> ModelTarget:
     Parameters
     ----------
     spec : str
-        Name of a preset, a ``.pt`` file for the preset ``yolo``, or a class
+        Name of a preset, a file with weights whose suffix names the preset,
+        such as ``.pt`` for ``yolo``, or a class
         as :func:`find_model` takes it.
 
     Returns
@@ -67,8 +69,9 @@ def resolve_model(spec: str) -> ModelTarget:
     """
     if spec in PRESETS:
         return ModelTarget(PRESETS[spec].factory(), name=spec)
-    if spec.endswith(".pt"):
-        return ModelTarget(PRESETS["yolo"].factory(), name=Path(spec).stem, options={"weights": spec})
+    preset = PRESET_BY_SUFFIX.get(Path(spec).suffix)
+    if preset is not None:
+        return ModelTarget(PRESETS[preset].factory(), name=Path(spec).stem, options={"weights": spec})
     cls = find_model(spec)
     return ModelTarget(cls, name=cls.__name__)
 
@@ -216,7 +219,7 @@ def _import_module(location: str) -> ModuleType:
         except ModuleNotFoundError as exc:
             if exc.name and (location == exc.name or location.startswith(f"{exc.name}.")):
                 raise ModelLoadError(
-                    f"No model {location!r}; give file.py:Class, package.module:Class, weights.pt, or a preset: {', '.join(PRESETS)}."
+                    f"No model {location!r}; give file.py:Class, package.module:Class, a .pt or .joblib file, or a preset: {', '.join(PRESETS)}."
                 ) from exc
             raise
     path = Path(location).resolve()

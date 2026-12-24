@@ -62,5 +62,10 @@ PRESETS = {
     for preset in (
         Preset("yolo", "anybatch.presets.yolo"),
         Preset("easyocr", "anybatch.presets.easyocr"),
+        Preset("timm", "anybatch.presets.timm"),
+        Preset("sklearn", "anybatch.presets.sklearn"),
     )
 }
+
+# Files that can be served without naming the preset.
+PRESET_BY_SUFFIX = {".pt": "yolo", ".joblib": "sklearn", ".pkl": "sklearn", ".pickle": "sklearn"}

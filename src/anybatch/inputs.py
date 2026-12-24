@@ -17,14 +17,15 @@ import binascii
 import io
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Annotated, cast, get_args, get_origin, override
+from dataclasses import dataclass, is_dataclass
+from types import UnionType
+from typing import Annotated, TypeAliasType, Union, cast, get_args, get_origin, is_typeddict, override
 
 import numpy as np
 import numpy.typing as npt
 from PIL import Image as PilImage
 from PIL import ImageOps
-from pydantic import ConfigDict, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from pydantic.errors import PydanticSchemaGenerationError
 
 from anybatch.errors import InvalidInputError
@@ -145,6 +146,9 @@ class InputParser:
         Whether to run `parse` in the CPU pool and bound its results.
     list_depth : int
         Nesting of lists in one input: 0 for an image, 1 for a table row.
+    object_depth : int
+        The same for inputs that hold JSON objects. For a table row that may
+        also be written as an object, it is 0 while `list_depth` is 1.
     json_schema : Mapping[str, object]
         Schema of one input.
     """
@@ -152,6 +156,7 @@ class InputParser:
     parse: Callable[[object], object]
     is_heavy: bool
     list_depth: int
+    object_depth: int
     json_schema: Mapping[str, object]
 
     def split(self, value: object) -> list[object]:
@@ -174,7 +179,8 @@ class InputParser:
             if not inner:
                 break
             inner = inner[0]
-        return list(value) if isinstance(value, list) and depth > self.list_depth else [value]
+        own_depth = self.object_depth if isinstance(inner, dict) else self.list_depth
+        return list(value) if isinstance(value, list) and depth > own_depth else [value]
 
 
 def build_parser(input_type: object) -> InputParser:
@@ -193,9 +199,11 @@ def build_parser(input_type: object) -> InputParser:
     if get_origin(input_type) is Annotated:
         for mark in get_args(input_type)[1:]:
             if isinstance(mark, InputDecoder):
-                return InputParser(mark.decode, is_heavy=True, list_depth=0, json_schema=mark.json_schema())
+                return InputParser(
+                    mark.decode, is_heavy=True, list_depth=0, object_depth=0, json_schema=mark.json_schema()
+                )
     if input_type is object:
-        return InputParser(lambda raw: raw, is_heavy=False, list_depth=0, json_schema={})
+        return InputParser(lambda raw: raw, is_heavy=False, list_depth=0, object_depth=0, json_schema={})
     # TypeAdapter takes any type form; `type` is the closest a checker knows.
     type_form = cast(type[object], input_type)
     try:
@@ -230,7 +238,13 @@ def build_parser(input_type: object) -> InputParser:
         except ValidationError as exc:
             raise InvalidInputError(describe_problems(exc)) from exc
 
-    return InputParser(parse, is_heavy=False, list_depth=_list_depth(input_type), json_schema=schema)
+    return InputParser(
+        parse,
+        is_heavy=False,
+        list_depth=_list_depth(input_type),
+        object_depth=_list_depth(input_type, of_objects=True),
+        json_schema=schema,
+    )
 
 
 def describe_problems(error: ValidationError) -> str:
@@ -282,24 +296,51 @@ def _decode_base64(raw: object) -> bytes:
         raise InvalidInputError("The input is not valid base64.") from exc
 
 
-def _list_depth(input_type: object) -> int:
+def _list_depth(input_type: object, *, of_objects: bool = False) -> int:
     """Count the nested lists at the start of a type.
 
     Parameters
     ----------
     input_type : object
         Type such as ``list[list[float]]``.
+    of_objects : bool
+        For a union, look at the variants that hold JSON objects rather than
+        at the ones that do not.
 
     Returns
     -------
     int
         ``2`` for the example, ``0`` for anything that is not a list.
     """
-    depth = 0
-    while (get_origin(input_type) or input_type) in (list, tuple, Sequence):
-        depth += 1
-        arguments = get_args(input_type)
-        if not arguments:
-            break
-        input_type = arguments[0]
-    return depth
+    while isinstance(input_type, TypeAliasType):
+        input_type = input_type.__value__
+    origin, arguments = get_origin(input_type) or input_type, get_args(input_type)
+    if origin in (Union, UnionType):
+        wanted = [variant for variant in arguments if _holds_objects(variant) == of_objects]
+        return max(_list_depth(variant, of_objects=of_objects) for variant in wanted or arguments)
+    if origin not in (list, tuple, Sequence):
+        return 0
+    return 1 + (_list_depth(arguments[0], of_objects=of_objects) if arguments else 0)
+
+
+def _holds_objects(input_type: object) -> bool:
+    """Tell whether a type is a JSON object, or a list of them.
+
+    Parameters
+    ----------
+    input_type : object
+        One variant of a union.
+
+    Returns
+    -------
+    bool
+        Whether its innermost element is an object.
+    """
+    while isinstance(input_type, TypeAliasType):
+        input_type = input_type.__value__
+    origin, arguments = get_origin(input_type) or input_type, get_args(input_type)
+    if origin in (list, tuple, Sequence):
+        return bool(arguments) and _holds_objects(arguments[0])
+    if not isinstance(origin, type):
+        return False
+    return issubclass(origin, Mapping | BaseModel) or is_typeddict(origin) or is_dataclass(origin)

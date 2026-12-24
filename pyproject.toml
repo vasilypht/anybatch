@@ -27,6 +27,13 @@ dependencies = [
 [project.optional-dependencies]
 yolo = ["ultralytics>=8.4"] # AGPL-3.0
 easyocr = ["easyocr>=1.7.2"]
+timm = [
+    "timm>=1.0.12",
+]
+sklearn = [
+    "pandas>=2.2",
+    "scikit-learn>=1.6",
+]
 
 [project.scripts]
 anybatch = "anybatch.cli:app"

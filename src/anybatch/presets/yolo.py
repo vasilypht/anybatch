@@ -1,4 +1,4 @@
-"""YOLO detection and instance segmentation, on ultralytics.
+"""YOLO detection, instance segmentation, and classification, on ultralytics.
 
 ::
 
@@ -13,6 +13,7 @@ ultralytics is licensed under AGPL-3.0. It is an optional dependency, and
 whoever serves this preset has to follow that license or buy another one.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol, cast, override
 
@@ -20,9 +21,12 @@ import cv2
 import numpy as np
 import numpy.typing as npt
 import torch
+from PIL import Image as PilImage
 from pydantic import Field
+from torchvision.transforms import Compose
 from ultralytics import YOLO
-from ultralytics.data.augment import LetterBox
+from ultralytics.data.augment import LetterBox, classify_transforms
+from ultralytics.nn.autobackend import check_class_names
 from ultralytics.nn.tasks import BaseModel
 from ultralytics.utils import LOGGER, ops
 from ultralytics.utils.nms import non_max_suppression
@@ -30,6 +34,7 @@ from ultralytics.utils.nms import non_max_suppression
 from anybatch.inputs import Image
 from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
+from anybatch.presets.classification import ClassifyParams, describe_classes
 from anybatch.presets.devices import resolve_device
 
 
@@ -165,12 +170,9 @@ class _Yolo[P: DetectParams](Model[Image, P]):
     @override
     def load(self) -> None:
         """Load the weights, move them to the device, and run once."""
-        # ultralytics types the attribute for every way to create a YOLO; from
-        # a .pt file it is always a BaseModel.
-        network = cast(BaseModel, YOLO(self._weights).model)
-        network = network.fuse(verbose=False).eval().to(self._device, self._dtype)
+        network = _load_network(self._weights, self._device, self._dtype)
         self._network: _Network = cast(_Network, cast(object, network))
-        self._names: dict[int, str] = dict(self._network.names)
+        self._names: dict[int, str] = _class_names(network)
         self._end2end: bool = bool(getattr(network, "end2end", False))
         stride = max(32, int(self._network.stride.max()))
         # auto=True pads only up to the stride, as ultralytics does for a
@@ -397,7 +399,87 @@ class YoloSegmenter(_Yolo[SegmentParams]):
         return {"width": original[1], "height": original[0], "detections": detections}
 
 
-def create(weights: str, *, device: str = "auto", imgsz: int = 640, half: bool = False) -> Model[Image, DetectParams]:
+class YoloClassifier(Model[Image, ClassifyParams]):
+    """Image classification.
+
+    Parameters
+    ----------
+    weights : str
+        Path of a ``.pt`` file, or a name ultralytics can download.
+    device : str
+        PyTorch device, or ``"auto"``.
+    imgsz : int
+        Side of the square given to the network.
+    half : bool
+        Use 16-bit floats.
+    """
+
+    task = "classify"
+
+    def __init__(self, weights: str, *, device: str = "auto", imgsz: int = 224, half: bool = False) -> None:
+        self._weights: str = weights
+        self._device: torch.device = resolve_device(device)
+        self._imgsz: int = imgsz
+        self._dtype: torch.dtype = torch.float16 if half else torch.float32
+
+    @override
+    def load(self) -> None:
+        """Load the weights, move them to the device, and run once."""
+        network = _load_network(self._weights, self._device, self._dtype)
+        self._network: torch.nn.Module = network
+        names = _class_names(network)
+        self._names: list[str] = [names[index] for index in range(len(names))]
+        # The transforms saved with the weights fit the size they were trained on.
+        saved = cast(Compose | None, getattr(network, "transforms", None))
+        size = None if saved is None else getattr(saved.transforms[0], "size", None)
+        fits = saved is not None and size in (self._imgsz, (self._imgsz, self._imgsz), [self._imgsz, self._imgsz])
+        self._transform = cast(
+            Callable[[PilImage.Image], torch.Tensor], saved if fits else classify_transforms(self._imgsz)
+        )
+        _ = self.forward.direct([torch.zeros(3, self._imgsz, self._imgsz)])
+
+    @batched(max_batch_size=32, max_wait_ms=5)
+    def forward(self, images: list[torch.Tensor]) -> list[npt.NDArray[np.float32]]:
+        """Classify a batch.
+
+        Parameters
+        ----------
+        images : list[torch.Tensor]
+            Preprocessed images.
+
+        Returns
+        -------
+        list[npt.NDArray[np.float32]]
+            Probability of every class for each image.
+        """
+        with torch.inference_mode():
+            output = self._network(torch.stack(images).to(self._device, self._dtype))
+            probabilities = cast(torch.Tensor, output[0] if isinstance(output, tuple | list) else output)
+            return list(probabilities.float().cpu().numpy())
+
+    @override
+    async def run(self, item: Image, params: ClassifyParams) -> dict[str, object]:
+        """Classify one image.
+
+        Parameters
+        ----------
+        item : Image
+            RGB image.
+        params : ClassifyParams
+            Parameters of the request.
+
+        Returns
+        -------
+        dict[str, object]
+            The best class, and the runners-up under ``top``.
+        """
+        pixels = await self.offload(lambda: self._transform(PilImage.fromarray(item)))
+        return describe_classes(await self.forward(pixels), self._names, params)
+
+
+def create(
+    weights: str, *, device: str = "auto", imgsz: int | None = None, half: bool = False
+) -> YoloDetector | YoloSegmenter | YoloClassifier:
     """Create the model that fits the weights.
 
     Parameters
@@ -407,15 +489,16 @@ def create(weights: str, *, device: str = "auto", imgsz: int = 640, half: bool =
         ultralytics downloads into the current directory.
     device : str
         PyTorch device; ``"auto"`` takes a GPU if there is one.
-    imgsz : int
-        Longer side of the image given to the network.
+    imgsz : int | None
+        Size of the image given to the network. By default 640, or 224 for
+        classification.
     half : bool
         Use 16-bit floats.
 
     Returns
     -------
-    Model[Image, DetectParams]
-        A detector or a segmenter, not loaded.
+    YoloDetector | YoloSegmenter | YoloClassifier
+        Model, not loaded.
 
     Raises
     ------
@@ -431,10 +514,35 @@ def create(weights: str, *, device: str = "auto", imgsz: int = 640, half: bool =
     # and with it the endpoint, before the engine starts.
     task = YOLO(weights).task
     if task == "detect":
-        return YoloDetector(weights, device=device, imgsz=imgsz, half=half)
+        return YoloDetector(weights, device=device, imgsz=imgsz or 640, half=half)
     if task == "segment":
-        return cast(Model[Image, DetectParams], YoloSegmenter(weights, device=device, imgsz=imgsz, half=half))
-    raise PresetError(f"{weights} is a {task} model; the yolo preset supports detect and segment.")
+        return YoloSegmenter(weights, device=device, imgsz=imgsz or 640, half=half)
+    if task == "classify":
+        return YoloClassifier(weights, device=device, imgsz=imgsz or 224, half=half)
+    raise PresetError(f"{weights} is a {task} model; the yolo preset supports detect, segment, and classify.")
+
+
+def _load_network(weights: str, device: torch.device, dtype: torch.dtype) -> BaseModel:
+    """Load a network for inference.
+
+    Parameters
+    ----------
+    weights : str
+        Path of a ``.pt`` file, or a name ultralytics can download.
+    device : torch.device
+        Where to put it.
+    dtype : torch.dtype
+        Precision of its weights.
+
+    Returns
+    -------
+    BaseModel
+        The network, with batch normalization fused into the convolutions.
+    """
+    # ultralytics types the attribute for every way to create a YOLO; from a
+    # .pt file it is always a BaseModel.
+    network = cast(BaseModel, YOLO(weights).model)
+    return network.fuse(verbose=False).eval().to(device, dtype)
 
 
 def _size(pixels: npt.NDArray[np.uint8]) -> tuple[int, int]:
@@ -471,6 +579,23 @@ def _to_original(boxes: torch.Tensor, padded: tuple[int, int], original: tuple[i
         Corners clipped to the original image.
     """
     return cast(torch.Tensor, ops.scale_boxes(padded, boxes, original))
+
+
+def _class_names(network: BaseModel) -> dict[int, str]:
+    """Read the class names of a network.
+
+    Parameters
+    ----------
+    network : BaseModel
+        Loaded network.
+
+    Returns
+    -------
+    dict[int, str]
+        Names by class id. Models trained on ImageNet store WordNet ids such
+        as ``n03769881``; ultralytics turns them into words, ``minibus``.
+    """
+    return dict(cast(dict[int, str], check_class_names(network.names)))
 
 
 def _split_predictions(output: tuple[object, ...]) -> tuple[torch.Tensor, torch.Tensor | None]:
