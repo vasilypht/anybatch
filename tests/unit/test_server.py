@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import io
+import re
 import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -332,6 +333,27 @@ async def test_documentation_shows_the_parameters_of_the_model() -> None:
     assert body["properties"]["conf"]["maximum"] == 1
     assert body["required"] == ["input"]
     assert "file" in content["multipart/form-data"]["schema"]["properties"]
+
+
+async def test_playground_is_served_without_a_key_and_loads_only_its_own_files() -> None:
+    settings = replace(SETTINGS, authenticator=SharedKey("key"))
+    async with client_for(Echo(), settings) as client:
+        page = await client.get("/playground")
+        links = re.findall(r'(?:src|href)="(playground/[^"]+)"', page.text)
+        files = [await client.get(f"/{link}") for link in links]
+        schema = (await client.get("/openapi.json")).json()
+    assert page.headers["content-type"].startswith("text/html")
+    assert "default-src 'none'" in page.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    assert [file.status_code for file in files] == [200, 200]
+    assert [file.headers["content-type"].partition(";")[0] for file in files] == ["text/css", "text/javascript"]
+    assert not [path for path in schema["paths"] if "playground" in path]
+
+
+async def test_playground_can_be_turned_off() -> None:
+    async with client_for(Echo(), replace(SETTINGS, playground=False)) as client:
+        responses = [await client.get(path) for path in ("/playground", "/playground/app.js")]
+    assert [response.status_code for response in responses] == [404, 404]
 
 
 def test_reserved_parameter_name_is_rejected() -> None:

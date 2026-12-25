@@ -25,11 +25,13 @@ service, one model per process.
 | `src/anybatch/batcher.py` | Batch formation for one stage. Knows nothing about threads. |
 | `src/anybatch/engine.py` | Threads, admission, timeouts, shutdown. |
 | `src/anybatch/inputs.py` | Decoding and checking of inputs; `ab.Image`. |
-| `src/anybatch/server/` | HTTP API, request parsing, API keys, logs, metrics. |
+| `src/anybatch/server/` | HTTP API, request parsing, background jobs, API keys, logs, metrics. |
+| `src/anybatch/server/playground/` | The page at `/playground`: plain HTML, CSS, and JS, no build step. |
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `src/anybatch/bench.py` | Load generator behind `anybatch bench`. |
 | `client/` | The package `anybatch-client`: `Client`, `AsyncClient`, typed results. Imports nothing from `anybatch`. |
+| `docs/` | Documentation for users, one page per topic; `docs/README.md` is the index. |
 | `benchmarks/` | `compare.py`: presets against calling the libraries for each request. |
 | `examples/` | Models that run without weights; `tests/unit/test_examples.py` runs them. |
 | `tests/integration/` | Presets on real weights, compared with the original libraries. |

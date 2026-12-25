@@ -9,7 +9,7 @@ generated from the model's types.
 import asyncio
 import random
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, is_dataclass
 from typing import override
@@ -34,7 +34,9 @@ from anybatch.errors import (
 )
 from anybatch.model import InputT, ParamsT
 from anybatch.server.auth import Authenticator
+from anybatch.server.jobs import Job, JobRunner, JobStore, JobStoreFullError, Pace, error_entry
 from anybatch.server.metrics import ServerMetrics
+from anybatch.server.playground import add_playground
 from anybatch.server.requests import RESERVED_FIELDS, read_request
 
 # "object" of each entry in "data"; a task that is not here uses its own name.
@@ -74,6 +76,11 @@ class ServerSettings:
         requests are always logged.
     slow_request_seconds : float
         Requests at least this long count as slow.
+    jobs_per_minute : float | None
+        Most inputs of background jobs to start per minute; ``None`` for no
+        limit.
+    playground : bool
+        Whether to serve the page for trying the model at ``/playground``.
     """
 
     model_name: str
@@ -81,6 +88,8 @@ class ServerSettings:
     max_body_bytes: int = 64 * 1024 * 1024
     access_log_sample: float = 0.01
     slow_request_seconds: float = 1.0
+    jobs_per_minute: float | None = None
+    playground: bool = True
 
 
 class _BodyLimit:
@@ -169,7 +178,12 @@ class _InferenceFirst(FastAPI):
         await super().__call__(scope, receive, send)
 
 
-def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metrics: ServerMetrics) -> FastAPI:
+def create_app(
+    engine: Engine[InputT, ParamsT],
+    settings: ServerSettings,
+    metrics: ServerMetrics,
+    job_store: JobStore | None = None,
+) -> FastAPI:
     """Build the application; it starts and stops the engine with itself.
 
     Parameters
@@ -181,6 +195,9 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
     metrics : ServerMetrics
         Metrics to serve. Pass ``metrics.record_batch`` to the engine as
         ``on_batch`` to have batches counted.
+    job_store : JobStore | None
+        Where background jobs are kept; the application closes it. ``None``
+        turns them off.
 
     Returns
     -------
@@ -200,6 +217,16 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
     metrics.waiting.set_function(lambda: engine.waiting_requests)
     started_at = int(time.time())
     path = f"/v1/{model.task}"
+    jobs: JobRunner[InputT, ParamsT] | None = None
+    if job_store is not None:
+        jobs = JobRunner(
+            engine,
+            job_store,
+            metrics,
+            encode=lambda index, output: _to_json(_data_entry(index, model.task, output)),
+            encode_error=lambda index, status, message: error_entry(_entry_head(index, model.task), status, message),
+            pace=None if settings.jobs_per_minute is None else Pace(settings.jobs_per_minute),
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -216,7 +243,14 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
             Nothing.
         """
         async with engine:
-            yield
+            if jobs is None:
+                yield
+                return
+            await jobs.start()
+            try:
+                yield
+            finally:
+                await jobs.stop()
 
     app = _InferenceFirst(title=f"anybatch: {settings.model_name}", lifespan=lifespan)
     app.add_middleware(_BodyLimit, max_bytes=settings.max_body_bytes)
@@ -313,6 +347,13 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
             inputs = len(parsed.inputs)
             if parsed.model not in (None, settings.model_name):
                 raise HTTPException(404, f"Model {parsed.model!r} is not served here; use {settings.model_name!r}.")
+            if parsed.is_background:
+                if jobs is None:
+                    raise HTTPException(400, "Background jobs are off; the server needs the option --jobs-dir.")
+                job = await jobs.submit(record.request_id, client, parsed.inputs, parsed.params)
+                response = _job_response(job, status=202)
+                _report(record, client, 202, inputs, time.monotonic() - began, None)
+                return response
             outputs = await _unless_disconnected(
                 request, engine.infer_many(parsed.inputs, parsed.params, request=record)
             )
@@ -336,6 +377,9 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
             failure = exc
             status = next(status for kind, status in _ERROR_STATUS.items() if isinstance(exc, kind))
             response = _error_response(status, str(exc))
+        except JobStoreFullError as exc:
+            failure = exc
+            response = _error_response(429, str(exc))
         except ClientDisconnect:
             response = Response(status_code=_CLIENT_CLOSED)
         except Exception as exc:
@@ -375,7 +419,7 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
         metrics.duration.observe(seconds)
         if record.decode_seconds:
             metrics.decode.observe(record.decode_seconds)
-        is_routine = status == 200 and seconds < settings.slow_request_seconds
+        is_routine = status in (200, 202) and seconds < settings.slow_request_seconds
         if is_routine and random.random() >= settings.access_log_sample:
             return
         fields: dict[str, object] = {
@@ -412,6 +456,89 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
     app.inference = (path, _BodyLimit(handle_inference, settings.max_body_bytes))
     # The route documents the endpoint and answers other methods with 405.
     app.add_api_route(path, infer, methods=["POST"], tags=["inference"], response_class=Response)
+    if settings.playground:
+        add_playground(app)
+
+    async def find_job(request: Request, job_id: str) -> tuple[JobRunner[InputT, ParamsT], Job]:
+        """Look up the job a client asks about.
+
+        Parameters
+        ----------
+        request : Request
+            Incoming request.
+        job_id : str
+            Id from the path.
+
+        Returns
+        -------
+        tuple[JobRunner[InputT, ParamsT], Job]
+            The runner and the job.
+
+        Raises
+        ------
+        HTTPException
+            With status 401 for a wrong key, or 404 if the client has no such
+            job.
+        """
+        client: str | None = None
+        if settings.authenticator is not None:
+            client = _identify(request, settings.authenticator)
+            if client is None:
+                raise HTTPException(401, "Invalid API key.")
+        job = await jobs.find(job_id, client) if jobs is not None else None
+        if jobs is None or job is None:
+            raise HTTPException(404, f"There is no job {job_id!r}; finished jobs are deleted after some time.")
+        return jobs, job
+
+    async def show_job(request: Request, job_id: str) -> Response:
+        """Report the progress of a background job, and its results at the end.
+
+        Parameters
+        ----------
+        request : Request
+            Incoming request.
+        job_id : str
+            Id from the answer to the inference request.
+
+        Returns
+        -------
+        Response
+            The job; ``data`` and ``usage`` are there once it is finished.
+        """
+        runner, job = await find_job(request, job_id)
+        return _job_response(job, await runner.results(job) if job.finished_at is not None else None)
+
+    async def cancel_job(request: Request, job_id: str) -> Response:
+        """Cancel a background job; what is already computed stays available.
+
+        Parameters
+        ----------
+        request : Request
+            Incoming request.
+        job_id : str
+            Id from the answer to the inference request.
+
+        Returns
+        -------
+        Response
+            The job. A job that was finished before is returned unchanged.
+
+        Raises
+        ------
+        HTTPException
+            With status 404 if the job expired during the call.
+        """
+        runner, job = await find_job(request, job_id)
+        cancelled = await runner.cancel(job)
+        if cancelled is None:
+            raise HTTPException(404, f"There is no job {job_id!r}; finished jobs are deleted after some time.")
+        return _job_response(cancelled, await runner.results(cancelled))
+
+    if jobs is not None:
+        app.add_api_route("/v1/jobs/{job_id}", show_job, methods=["GET"], tags=["jobs"], response_class=Response)
+        app.add_api_route(
+            "/v1/jobs/{job_id}/cancel", cancel_job, methods=["POST"], tags=["jobs"], response_class=Response
+        )
 
     def openapi() -> dict[str, object]:
         """Describe the API, with the body derived from the model's types.
@@ -429,12 +556,16 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
             definitions = schema.setdefault("components", {}).setdefault("schemas", {})
             for part in (params, one_input):
                 definitions.update(part.pop("$defs", {}))
-            schema["paths"][path]["post"]["requestBody"] = _request_body(settings.model_name, one_input, params)
+            schema["paths"][path]["post"]["requestBody"] = _request_body(
+                settings.model_name, one_input, params, has_jobs=jobs is not None
+            )
             if settings.authenticator is not None:
                 # Adds the "Authorize" button to /docs.
                 schema["components"]["securitySchemes"] = {"api_key": {"type": "http", "scheme": "bearer"}}
-                for item, method in ((path, "post"), ("/v1/models", "get")):
-                    schema["paths"][item][method]["security"] = [{"api_key": []}]
+                for item, methods in schema["paths"].items():
+                    if item.startswith("/v1/"):
+                        for operation in methods.values():
+                            operation["security"] = [{"api_key": []}]
             app.openapi_schema = schema
         return app.openapi_schema
 
@@ -536,8 +667,62 @@ def _data_entry(index: int, task: str, output: object) -> dict[str, object]:
         fields = output
     else:
         fields = {"output": output}
-    head = {"index": index, "object": _OBJECT_NAMES.get(task, task)}
+    head = _entry_head(index, task)
     return {**head, **fields, **head}
+
+
+def _entry_head(index: int, task: str) -> dict[str, object]:
+    """Build the fields every entry of ``data`` has.
+
+    Parameters
+    ----------
+    index : int
+        Position of the input in the request.
+    task : str
+        Task of the model.
+
+    Returns
+    -------
+    dict[str, object]
+        ``index`` and ``object``.
+    """
+    return {"index": index, "object": _OBJECT_NAMES.get(task, task)}
+
+
+def _job_response(job: Job, results: Sequence[bytes] | None = None, status: int = 200) -> Response:
+    """Describe a background job.
+
+    Parameters
+    ----------
+    job : Job
+        The job.
+    results : Sequence[bytes] | None
+        JSON entries for ``data``; ``None`` leaves out ``data`` and ``usage``.
+    status : int
+        HTTP status.
+
+    Returns
+    -------
+    Response
+        JSON response.
+    """
+    body = to_json(
+        {
+            "id": job.id,
+            "object": "job",
+            "created": int(job.created_at),
+            "finished": None if job.finished_at is None else int(job.finished_at),
+            "model": job.model,
+            "status": job.status.value,
+            "progress": {"total": job.total, "completed": job.completed, "failed": job.failed},
+        }
+    )
+    if results is not None:
+        # The entries are JSON already; parsing thousands of them only to
+        # write them again would block the event loop.
+        usage = to_json({"inputs": job.completed})
+        body = b"".join((body[:-1], b',"data":[', b",".join(results), b'],"usage":', usage, b"}"))
+    return Response(body, status, media_type="application/json")
 
 
 def _timings(record: RequestContext, total_seconds: float) -> dict[str, object]:
@@ -578,7 +763,23 @@ def _json_response(body: object, status: int = 200) -> Response:
     Response
         JSON response; NaN and infinity become ``null``.
     """
-    return Response(to_json(body, fallback=_to_plain, inf_nan_mode="null"), status, media_type="application/json")
+    return Response(_to_json(body), status, media_type="application/json")
+
+
+def _to_json(value: object) -> bytes:
+    """Serialize a value, NumPy arrays and scalars included.
+
+    Parameters
+    ----------
+    value : object
+        Data to send.
+
+    Returns
+    -------
+    bytes
+        JSON; NaN and infinity become ``null``.
+    """
+    return to_json(value, fallback=_to_plain, inf_nan_mode="null")
 
 
 def _to_plain(value: object) -> object:
@@ -627,7 +828,9 @@ def _error_response(status: int, message: str) -> Response:
     return response
 
 
-def _request_body(model_name: str, one_input: Mapping[str, object], params: Mapping[str, object]) -> dict[str, object]:
+def _request_body(
+    model_name: str, one_input: Mapping[str, object], params: Mapping[str, object], *, has_jobs: bool
+) -> dict[str, object]:
     """Describe the body of an inference request for OpenAPI.
 
     Parameters
@@ -638,6 +841,8 @@ def _request_body(model_name: str, one_input: Mapping[str, object], params: Mapp
         Schema of one input.
     params : Mapping[str, object]
         Schema of the model's parameter class.
+    has_jobs : bool
+        Whether the server accepts background jobs.
 
     Returns
     -------
@@ -649,6 +854,9 @@ def _request_body(model_name: str, one_input: Mapping[str, object], params: Mapp
     names = params.get("required")
     required = list(names) if isinstance(names, list) else []
     model_field = {"type": "string", "example": model_name}
+    if has_jobs:
+        about = "Answer 202 with the id of a job at once; ask for the result at /v1/jobs/{id}."
+        properties["background"] = {"type": "boolean", "default": False, "description": about}
 
     def body(name: str, schema: object) -> dict[str, object]:
         """Describe one variant of the body.

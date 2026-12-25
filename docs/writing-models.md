@@ -1,0 +1,284 @@
+# Writing a model
+
+You write a model as if it served one request; the engine batches the calls of all requests in flight.
+Start at the simplest level that fits. The next one adds to it and changes nothing you already wrote.
+
+| Level | You write | Good for |
+|---|---|---|
+| [One stage](#one-stage) | `load` and a batched `forward` | classifiers, scikit-learn, embeddings |
+| [Request parameters](#request-parameters) | a `Params` class and `run` | a threshold for each request |
+| [Several stages](#several-stages) | more `@ab.batched` methods | OCR, detect-then-classify |
+
+anybatch does not care what runs inside a method: PyTorch, ONNX Runtime, scikit-learn, or plain Python.
+
+## One stage
+
+```python
+import re
+
+import anybatch as ab
+
+
+class Spam(ab.Model):
+    task = "classify"
+
+    def load(self) -> None:
+        self.words = {"free", "money", "winner"}  # a real model reads its weights here
+
+    @ab.batched(max_batch_size=32, max_wait_ms=5)
+    def forward(self, texts: list[str]) -> list[float]:
+        return [len(self.words & set(re.findall(r"\w+", text.lower()))) / 3 for text in texts]
+```
+
+```bash
+anybatch serve spam.py
+curl localhost:8000/v1/classify -H "Content-Type: application/json" -d '{"input": "Free money"}'
+```
+
+- `task` becomes the endpoint, `/v1/classify`. Use a known name (`detect`, `segment`, `classify`,
+  `predict`, `ocr`) or invent one: `task = "depth"` is served at `/v1/depth`.
+- `load` runs once before the first request. Read weights here rather than in `__init__`, because it
+  runs in the thread that will use them.
+- `forward` takes a list and returns one result per item, in the same order.
+
+With several models in a file, name the class: `anybatch serve models.py:Spam`. An installed module
+works too: `anybatch serve my_package.models:Spam`.
+
+### Rules for batched methods
+
+- Write a plain `def`, not `async def`. All batched methods of a model run in one thread, one batch
+  at a time, so they need no locks.
+- A method that fails is called again with parts of the batch, to find the item at fault. It must be
+  safe to repeat.
+- Items of one batch come from different requests and may have different parameters. Apply parameters
+  in `run`, or send them along with each item.
+
+## Inputs
+
+The signature says what one input is: the first argument of `run`, or, without `run`, an item of the
+list in `forward`.
+
+| Type of one input | What clients send | What the model gets |
+|---|---|---|
+| `ab.Image` | an uploaded file or base64 | RGB array `(height, width, 3)` of `uint8` |
+| `str`, `list[float]`, … | JSON | the value, checked |
+| a dataclass or pydantic model | a JSON object | an instance, checked |
+| no annotation | anything | the value, unchecked |
+
+An input that does not fit is answered with 400 and never reaches the model.
+
+A long type is easier to read with a name:
+
+```python
+type Row = list[float]
+
+
+class Total(ab.Model):
+    task = "predict"
+
+    @ab.batched(max_batch_size=256, max_wait_ms=0)
+    def forward(self, rows: list[Row]) -> list[float]:
+        return [sum(row) for row in rows]
+```
+
+### Your own input type
+
+For a format that takes real work to decode, such as audio, write an `InputDecoder`. It runs in the
+CPU pool, and the number of decoded inputs in memory is limited:
+
+```python
+import io
+import wave
+from typing import Annotated
+
+import numpy as np
+
+
+class WavDecoder(ab.InputDecoder):
+    def decode(self, raw: object) -> object:
+        if not isinstance(raw, bytes):
+            raise ab.InvalidInputError("Upload a WAV file.")
+        try:
+            with wave.open(io.BytesIO(raw)) as audio:
+                return np.frombuffer(audio.readframes(audio.getnframes()), dtype=np.int16)
+        except (wave.Error, EOFError) as exc:
+            raise ab.InvalidInputError("The file is not a WAV file.") from exc
+
+
+type Audio = Annotated[np.ndarray, WavDecoder()]
+
+
+class Loudness(ab.Model):
+    task = "loudness"
+
+    @ab.batched()
+    def forward(self, clips: list[Audio]) -> list[float]:
+        return [float(np.abs(clip.astype(np.float32)).mean()) for clip in clips]
+```
+
+## Request parameters
+
+Declare the parameters in a class and add `run`, which handles one request:
+
+```python
+class SpamParams(ab.Params):
+    min_score: float = 0.5
+
+
+class SpamFilter(Spam):
+    async def run(self, item: str, params: SpamParams) -> dict[str, object]:
+        score = await self.forward(item)  # one item; joins a batch with other requests
+        return {"is_spam": score >= params.min_score, "score": score}
+```
+
+```bash
+curl localhost:8000/v1/classify -H "Content-Type: application/json" \
+  -d '{"input": "Free money", "min_score": 0.7}'
+```
+
+`ab.Params` is a pydantic model: use `pydantic.Field` for limits and descriptions, which appear in
+`/docs`. Unknown parameters are rejected. The names `model`, `input`, and `file` are reserved.
+
+## Several stages
+
+`run` reads top to bottom, like code for one request. The stages it awaits are batched separately, so
+the lines of different pages are recognized together:
+
+```python
+class OcrParams(ab.Params):
+    min_length: int = 1
+
+
+def width_bucket(line: str) -> int:
+    return len(line) // 16
+
+
+def cut_out(page: str, starts: list[int]) -> list[str]:
+    return [page[start:].partition("/")[0] for start in starts]
+
+
+class Ocr(ab.Model):
+    task = "ocr"
+
+    @ab.batched(max_batch_size=8)
+    def detect(self, pages: list[str]) -> list[list[int]]:
+        return [[0, *(i + 1 for i, char in enumerate(page) if char == "/")] for page in pages]
+
+    @ab.batched(max_batch_size=64, key=width_bucket)
+    def recognize(self, lines: list[str]) -> list[str]:
+        return [line.upper() for line in lines]
+
+    async def run(self, page: str, params: OcrParams) -> dict[str, object]:
+        starts = await self.detect(page)
+        lines = await self.offload(cut_out, page, starts)
+        texts = await self.recognize.map(lines)
+        return {"lines": [text for text in texts if len(text) >= params.min_length]}
+```
+
+This toy reads a string instead of an image; [examples/two_stages.py](../examples/two_stages.py) is a
+commented version of it.
+
+| In `run` | |
+|---|---|
+| `await self.detect(item)` | Sends one item through a stage |
+| `await self.recognize.map(items)` | Sends several items; results keep their order |
+| `await self.offload(func, *args)` | Runs CPU work, such as cropping or NMS, in a thread pool |
+
+`run` shares the event loop with all other requests. Move anything that computes for more than about a
+millisecond into a stage or into `offload`. The latter helps with code that releases the GIL, as NumPy,
+OpenCV, and Pillow do for large arrays.
+
+`key` decides which items may share a batch. Use it when a batch must have one shape,
+`key=lambda image: image.shape`, or to keep items of similar size together. It runs for every item, so
+keep it cheap.
+
+## Results
+
+| `run` or `forward` returns | Entry in `data` |
+|---|---|
+| a dict, dataclass, or pydantic model | its fields, next to `index` and `object` |
+| anything else | the value under `output` |
+
+NumPy arrays and tensors become lists; NaN and infinity become `null`.
+
+To reject an input, raise `ab.InvalidInputError("…")` anywhere in the model. Only the request that
+caused it gets a 400 with your message. Any other exception is a 500 for the request, whose message
+does not reveal details.
+
+## Options
+
+Arguments of `__init__` are options on the command line, converted by their annotations:
+
+```python
+class Detector(ab.Model):
+    task = "detect"
+
+    def __init__(self, weights: str, langs: list[str] | None = None, half: bool = False) -> None:
+        self.weights = weights
+        self.langs = langs or ["en"]
+        self.half = half
+
+    @ab.batched()
+    def forward(self, images: list[ab.Image]) -> list[dict[str, object]]:
+        return [{"weights": self.weights, "langs": self.langs, "half": self.half} for _ in images]
+```
+
+```bash
+anybatch serve detector.py --weights best.pt --langs ru,en --half
+```
+
+Lists are separated by commas, `--half` means true, and `--no-half` means false. A missing or unknown
+option is an error at startup.
+
+## Use it from Python
+
+The engine works without a server, for example in a script or a test:
+
+```python
+import asyncio
+
+
+async def main() -> None:
+    async with ab.Engine(Ocr(), max_pending=256, timeout_seconds=30) as engine:
+        pages = ["milk/bread", "dear sir/regards"]
+        results = await asyncio.gather(*(engine.infer(page, {"min_length": 5}) for page in pages))
+    for result in results:
+        print(result.output, result.stages["recognize"].largest_batch)
+
+
+asyncio.run(main())
+```
+
+```text
+{'lines': ['BREAD']} 4
+{'lines': ['DEAR SIR', 'REGARDS']} 4
+```
+
+`largest_batch` is 4: the lines of both pages were read together.
+
+| Error of `infer` | Meaning |
+|---|---|
+| `ab.InvalidInputError` | The input or a parameter is wrong |
+| `ab.OverloadedError` | `max_pending` inputs are already in progress |
+| `ab.RequestTimeoutError` | The request took longer than `timeout_seconds` |
+| `ab.StageError` | A batched method failed; `__cause__` has the original error |
+| `ab.EngineStoppedError` | The engine is not running |
+
+All derive from `ab.AnyBatchError`.
+
+If you want a type checker to check what you pass to `infer`, also write the types in brackets:
+`class Ocr(ab.Model[str, OcrParams])`. They must agree with the signatures, or the model does not
+start. Otherwise leave them out.
+
+## Test it
+
+`direct` calls a batched method with a ready batch, without an engine:
+
+```python
+model = Spam()
+model.load()
+assert model.forward.direct(["Free money", "Hello"]) == [2 / 3, 0.0]
+```
+
+Batching must not change results. Compare a batch with its items run one at a time, and with the
+original library if there is one. Padding is the usual reason for a difference.

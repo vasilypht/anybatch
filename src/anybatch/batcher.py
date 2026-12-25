@@ -130,10 +130,15 @@ class _Failure:
 
 
 class _Bucket[In, Out]:
-    """Items that may share a batch, queued separately for each request."""
+    """Items that may share a batch, queued separately for each request.
+
+    Background requests have queues of their own. They get only the places in
+    a batch that the others leave free.
+    """
 
     def __init__(self) -> None:
         self._queues: dict[RequestContext, deque[_Pending[In, Out]]] = {}
+        self._background: dict[RequestContext, deque[_Pending[In, Out]]] = {}
         self._size: int = 0
 
     def __len__(self) -> int:
@@ -146,15 +151,21 @@ class _Bucket[In, Out]:
         """
         return self._size
 
+    @property
+    def is_background(self) -> bool:
+        """Whether only background requests have items here."""
+        return not self._queues
+
     def oldest_enqueued_at(self) -> float:
         """Find when the longest-waiting item was submitted.
 
         Returns
         -------
         float
-            Event loop time. Only valid for a bucket that is not empty.
+            Event loop time. Background items count only if there are no
+            others. Only valid for a bucket that is not empty.
         """
-        return min(queue[0].enqueued_at for queue in self._queues.values())
+        return min(queue[0].enqueued_at for queue in (self._queues or self._background).values())
 
     def add(self, pending: _Pending[In, Out]) -> None:
         """Queue an item behind the others of the same request.
@@ -164,14 +175,15 @@ class _Bucket[In, Out]:
         pending : _Pending[In, Out]
             Item to queue.
         """
-        self._queues.setdefault(pending.owner, deque()).append(pending)
+        self._queues_of(pending.owner).setdefault(pending.owner, deque()).append(pending)
         self._size += 1
 
     def take(self, limit: int) -> list[_Pending[In, Out]]:
         """Remove up to `limit` items, one per request in turn.
 
         The turn order survives between calls, so a request skipped in this
-        batch comes first in the next one.
+        batch comes first in the next one. Background requests take turns
+        among themselves, after all others.
 
         Parameters
         ----------
@@ -184,13 +196,14 @@ class _Bucket[In, Out]:
             Taken items; shorter than `limit` when the bucket runs out.
         """
         taken: list[_Pending[In, Out]] = []
-        while self._queues and len(taken) < limit:
-            owner = next(iter(self._queues))
-            queue = self._queues.pop(owner)
-            taken.append(queue.popleft())
-            if queue:
-                # Re-inserting moves the request to the end of the dict.
-                self._queues[owner] = queue
+        for queues in (self._queues, self._background):
+            while queues and len(taken) < limit:
+                owner = next(iter(queues))
+                queue = queues.pop(owner)
+                taken.append(queue.popleft())
+                if queue:
+                    # Re-inserting moves the request to the end of the dict.
+                    queues[owner] = queue
         self._size -= len(taken)
         return taken
 
@@ -203,15 +216,31 @@ class _Bucket[In, Out]:
             Request whose items to check. Its other items stay queued: a
             request may cancel one group of items and still await another.
         """
-        queue = self._queues.get(owner)
+        queues = self._queues_of(owner)
+        queue = queues.get(owner)
         if queue is None:
             return
         kept = deque(pending for pending in queue if not pending.future.cancelled())
         self._size -= len(queue) - len(kept)
         if kept:
-            self._queues[owner] = kept
+            queues[owner] = kept
         else:
-            del self._queues[owner]
+            del queues[owner]
+
+    def _queues_of(self, owner: RequestContext) -> dict[RequestContext, deque[_Pending[In, Out]]]:
+        """Choose the queues a request belongs to.
+
+        Parameters
+        ----------
+        owner : RequestContext
+            The request.
+
+        Returns
+        -------
+        dict[RequestContext, deque[_Pending[In, Out]]]
+            Queues of background requests, or those of all others.
+        """
+        return self._background if owner.is_background else self._queues
 
 
 class Batcher[In, Out]:
@@ -363,12 +392,25 @@ class Batcher[In, Out]:
             self._wakeup.clear()
             timeout: float | None = None
             if self._buckets:
-                timeout = max(0.0, min(map(self._deadline, self._buckets.values())) - loop.time())
+                timeout = max(0.0, min(map(self._deadline, self._candidates().values())) - loop.time())
             try:
                 async with asyncio.timeout(timeout):
                     _ = await self._wakeup.wait()
             except TimeoutError:
                 pass
+
+    def _candidates(self) -> dict[Hashable, _Bucket[In, Out]]:
+        """List the buckets the next batch may come from.
+
+        Returns
+        -------
+        dict[Hashable, _Bucket[In, Out]]
+            Buckets with items somebody waits for, or all buckets if there are
+            none. A batch of background items alone would hold those up, even
+            if they are only waiting for ``max_wait_ms``.
+        """
+        urgent = {key: bucket for key, bucket in self._buckets.items() if not bucket.is_background}
+        return urgent or self._buckets
 
     def _deadline(self, bucket: _Bucket[In, Out]) -> float:
         """Compute when the oldest item of a bucket has waited long enough.
@@ -401,13 +443,14 @@ class Batcher[In, Out]:
         """
         if not self._buckets:
             return None
+        candidates = self._candidates()
         deadline, key = min(
-            ((self._deadline(bucket), key) for key, bucket in self._buckets.items()),
+            ((self._deadline(bucket), key) for key, bucket in candidates.items()),
             key=lambda candidate: candidate[0],
         )
         if deadline <= now + _CLOCK_TOLERANCE_SECONDS:
             return (key,)
-        for key, bucket in self._buckets.items():
+        for key, bucket in candidates.items():
             if len(bucket) >= self._config.max_batch_size:
                 return (key,)
         return None

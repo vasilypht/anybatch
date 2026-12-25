@@ -30,6 +30,9 @@ class ServerMetrics:
         Requests that have reached the model.
     waiting : Gauge
         Requests that have not reached the model yet.
+    jobs_unfinished : Gauge
+        Background jobs that are queued or in progress. Their inputs count in
+        `inputs`, but they are not in `running` or `waiting`.
     """
 
     def __init__(self) -> None:
@@ -51,6 +54,9 @@ class ServerMetrics:
         )
         self.waiting: Gauge = Gauge(
             "anybatch:requests_waiting", "Requests that wait for their first batch.", registry=self._registry
+        )
+        self.jobs_unfinished: Gauge = Gauge(
+            "anybatch:jobs_unfinished", "Background jobs that are queued or in progress.", registry=self._registry
         )
         self._queue: Histogram = Histogram(
             "anybatch:queue_seconds",
