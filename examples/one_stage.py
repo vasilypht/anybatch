@@ -11,7 +11,7 @@ from typing import override
 import anybatch as ab
 
 
-class Sentiment(ab.Model[str]):
+class Sentiment(ab.Model):
     """Toy classifier that counts words instead of running a network."""
 
     task = "classify"

@@ -542,7 +542,7 @@ class Engine(Generic[InputT, ParamsT]):
             validated = self._model.params_type.model_validate(dict(params or {}))
         except ValidationError as exc:
             raise InvalidInputError(f"Invalid parameters: {describe_problems(exc)}") from exc
-        # params_type comes from the same class argument as ParamsT.
+        # params_type comes from the same class argument as ParamsT, or ParamsT is Any.
         return cast(ParamsT, validated)
 
     def _batch_runner(self, stage: str) -> Callable[[list[object]], "asyncio.Future[list[object]]"]:

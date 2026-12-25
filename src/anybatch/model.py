@@ -22,11 +22,20 @@ import inspect
 import re
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from types import get_original_bases
-from typing import ClassVar, ForwardRef, Generic, Protocol, Self, cast, get_args, get_origin, overload
+from typing import Any, ClassVar, ForwardRef, Generic, Protocol, Self, cast, get_args, get_origin, overload
 
+import structlog
 from pydantic import BaseModel, ConfigDict
 from typing_extensions import TypeVar
 
+from anybatch.annotations import (
+    UnresolvedAnnotationError,
+    accepts,
+    item_type,
+    parameter_type,
+    resolve_alias,
+    union_members,
+)
 from anybatch.batcher import BatchConfig, Batcher
 from anybatch.context import current_request
 
@@ -35,6 +44,8 @@ _TASK_PATTERN = re.compile(r"[a-z][a-z0-9_-]*")
 # Written into the instance by the engine rather than in Model.__init__, so
 # that a subclass may define __init__ without calling super().
 _RUNTIME_ATTRIBUTE = "_anybatch_runtime"
+
+_logger = structlog.get_logger(__name__)
 
 
 class Params(BaseModel):
@@ -52,8 +63,11 @@ class Params(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
 
-InputT = TypeVar("InputT", default=object)
-ParamsT = TypeVar("ParamsT", bound=Params, default=Params)
+# The defaults are Any, not object and Params: a model without brackets states
+# its types in run(), and a checker would reject run(self, image: Image, ...) as
+# an override of a method that takes any object.
+InputT = TypeVar("InputT", default=Any)
+ParamsT = TypeVar("ParamsT", bound=Params, default=Any)
 
 
 class ModelRuntime(Protocol):
@@ -204,6 +218,21 @@ class BatchedMethod[In, Out]:
         self.key: Callable[[In], Hashable] | None = key
         self.__doc__: str | None = func.__doc__
 
+    def read_item_type(self) -> object:
+        """Read the type of one item from the signature of the method.
+
+        Returns
+        -------
+        object
+            ``str`` for ``batch: list[str]``; ``object`` if not annotated.
+
+        Raises
+        ------
+        UnresolvedAnnotationError
+            If the annotation names something that does not exist at runtime.
+        """
+        return item_type(parameter_type(self._func, 1))
+
     def __set_name__(self, owner: type, name: str) -> None:
         """Remember the attribute name, which is also the stage name.
 
@@ -350,11 +379,109 @@ def batched[ModelT, In, Out](
     return decorate
 
 
+class _FromSignature:
+    """Class attribute whose value comes from the signatures of the model.
+
+    Computed on access rather than when the class is defined, because a quoted
+    annotation may name something defined further down the module. Assigning
+    the attribute in a subclass, as type arguments do, replaces it.
+
+    Parameters
+    ----------
+    read : Callable[[type[Model]], object]
+        Reads the type from a model class.
+    fallback : object
+        Value when an annotation cannot be resolved.
+    """
+
+    def __init__(self, read: "Callable[[type[Model]], object]", fallback: object) -> None:
+        self._read: Callable[[type[Model]], object] = read
+        self._fallback: object = fallback
+
+    def __get__(self, instance: object | None, owner: "type[Model]") -> object:
+        """Read the type.
+
+        Parameters
+        ----------
+        instance : object | None
+            Model, or ``None`` when accessed on the class.
+        owner : type[Model]
+            Class of the model.
+
+        Returns
+        -------
+        object
+            The type, or the fallback; :func:`check_runnable` warns about the
+            latter.
+        """
+        try:
+            return self._read(owner)
+        except UnresolvedAnnotationError:
+            return self._fallback
+
+
+def _signature_input(cls: "type[Model]") -> object:
+    """Read what one input is from the method that receives it.
+
+    Parameters
+    ----------
+    cls : type[Model]
+        Model class.
+
+    Returns
+    -------
+    object
+        Type of the first argument of a custom ``run``, else of one item of
+        ``forward``; ``object`` if neither is annotated. With a custom
+        ``run``, ``forward`` says nothing: it may take prepared items.
+
+    Raises
+    ------
+    UnresolvedAnnotationError
+        If the annotation names something that does not exist at runtime.
+    """
+    if cls.run is not Model.run:
+        return parameter_type(cls.run, 1)
+    forward = cls.stages().get(_DEFAULT_STAGE)
+    return object if forward is None else forward.read_item_type()
+
+
+def _signature_params(cls: "type[Model]") -> type[Params]:
+    """Read the parameter class from the signature of ``run``.
+
+    Parameters
+    ----------
+    cls : type[Model]
+        Model class.
+
+    Returns
+    -------
+    type[Params]
+        The class, also from ``DetectParams | None``; :class:`Params`, which
+        has no fields, if the signature names none.
+
+    Raises
+    ------
+    UnresolvedAnnotationError
+        If the annotation names something that does not exist at runtime.
+    """
+    if cls.run is Model.run:
+        return Params
+    for variant in union_members(parameter_type(cls.run, 2)):
+        if isinstance(variant, type) and issubclass(variant, Params):
+            return variant
+    return Params
+
+
 class Model(Generic[InputT, ParamsT]):
     """Base class of every model, built-in presets included.
 
-    Parametrize it with the input and parameter types to have them checked,
-    ``class Detector(Model[Image, DetectParams])``, or leave them out.
+    What the model takes is read from its signatures: one input from ``run``,
+    or from ``forward`` if there is no ``run``, and parameters from ``run``.
+    The types may also be given in brackets,
+    ``class Detector(Model[Image, DetectParams])``. This lets a type checker
+    check calls of :meth:`Engine.infer <anybatch.engine.Engine.infer>`; the
+    signatures must then agree with the brackets.
 
     A subclass may define ``__init__`` with its own options and does not need
     to call ``super().__init__()``. Keep ``__init__`` light and read weights
@@ -367,16 +494,17 @@ class Model(Generic[InputT, ParamsT]):
         built-in name such as ``"detect"`` or invent one, e.g. ``"depth"``.
     input_type : ClassVar[object]
         Type each input is checked against and converted to; ``object``
-        accepts anything. Set from the first type argument of the base class.
+        accepts anything. Set from the first type argument of the base class,
+        else from the signatures.
     params_type : ClassVar[type[Params]]
         Class that validates request parameters. Set from the second type
-        argument of the base class.
+        argument of the base class, else from the signature of ``run``.
 
     Examples
     --------
     >>> class Threshold(Params):
     ...     min_score: float = 0.5
-    >>> class Spam(Model[str, Threshold]):
+    >>> class Spam(Model):
     ...     task = "classify"
     ...
     ...     @batched()
@@ -385,13 +513,14 @@ class Model(Generic[InputT, ParamsT]):
     ...
     ...     async def run(self, item: str, params: Threshold) -> bool:
     ...         return await self.score(item) >= params.min_score
-    >>> Spam.params_type.__name__, sorted(Spam.stages())
-    ('Threshold', ['score'])
+    >>> Spam.input_type.__name__, Spam.params_type.__name__, sorted(Spam.stages())
+    ('str', 'Threshold', ['score'])
     """
 
     task: ClassVar[str]
-    input_type: ClassVar[object] = object
-    params_type: ClassVar[type[Params]] = Params
+    input_type: ClassVar[object] = _FromSignature(_signature_input, object)
+    # Declared as what reading it gives, so that a subclass may assign a class.
+    params_type: ClassVar[type[Params]] = cast(type[Params], _FromSignature(_signature_params, Params))
 
     def __init_subclass__(cls) -> None:
         """Check the class when it is defined, not on its first request.
@@ -435,7 +564,8 @@ class Model(Generic[InputT, ParamsT]):
         batched methods. Does nothing by default.
         """
 
-    async def run(self, item: InputT, params: ParamsT) -> object:
+    # Positional-only, so that an override may name its arguments freely.
+    async def run(self, item: InputT, params: ParamsT, /) -> object:
         """Handle one request.
 
         By default passes the input to a batched method named ``forward``.
@@ -505,14 +635,73 @@ def check_runnable(model: Model[InputT, ParamsT]) -> None:
     Raises
     ------
     TypeError
-        If ``task`` is missing, or there is neither a batched ``forward`` nor
-        a custom ``run``.
+        If ``task`` is missing, there is neither a batched ``forward`` nor a
+        custom ``run``, or a signature contradicts the types in brackets.
     """
     cls = type(model)
     if not hasattr(cls, "task"):
         raise TypeError(f'{cls.__name__} has no task; set one on the class, e.g. task = "detect".')
     if cls.run is Model.run and _DEFAULT_STAGE not in cls.stages():
         raise TypeError(f"{cls.__name__} needs a forward method decorated with @batched, or its own run method.")
+    _check_signature(cls, "input_type", _signature_input)
+    if cls.run is not Model.run:
+        _check_signature(cls, "params_type", lambda owner: parameter_type(owner.run, 2))
+
+
+def _check_signature(cls: type[Model], attribute: str, read: Callable[[type[Model]], object]) -> None:
+    """Compare what a method is annotated with to what it will receive.
+
+    An annotation that cannot be resolved is logged, not rejected: the model
+    may still work, only without the check.
+
+    Parameters
+    ----------
+    cls : type[Model]
+        Model class.
+    attribute : str
+        ``"input_type"`` or ``"params_type"``.
+    read : Callable[[type[Model]], object]
+        Reads the annotation.
+
+    Raises
+    ------
+    TypeError
+        If the method cannot take values of the type.
+    """
+    try:
+        annotated = read(cls)
+    except UnresolvedAnnotationError as exc:
+        _logger.warning("annotation_unresolved", model=cls.__name__, attribute=attribute, reason=str(exc))
+        return
+    received: object = getattr(cls, attribute)
+    if accepts(annotated, received):
+        return
+    method = _DEFAULT_STAGE if cls.run is Model.run else "run"
+    if isinstance(inspect.getattr_static(cls, attribute), _FromSignature):
+        # Only parameters get here: an input type that was read always fits.
+        raise TypeError(
+            f"{cls.__name__}.run takes parameters as {_type_name(annotated)}; use a subclass of anybatch.Params."
+        )
+    raise TypeError(
+        f"{cls.__name__} declares {_type_name(received)} as its {attribute}, but {method} takes "
+        + f"{_type_name(annotated)}. Make them agree, or leave the brackets out of Model[...]."
+    )
+
+
+def _type_name(annotation: object) -> str:
+    """Write a type for an error message.
+
+    Parameters
+    ----------
+    annotation : object
+        Any type form.
+
+    Returns
+    -------
+    str
+        ``"str"`` rather than ``"<class 'str'>"``.
+    """
+    return annotation.__name__ if isinstance(annotation, type) else str(annotation)
 
 
 def attach_runtime(model: Model[InputT, ParamsT], runtime: ModelRuntime | None) -> None:
@@ -539,7 +728,8 @@ def _read_type_arguments(cls: type[Model[InputT, ParamsT]]) -> None:
     """Set ``input_type`` and ``params_type`` from ``Model[Input, Parameters]``.
 
     An argument that is itself a type variable or a string says nothing at
-    runtime; the inherited attribute then stays in effect.
+    runtime, and neither does ``Any``, which also stands for an omitted
+    argument; the inherited attribute then stays in effect.
 
     Parameters
     ----------
@@ -551,7 +741,8 @@ def _read_type_arguments(cls: type[Model[InputT, ParamsT]]) -> None:
         if not (isinstance(origin, type) and issubclass(origin, Model)):
             continue
         for argument in get_args(base):
-            if isinstance(argument, type) and issubclass(argument, Params):
-                cls.params_type = argument
-            elif not isinstance(argument, TypeVar | ForwardRef):
+            resolved = resolve_alias(argument)
+            if isinstance(resolved, type) and issubclass(resolved, Params):
+                cls.params_type = resolved
+            elif argument is not Any and not isinstance(argument, TypeVar | ForwardRef):
                 cls.input_type = argument
