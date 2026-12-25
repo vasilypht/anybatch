@@ -29,6 +29,9 @@ MIN_GAIN = 0.10
 
 _ROUNDS = 3
 _FULL_BATCH = 0.7
+# A running server may use the same directory for its jobs, and nobody wants
+# the traces of a load test among those of clients.
+_NOT_FOR_TRIALS = ("ANYBATCH_JOBS_DIR", "ANYBATCH_OTLP_TRACES_ENDPOINT")
 # Above this share of a core the load generator is what is being measured.
 _GENERATOR_BUSY = 0.9
 
@@ -273,8 +276,7 @@ def _running(arguments: Sequence[str], api_key: str | None) -> Generator[tuple[s
     # Last, because the last value of an option counts.
     own = ["--host", "127.0.0.1", "--port", str(port), "--log-format", "json", "--log-level", "info"]
     command = [sys.executable, "-P", "-m", "anybatch.cli", "serve", *arguments, *own]
-    # A server that is running may use the same directory for its jobs.
-    environment = {name: value for name, value in os.environ.items() if name != "ANYBATCH_JOBS_DIR"}
+    environment = {name: value for name, value in os.environ.items() if name not in _NOT_FOR_TRIALS}
     with (
         tempfile.TemporaryDirectory() as directory,
         (Path(directory) / "log").open("w+") as log,

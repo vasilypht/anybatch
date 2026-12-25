@@ -10,7 +10,7 @@ one model and batches the requests that are in flight.
 | [Writing a model](writing-models.md) | serve a model of your own |
 | [HTTP API](http-api.md) | look up requests, responses, and errors |
 | [Background jobs](background-jobs.md) | process many inputs without waiting for the answer |
-| [Running in production](production.md) | look up options, and set up API keys, logs, metrics, and scaling |
+| [Running in production](production.md) | look up options, and set up API keys, logs, metrics, tracing, and scaling |
 | [Batching and tuning](batching.md) | understand how batches form, measure a server, and tune it |
 | [Python client](../client/README.md) | call a server from Python with typed results |
 

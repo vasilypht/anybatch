@@ -14,7 +14,7 @@ from collections.abc import AsyncGenerator, Awaitable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import override
+from typing import TYPE_CHECKING, override
 
 import structlog
 from fastapi import FastAPI, Request, Response
@@ -37,10 +37,14 @@ from anybatch.server.auth import Authenticator
 from anybatch.server.backend import Backend, JobService, LocalBackend
 from anybatch.server.entries import encode_json
 from anybatch.server.jobs import Job, JobStore, JobStoreFullError
-from anybatch.server.logs import exception_field
+from anybatch.server.logs import ReportedError, exception_field
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.playground import add_playground
 from anybatch.server.requests import read_request
+from anybatch.server.tracing import RequestTracer, trace_id
+
+if TYPE_CHECKING:
+    from opentelemetry.trace import Span
 
 _ERROR_STATUS: Mapping[type[AnyBatchError], int] = {
     InvalidInputError: 400,
@@ -80,6 +84,9 @@ class ServerSettings:
     playground_examples : Mapping[str, Path]
         Files to offer on that page as inputs, by name. Anyone who can open
         the page can read them.
+    tracer : RequestTracer | None
+        Sends a trace of each request; the application starts and stops it.
+        ``None`` turns tracing off.
     """
 
     model_name: str
@@ -90,6 +97,7 @@ class ServerSettings:
     jobs_per_minute: float | None = None
     playground: bool = True
     playground_examples: Mapping[str, Path] = field(default_factory=dict)
+    tracer: RequestTracer | None = None
 
 
 class _BodyLimit:
@@ -251,9 +259,13 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
         """
         await backend.start()
         try:
+            if settings.tracer is not None:
+                settings.tracer.start()
             yield
         finally:
             await backend.stop()
+            if settings.tracer is not None:
+                await settings.tracer.stop()
 
     app = _InferenceFirst(title=f"anybatch: {settings.model_name}", lifespan=lifespan)
     app.add_middleware(_BodyLimit, max_bytes=settings.max_body_bytes)
@@ -340,6 +352,7 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
         """
         began = time.monotonic()
         record = RequestContext(f"{task}-{uuid.uuid4().hex}")
+        span = None if settings.tracer is None else settings.tracer.begin(path, request.headers, record)
         inputs = 0
         client: str | None = None
         failure: Exception | None = None
@@ -357,7 +370,7 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
                     raise HTTPException(400, "Background jobs are off; the server needs the option --jobs-dir.")
                 job = await jobs.submit(record.request_id, client, parsed.inputs, parsed.params)
                 response = _job_response(job, status=202)
-                _report(record, client, 202, inputs, time.monotonic() - began, None)
+                _report(record, client, 202, inputs, time.monotonic() - began, None, span)
                 return response
             entries = await _unless_disconnected(request, backend.infer(parsed.inputs, parsed.params, record))
             if entries is None:
@@ -392,7 +405,7 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
             # details are in the log.
             failure = exc
             response = _error_response(500, f"The model failed; request id {record.request_id}.")
-        _report(record, client, response.status_code, inputs, time.monotonic() - began, failure)
+        _report(record, client, response.status_code, inputs, time.monotonic() - began, failure, span)
         return response
 
     def _report(
@@ -402,8 +415,9 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
         inputs: int,
         seconds: float,
         failure: Exception | None,
+        span: "Span | None",
     ) -> None:
-        """Count a finished request and log it unless it is routine.
+        """Count a finished request, end its span, and log it unless it is routine.
 
         Parameters
         ----------
@@ -419,11 +433,15 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
             Total time.
         failure : Exception | None
             What went wrong in the engine or the model.
+        span : Span | None
+            Span of the request; ``None`` if it is not traced.
         """
         metrics.requests.labels(str(status)).inc()
         metrics.duration.observe(seconds)
         if record.decode_seconds:
             metrics.decode.observe(record.decode_seconds)
+        if span is not None and settings.tracer is not None:
+            settings.tracer.end(span, record, status=status, inputs=inputs, error=_error_name(failure))
         is_routine = status in (200, 202) and seconds < settings.slow_request_seconds
         if is_routine and random.random() >= settings.access_log_sample:
             return
@@ -436,10 +454,12 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
         }
         if client is not None:
             fields["client"] = client
+        if span is not None:
+            fields["trace_id"] = trace_id(span)
         if status == 500:
             _logger.error("request_failed", **exception_field(failure), **fields)
         elif status in (429, 503, 504):
-            _logger.warning("request_finished", error=type(failure).__name__, **fields)
+            _logger.warning("request_finished", error=_error_name(failure), **fields)
         else:
             _logger.info("request_finished", **fields)
 
@@ -575,6 +595,24 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
 
     app.openapi = openapi
     return app
+
+
+def _error_name(failure: Exception | None) -> str | None:
+    """Name an exception without its message, which may quote an input.
+
+    Parameters
+    ----------
+    failure : Exception | None
+        The exception.
+
+    Returns
+    -------
+    str | None
+        Name of its class, the original one if it comes from another process.
+    """
+    if failure is None:
+        return None
+    return failure.kind if isinstance(failure, ReportedError) else type(failure).__name__
 
 
 def _health_status(backend: Backend) -> int:

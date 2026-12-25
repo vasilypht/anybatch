@@ -31,6 +31,8 @@ async def api_servers(backend: Backend, settings: ServerSettings) -> AsyncGenera
     host = BackendHost(backend, ApiSetup.of(backend, ServerConfig(), settings.model_name))
     remotes: list[RemoteBackend] = []
     await backend.start()
+    if settings.tracer is not None:
+        settings.tracer.start()
     try:
         for _ in range(2):
             ours, theirs = socket.socketpair()
@@ -40,6 +42,8 @@ async def api_servers(backend: Backend, settings: ServerSettings) -> AsyncGenera
         async with httpx.AsyncClient(transport=_InTurns(transports), base_url="http://test") as client:
             yield client
     finally:
+        if settings.tracer is not None:
+            await settings.tracer.stop()
         for remote in remotes:
             await remote.stop()
         await backend.stop()

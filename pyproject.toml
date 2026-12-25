@@ -50,6 +50,12 @@ embeddings = [
     "sentence-transformers>=6.3",
 ]
 
+# Not a preset: for --otlp-traces-endpoint.
+otel = [
+    "opentelemetry-exporter-otlp-proto-http>=1.30",
+    "opentelemetry-sdk>=1.30",
+]
+
 [project.scripts]
 anybatch = "anybatch.cli:app"
 

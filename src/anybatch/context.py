@@ -7,6 +7,7 @@ passes request ids around, and tasks that ``run`` spawns inherit it.
 
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import Literal, NamedTuple
 
 
 @dataclass(slots=True)
@@ -37,6 +38,33 @@ class StageTiming:
     infer_seconds: float = 0.0
 
 
+class Step(NamedTuple):
+    """One stretch of time in the life of a request, for tracing.
+
+    Attributes
+    ----------
+    kind : Literal["decode", "queue", "infer"]
+        Decoding of an input, the wait for a batch, or the batch itself.
+    started_at : float
+        Start on the clock of the event loop, ``time.monotonic()``.
+    ended_at : float
+        End on the same clock.
+    stage : str | None
+        Name of the batched stage; ``None`` for decoding.
+    items : int
+        The request's items in that batch; 1 for decoding.
+    batch_size : int | None
+        All items in it, those of other requests included; only for ``infer``.
+    """
+
+    kind: Literal["decode", "queue", "infer"]
+    started_at: float
+    ended_at: float
+    stage: str | None = None
+    items: int = 1
+    batch_size: int | None = None
+
+
 @dataclass(eq=False, slots=True)
 class RequestContext:
     """Identity and timings of one request.
@@ -61,6 +89,10 @@ class RequestContext:
     tokens : int | None
         Tokens the model read, reported with ``Model.count_tokens``; ``None``
         if it reported none.
+    steps : list[Step] | None
+        Every step of the request, in the order they ended; ``None`` if the
+        request is not traced, and then nothing is noted. A step that a
+        timeout or a disconnect interrupts is missing.
     """
 
     request_id: str
@@ -69,6 +101,7 @@ class RequestContext:
     has_reached_model: bool = False
     is_background: bool = False
     tokens: int | None = None
+    steps: list[Step] | None = None
 
 
 current_request: ContextVar[RequestContext | None] = ContextVar("anybatch_current_request", default=None)

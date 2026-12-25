@@ -452,7 +452,7 @@ class BackendHost:
         self._on_ready()
 
     async def _infer(
-        self, request_id: str, inputs: Sequence[object], params: Mapping[str, object]
+        self, request_id: str, inputs: Sequence[object], params: Mapping[str, object], is_traced: bool
     ) -> tuple[list[bytes], Failure | None, RequestContext]:
         """Run a request of an API server.
 
@@ -464,6 +464,8 @@ class BackendHost:
             Raw inputs.
         params : Mapping[str, object]
             Request parameters.
+        is_traced : bool
+            Whether to note the steps of the request.
 
         Returns
         -------
@@ -471,7 +473,7 @@ class BackendHost:
             JSON entries, or what went wrong, and the timings, which the log
             shows for failed requests too.
         """
-        request = RequestContext(request_id)
+        request = RequestContext(request_id, steps=[] if is_traced else None)
         try:
             return await self._backend.infer(inputs, params, request), None, request
         except Exception as exc:
@@ -625,12 +627,13 @@ class RemoteBackend:
             As ``Engine.infer_many``; unexpected errors of the model arrive as
             :class:`anybatch.server.logs.ReportedError`.
         """
-        answer = await self._channel.call("infer", request.request_id, inputs, params)
+        answer = await self._channel.call("infer", request.request_id, inputs, params, request.steps is not None)
         entries, failure, record = cast(tuple[list[bytes], Failure | None, RequestContext], answer)
         request.stages = record.stages
         request.decode_seconds = record.decode_seconds
         request.has_reached_model = record.has_reached_model
         request.tokens = record.tokens
+        request.steps = record.steps
         if failure is not None:
             raise failure.to_error()
         return entries
