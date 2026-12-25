@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal, override
 
 import anybatch_client as ac
-import httpx
+import httpx2
 import numpy as np
 import pytest
 from anybatch_client import AsyncClient, Client, Result
@@ -20,7 +20,7 @@ from anybatch.server.app import ServerSettings, create_app
 from anybatch.server.auth import SharedKey
 from anybatch.server.metrics import ServerMetrics
 
-type Handler = Callable[[httpx.Request], httpx.Response]
+type Handler = Callable[[httpx2.Request], httpx2.Response]
 BOX = {"label": "cat", "label_id": 3, "score": 0.9, "box": [1, 2, 3.5, 4]}
 
 
@@ -29,15 +29,17 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-def answer(*entries: Mapping[str, object]) -> httpx.Response:
+def answer(*entries: Mapping[str, object]) -> httpx2.Response:
     data = [{"index": index, "object": "any", **entry} for index, entry in enumerate(entries)]
     timings = {"decode_ms": 1.5, "queue_ms": 2, "infer_ms": 3, "total_ms": 7}
     head = {"id": "req-1", "object": "list", "created": 5, "model": "toy", "usage": {"inputs": len(data)}}
-    return httpx.Response(200, json={**head, "data": data, "timings": timings})
+    return httpx2.Response(200, json={**head, "data": data, "timings": timings})
 
 
-def failure(status: int, headers: Mapping[str, str] | None = None) -> httpx.Response:
-    return httpx.Response(status, json={"error": {"message": "Because.", "type": "x", "code": status}}, headers=headers)
+def failure(status: int, headers: Mapping[str, str] | None = None) -> httpx2.Response:
+    return httpx2.Response(
+        status, json={"error": {"message": "Because.", "type": "x", "code": status}}, headers=headers
+    )
 
 
 class FakeServerClient(Client):
@@ -50,8 +52,8 @@ class FakeServerClient(Client):
         super().__init__("http://test/", api_key=api_key, max_retries=max_retries)
 
     @override
-    def _build_http(self) -> httpx.Client:
-        return httpx.Client(transport=httpx.MockTransport(self.handler), headers=self._headers)
+    def _build_http(self) -> httpx2.Client:
+        return httpx2.Client(transport=httpx2.MockTransport(self.handler), headers=self._headers)
 
     @override
     def _sleep(self, seconds: float) -> None:
@@ -61,17 +63,17 @@ class FakeServerClient(Client):
 class AppClient(AsyncClient):
     """Talks to a real server application in the same process."""
 
-    def __init__(self, app: httpx.ASGITransport, api_key: str | None = None) -> None:
-        self.app: httpx.ASGITransport = app
+    def __init__(self, app: httpx2.ASGITransport, api_key: str | None = None) -> None:
+        self.app: httpx2.ASGITransport = app
         super().__init__("http://test", api_key=api_key)
 
     @override
-    def _build_http(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=self.app, headers=self._headers)
+    def _build_http(self) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(transport=self.app, headers=self._headers)
 
 
-def recorder(requests: list[httpx.Request], response: httpx.Response) -> Handler:
-    def handle(request: httpx.Request) -> httpx.Response:
+def recorder(requests: list[httpx2.Request], response: httpx2.Response) -> Handler:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
         return response
 
@@ -84,7 +86,7 @@ def recorder(requests: list[httpx.Request], response: httpx.Response) -> Handler
 def test_string_is_a_path_for_image_tasks_and_text_elsewhere(tmp_path: Path) -> None:
     path = tmp_path / "secret-name.jpg"
     _ = path.write_bytes(b"pixels")
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
     with FakeServerClient(recorder(requests, answer({"text": "", "lines": []}))) as client:
         _ = client.ocr(str(path))
         _ = client.infer("ocr", str(path))
@@ -95,7 +97,7 @@ def test_string_is_a_path_for_image_tasks_and_text_elsewhere(tmp_path: Path) -> 
 
 
 def test_single_row_is_sent_as_a_list_of_one() -> None:
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
     with FakeServerClient(recorder(requests, answer({"output": 1.5}))) as client:
         assert client.predict(np.array([5.1, 3.5])).output == 1.5
     assert json.loads(requests[0].content) == {"input": [[5.1, 3.5]]}
@@ -122,7 +124,7 @@ def test_missing_file_raises_the_usual_error() -> None:
 def test_wrong_call_is_explained_without_a_request(
     call: Callable[[Client], object], error: type[Exception], message: str
 ) -> None:
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
     with FakeServerClient(recorder(requests, answer())) as client, pytest.raises(error, match=message):
         _ = call(client)
     assert requests == []
@@ -188,7 +190,7 @@ def test_unexpected_answer_names_the_field_but_not_its_value() -> None:
     ],
 )
 def test_status_becomes_an_error_and_is_not_repeated(status: int, kind: type[ac.APIStatusError]) -> None:
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
     with (
         FakeServerClient(recorder(requests, failure(status))) as client,
         pytest.raises(kind, match="Because.") as caught,
@@ -209,7 +211,7 @@ def test_passing_error_is_repeated_after_the_time_the_server_asks_for(status: in
 
 @pytest.mark.parametrize("retries", [0, 2])
 def test_retries_end_and_can_be_turned_off(retries: int) -> None:
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
     with (
         FakeServerClient(recorder(requests, failure(429)), max_retries=retries) as client,
         pytest.raises(ac.OverloadedError),
@@ -221,18 +223,18 @@ def test_retries_end_and_can_be_turned_off(retries: int) -> None:
 @pytest.mark.parametrize(
     ("error", "kind", "attempts"),
     [
-        (httpx.ConnectError("refused"), ac.APIConnectionError, 3),
-        (httpx.RemoteProtocolError("closed"), ac.APIConnectionError, 3),
-        (httpx.ReadTimeout("slow"), ac.APITimeoutError, 1),
+        (httpx2.ConnectError("refused"), ac.APIConnectionError, 3),
+        (httpx2.RemoteProtocolError("closed"), ac.APIConnectionError, 3),
+        (httpx2.ReadTimeout("slow"), ac.APITimeoutError, 1),
     ],
     ids=["refused", "closed", "timeout"],
 )
 def test_broken_connection_is_repeated_but_a_timeout_is_not(
-    error: httpx.TransportError, kind: type[Exception], attempts: int
+    error: httpx2.TransportError, kind: type[Exception], attempts: int
 ) -> None:
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
         raise error
 
@@ -282,7 +284,7 @@ async def serving[InputT, ParamsT: Params](
 ) -> AsyncGenerator[AsyncClient, None]:
     authenticator = SharedKey(server_key) if server_key else None
     app = create_app(Engine(model), ServerSettings(model_name="toy", authenticator=authenticator), ServerMetrics())
-    async with app.router.lifespan_context(app), AppClient(httpx.ASGITransport(app), api_key) as client:
+    async with app.router.lifespan_context(app), AppClient(httpx2.ASGITransport(app), api_key) as client:
         yield client
 
 

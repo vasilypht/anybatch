@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import cast, override
 
-import httpx
+import httpx2
 import joblib
 import numpy as np
 import pytest
@@ -49,14 +49,14 @@ def workdir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monkey
 class AppClient(AsyncClient):
     """Talks to a server application in the same process."""
 
-    def __init__(self, app: httpx.ASGITransport) -> None:
+    def __init__(self, app: httpx2.ASGITransport) -> None:
         # _build_http runs inside the base constructor.
-        self.app: httpx.ASGITransport = app
+        self.app: httpx2.ASGITransport = app
         super().__init__("http://test")
 
     @override
-    def _build_http(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=self.app, timeout=self._timeout)
+    def _build_http(self) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(transport=self.app, timeout=self._timeout)
 
 
 @asynccontextmanager
@@ -64,7 +64,7 @@ async def serving(preset: object) -> AsyncGenerator[AsyncClient, None]:
     # Presets return unions of models, which the type parameters cannot express.
     model = cast(Model[object, Params], preset)
     app = create_app(Engine(model), ServerSettings(model_name="preset"), ServerMetrics())
-    async with app.router.lifespan_context(app), AppClient(httpx.ASGITransport(app)) as client:
+    async with app.router.lifespan_context(app), AppClient(httpx2.ASGITransport(app)) as client:
         yield client
 
 

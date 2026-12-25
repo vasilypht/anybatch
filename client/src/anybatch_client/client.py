@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import anyio
 import anyio.to_thread
-import httpx
+import httpx2
 
 from anybatch_client._protocol import (
     FileInput,
@@ -70,14 +70,14 @@ class _BaseClient:
         self._timeout: float = timeout
         self._max_retries: int = max_retries
 
-    def _delay_after_response(self, attempt: int, response: httpx.Response) -> float | None:
+    def _delay_after_response(self, attempt: int, response: httpx2.Response) -> float | None:
         """Decide whether to repeat a request that was answered.
 
         Parameters
         ----------
         attempt : int
             Number of retries made so far.
-        response : httpx.Response
+        response : httpx2.Response
             The answer.
 
         Returns
@@ -89,7 +89,7 @@ class _BaseClient:
             return None
         return retry_delay(attempt, response.headers.get("Retry-After"))
 
-    def _delay_after_error(self, attempt: int, error: httpx.TransportError) -> float:
+    def _delay_after_error(self, attempt: int, error: httpx2.TransportError) -> float:
         """Decide whether to repeat a request that was not answered.
 
         A broken connection is safe to repeat: inference changes nothing on
@@ -100,7 +100,7 @@ class _BaseClient:
         ----------
         attempt : int
             Number of retries made so far.
-        error : httpx.TransportError
+        error : httpx2.TransportError
             What went wrong.
 
         Returns
@@ -115,9 +115,9 @@ class _BaseClient:
         APIConnectionError
             If the connection failed and no retry is left.
         """
-        if isinstance(error, httpx.TimeoutException):
+        if isinstance(error, httpx2.TimeoutException):
             raise APITimeoutError(f"{self._base_url} did not answer within {self._timeout:g} s.") from error
-        is_broken = isinstance(error, (httpx.NetworkError, httpx.RemoteProtocolError))
+        is_broken = isinstance(error, (httpx2.NetworkError, httpx2.RemoteProtocolError))
         if attempt >= self._max_retries or not is_broken:
             raise APIConnectionError(f"Cannot reach {self._base_url}: {error}") from error
         return retry_delay(attempt, None)
@@ -158,7 +158,7 @@ class Client(_BaseClient):
         max_retries: int = _DEFAULT_MAX_RETRIES,
     ) -> None:
         super().__init__(base_url, api_key, timeout, max_retries)
-        self._http: httpx.Client = self._build_http()
+        self._http: httpx2.Client = self._build_http()
 
     def __enter__(self) -> Self:
         """Use the client in a ``with`` block, which closes it.
@@ -501,7 +501,7 @@ class Client(_BaseClient):
                     files=(payload.files or None) if payload else None,
                     headers=payload.headers if payload else None,
                 )
-            except httpx.TransportError as exc:
+            except httpx2.TransportError as exc:
                 delay = self._delay_after_error(attempt, exc)
             else:
                 if response.status_code == 200:
@@ -523,21 +523,21 @@ class Client(_BaseClient):
         """
         time.sleep(seconds)
 
-    def _build_http(self) -> httpx.Client:
+    def _build_http(self) -> httpx2.Client:
         """Create the HTTP client; tests replace it.
 
         Returns
         -------
-        httpx.Client
+        httpx2.Client
             Client that keeps connections open between requests.
         """
         # Client allows 100 connections by default and lets other requests wait
         # for one, which would keep the server from batching them. The server
         # has a limit of its own.
-        return httpx.Client(
+        return httpx2.Client(
             headers=self._headers,
             timeout=self._timeout,
-            limits=httpx.Limits(max_connections=None, max_keepalive_connections=100),
+            limits=httpx2.Limits(max_connections=None, max_keepalive_connections=100),
         )
 
 
@@ -576,7 +576,7 @@ class AsyncClient(_BaseClient):
         max_retries: int = _DEFAULT_MAX_RETRIES,
     ) -> None:
         super().__init__(base_url, api_key, timeout, max_retries)
-        self._http: httpx.AsyncClient = self._build_http()
+        self._http: httpx2.AsyncClient = self._build_http()
 
     async def __aenter__(self) -> Self:
         """Use the client in a ``async with`` block, which closes it.
@@ -928,7 +928,7 @@ class AsyncClient(_BaseClient):
                     files=(payload.files or None) if payload else None,
                     headers=payload.headers if payload else None,
                 )
-            except httpx.TransportError as exc:
+            except httpx2.TransportError as exc:
                 delay = self._delay_after_error(attempt, exc)
             else:
                 if response.status_code == 200:
@@ -950,19 +950,19 @@ class AsyncClient(_BaseClient):
         """
         await anyio.sleep(seconds)
 
-    def _build_http(self) -> httpx.AsyncClient:
+    def _build_http(self) -> httpx2.AsyncClient:
         """Create the HTTP client; tests replace it.
 
         Returns
         -------
-        httpx.AsyncClient
+        httpx2.AsyncClient
             Client that keeps connections open between requests.
         """
         # AsyncClient allows 100 connections by default and lets other requests wait
         # for one, which would keep the server from batching them. The server
         # has a limit of its own.
-        return httpx.AsyncClient(
+        return httpx2.AsyncClient(
             headers=self._headers,
             timeout=self._timeout,
-            limits=httpx.Limits(max_connections=None, max_keepalive_connections=100),
+            limits=httpx2.Limits(max_connections=None, max_keepalive_connections=100),
         )
