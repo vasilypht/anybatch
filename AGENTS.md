@@ -40,6 +40,7 @@ service, one model per process.
 | `src/anybatch/tune.py` | `anybatch tune`: tries options of the server and keeps the fastest. |
 | `client/` | The package `anybatch-client`: `Client`, `AsyncClient`, typed results. Imports nothing from `anybatch`. |
 | `docs/` | Documentation for users, one page per topic; `docs/README.md` is the index. |
+| `Dockerfile` | Images with chosen presets, for the CPU or NVIDIA GPUs; `docs/docker.md`. |
 | `benchmarks/` | `compare.py`: presets against calling the libraries for each request. |
 | `examples/` | Models that run without weights; `tests/unit/test_examples.py` runs them. |
 | `tests/integration/` | Presets on real weights, compared with the original libraries. |
