@@ -77,6 +77,10 @@ sklearn = [
 timm = [
     { name = "timm" },
 ]
+transformers = [
+    { name = "torch" },
+    { name = "transformers" },
+]
 yolo = [
     { name = "ultralytics" },
 ]
@@ -113,12 +117,14 @@ requires-dist = [
     { name = "sentence-transformers", marker = "extra == 'embeddings'", specifier = ">=6.3" },
     { name = "structlog", specifier = ">=24.4" },
     { name = "timm", marker = "extra == 'timm'", specifier = ">=1.0.12" },
+    { name = "torch", marker = "extra == 'transformers'", specifier = ">=2.6" },
+    { name = "transformers", marker = "extra == 'transformers'", specifier = ">=5.27" },
     { name = "typer", specifier = ">=0.15" },
     { name = "typing-extensions", specifier = ">=4.12" },
     { name = "ultralytics", marker = "extra == 'yolo'", specifier = ">=8.4" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
 ]
-provides-extras = ["yolo", "easyocr", "timm", "sklearn", "onnx", "paddleocr", "embeddings"]
+provides-extras = ["yolo", "easyocr", "timm", "sklearn", "onnx", "paddleocr", "transformers", "embeddings"]
 
 [package.metadata.requires-dev]
 dev = [

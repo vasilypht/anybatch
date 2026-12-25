@@ -28,12 +28,13 @@ from anybatch_client._protocol import (
 )
 from anybatch_client.errors import APIConnectionError, APITimeoutError
 from anybatch_client.jobs import AsyncJob, Job, job_path
-from anybatch_client.params import ClassifyParams, DetectParams, EmbeddingsParams, OcrParams, SegmentParams
+from anybatch_client.params import ClassifyParams, DetectParams, EmbeddingsParams, NerParams, OcrParams, SegmentParams
 from anybatch_client.results import (
     ClassifyResult,
     DetectResult,
     EmbeddingsResult,
     ModelInfo,
+    NerResult,
     OcrResult,
     PredictResult,
     Result,
@@ -54,6 +55,7 @@ _RESULT_TYPES: Mapping[str, type[Result]] = {
     "ocr": OcrResult,
     "classify": ClassifyResult,
     "embeddings": EmbeddingsResult,
+    "ner": NerResult,
     "predict": PredictResult,
 }
 
@@ -386,6 +388,42 @@ class Client(_BaseClient):
         """
         return self._run("embeddings", texts, params, EmbeddingsResult)
 
+    def ner(self, text: str, /, **params: Unpack[NerParams]) -> NerResult:
+        """Find the entities of one text.
+
+        Parameters
+        ----------
+        text : str
+            The text.
+        **params : Unpack[NerParams]
+            Parameters of the model; see ``NerParams``.
+
+        Returns
+        -------
+        NerResult
+            The result.
+        """
+        return self._run("ner", [text], params, NerResult)[0]
+
+    def ner_many(self, texts: Sequence[str], /, **params: Unpack[NerParams]) -> list[NerResult]:
+        """Find the entities of several texts.
+
+        They travel in one request, so an error in one fails them all.
+
+        Parameters
+        ----------
+        texts : Sequence[str]
+            The texts.
+        **params : Unpack[NerParams]
+            Parameters of the model; see ``NerParams``.
+
+        Returns
+        -------
+        list[NerResult]
+            One result for each text, in order.
+        """
+        return self._run("ner", texts, params, NerResult)
+
     def predict(self, item: object, /) -> PredictResult:
         """Predict a value for one input.
 
@@ -508,6 +546,11 @@ class Client(_BaseClient):
     def submit(
         self, task: Literal["embeddings"], items: Sequence[str], /, *, result_type: None = None, **params: object
     ) -> Job[EmbeddingsResult]: ...
+
+    @overload
+    def submit(
+        self, task: Literal["ner"], items: Sequence[str], /, *, result_type: None = None, **params: object
+    ) -> Job[NerResult]: ...
 
     @overload
     def submit(
@@ -941,6 +984,42 @@ class AsyncClient(_BaseClient):
         """
         return await self._run("embeddings", texts, params, EmbeddingsResult)
 
+    async def ner(self, text: str, /, **params: Unpack[NerParams]) -> NerResult:
+        """Find the entities of one text.
+
+        Parameters
+        ----------
+        text : str
+            The text.
+        **params : Unpack[NerParams]
+            Parameters of the model; see ``NerParams``.
+
+        Returns
+        -------
+        NerResult
+            The result.
+        """
+        return (await self._run("ner", [text], params, NerResult))[0]
+
+    async def ner_many(self, texts: Sequence[str], /, **params: Unpack[NerParams]) -> list[NerResult]:
+        """Find the entities of several texts.
+
+        They travel in one request, so an error in one fails them all.
+
+        Parameters
+        ----------
+        texts : Sequence[str]
+            The texts.
+        **params : Unpack[NerParams]
+            Parameters of the model; see ``NerParams``.
+
+        Returns
+        -------
+        list[NerResult]
+            One result for each text, in order.
+        """
+        return await self._run("ner", texts, params, NerResult)
+
     async def predict(self, item: object, /) -> PredictResult:
         """Predict a value for one input.
 
@@ -1065,6 +1144,11 @@ class AsyncClient(_BaseClient):
     async def submit(
         self, task: Literal["embeddings"], items: Sequence[str], /, *, result_type: None = None, **params: object
     ) -> AsyncJob[EmbeddingsResult]: ...
+
+    @overload
+    async def submit(
+        self, task: Literal["ner"], items: Sequence[str], /, *, result_type: None = None, **params: object
+    ) -> AsyncJob[NerResult]: ...
 
     @overload
     async def submit(

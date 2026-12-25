@@ -18,14 +18,16 @@ from anybatch_client.errors import (
     ServerError,
 )
 from anybatch_client.jobs import AsyncJob, InputFailure, Job, JobOutcome, JobProgress
-from anybatch_client.params import ClassifyParams, DetectParams, EmbeddingsParams, OcrParams, SegmentParams
+from anybatch_client.params import ClassifyParams, DetectParams, EmbeddingsParams, NerParams, OcrParams, SegmentParams
 from anybatch_client.results import (
     ClassifyResult,
     ClassScore,
     Detection,
     DetectResult,
     EmbeddingsResult,
+    Entity,
     ModelInfo,
+    NerResult,
     OcrLine,
     OcrResult,
     PolygonMask,
@@ -57,12 +59,15 @@ __all__ = [
     "Detection",
     "EmbeddingsParams",
     "EmbeddingsResult",
+    "Entity",
     "InputFailure",
     "InvalidResponseError",
     "Job",
     "JobOutcome",
     "JobProgress",
     "ModelInfo",
+    "NerParams",
+    "NerResult",
     "NotFoundError",
     "OcrLine",
     "OcrParams",

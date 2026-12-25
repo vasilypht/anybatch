@@ -150,6 +150,13 @@ def test_result_has_typed_fields_and_response_details() -> None:
     assert (first.response.id, first.response.usage.inputs, first.response.timings.queue_ms) == ("req-1", 2, 2)
 
 
+def test_entities_are_typed() -> None:
+    entity = {"label": "PER", "score": 0.9, "text": "Анна", "start": 2, "end": 6}
+    with FakeServerClient(lambda _: answer({"entities": [entity]})) as client:
+        result = client.ner("я Анна", aggregation="first")
+    assert result.entities == [ac.Entity(label="PER", score=0.9, text="Анна", start=2, end=6)]
+
+
 def test_embeddings_carry_tokens() -> None:
     def reply(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/v1/embeddings"

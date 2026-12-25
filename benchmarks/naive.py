@@ -194,3 +194,50 @@ class NaiveEmbeddings(ab.Model[str]):
             Its vector.
         """
         return [{"embedding": self._network.encode(texts[0], show_progress_bar=False)}]
+
+
+class NaiveTransformers(ab.Model[str]):
+    """Calls a pipeline of transformers on one text at a time.
+
+    Parameters
+    ----------
+    weights : str
+        Name on Hugging Face, or a folder.
+    device : str
+        PyTorch device.
+    """
+
+    task = "predict"
+
+    def __init__(self, weights: str, device: str) -> None:
+        self._weights: str = weights
+        self._device: str = device
+
+    @override
+    def load(self) -> None:
+        """Load the weights."""
+        from transformers import AutoConfig, pipeline
+
+        architecture = str((AutoConfig.from_pretrained(self._weights).architectures or [""])[0])
+        if architecture.endswith("ForTokenClassification"):
+            self._pipeline = pipeline(
+                "token-classification", model=self._weights, device=self._device, aggregation_strategy="simple"
+            )
+        else:
+            self._pipeline = pipeline("text-classification", model=self._weights, device=self._device, top_k=5)
+
+    @ab.batched(max_batch_size=1, max_wait_ms=0)
+    def forward(self, texts: list[str]) -> list[object]:
+        """Label one text.
+
+        Parameters
+        ----------
+        texts : list[str]
+            A single text.
+
+        Returns
+        -------
+        list[object]
+            Its classes or entities.
+        """
+        return [self._pipeline(texts[0])]

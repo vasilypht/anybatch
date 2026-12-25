@@ -12,6 +12,7 @@ Run it on the machine with the GPU, with nothing else running::
     uv run --all-extras python benchmarks/compare.py easyocr --files scans/*.png
     uv run --all-extras python benchmarks/compare.py paddleocr
     uv run --all-extras python benchmarks/compare.py embeddings
+    uv run --all-extras python benchmarks/compare.py transformers
 
 Without ``--files`` it uses the two sample photos of ultralytics, drawn pages of
 text, or made-up texts of 1 to 200 words. The report goes to the terminal as Markdown, ready to be pasted, and
@@ -40,7 +41,12 @@ from PIL import Image, ImageDraw, ImageFont
 from anybatch.bench import BenchError, LevelResult, Payload, file_payload, find_endpoint, run_level
 
 NAIVE = Path(__file__).with_name("naive.py")
-DEFAULT_WEIGHTS = {"yolo": "yolo11n.pt", "embeddings": "intfloat/multilingual-e5-small"}
+DEFAULT_WEIGHTS = {
+    "yolo": "yolo11n.pt",
+    "embeddings": "intfloat/multilingual-e5-small",
+    "transformers": "distilbert/distilbert-base-uncased-finetuned-sst-2-english",
+}
+TEXT_PRESETS = ("embeddings", "transformers")
 
 
 def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, list[str]]:
@@ -49,9 +55,10 @@ def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, li
     Parameters
     ----------
     preset : str
-        ``"yolo"``, ``"easyocr"``, ``"paddleocr"``, or ``"embeddings"``.
+        ``"yolo"``, ``"easyocr"``, ``"paddleocr"``, ``"embeddings"``, or
+        ``"transformers"``.
     weights : str
-        Weights of YOLO or of the embeddings.
+        Weights of YOLO or of a model for texts.
     langs : str
         Languages of EasyOCR, or the one of PaddleOCR.
     device : str
@@ -67,6 +74,7 @@ def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, li
         "easyocr": ("NaiveEasyOcr", "--langs", langs),
         "paddleocr": ("NaivePaddleOcr", "--lang", langs),
         "embeddings": ("NaiveEmbeddings", "--weights", weights),
+        "transformers": ("NaiveTransformers", "--weights", weights),
     }[preset]
     options = [option, value, "--device", device]
     return {
@@ -257,11 +265,11 @@ def report(results: dict[str, list[LevelResult]]) -> str:
 def main() -> None:
     """Run the comparison."""
     parser = argparse.ArgumentParser(description="Compare a preset with the naive way of serving the model.")
-    _ = parser.add_argument("preset", choices=["yolo", "easyocr", "paddleocr", "embeddings"])
+    _ = parser.add_argument("preset", choices=["yolo", "easyocr", "paddleocr", *TEXT_PRESETS])
     _ = parser.add_argument(
         "--files", nargs="+", type=Path, help="images, or files with one text each, to send; default: samples"
     )
-    _ = parser.add_argument("--weights", help="weights of yolo or embeddings")
+    _ = parser.add_argument("--weights", help="weights of yolo, embeddings, or transformers")
     _ = parser.add_argument("--langs", default="en", help="languages of easyocr, or the one of paddleocr")
     _ = parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     _ = parser.add_argument("--concurrency", default="1,8,32,64")
@@ -272,7 +280,7 @@ def main() -> None:
     weights = options.weights or DEFAULT_WEIGHTS.get(options.preset, "")
     results: dict[str, list[LevelResult]] = {}
     with tempfile.TemporaryDirectory() as folder:
-        if options.preset == "embeddings":
+        if options.preset in TEXT_PRESETS:
             texts = [path.read_text(encoding="utf-8") for path in options.files] if options.files else sample_texts()
             payloads = [text_payload(text) for text in texts]
         else:

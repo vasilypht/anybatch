@@ -75,9 +75,13 @@ class ClassifyParams(TypedDict, total=False):
     ----------
     top_k : int | None
         Number of best classes in ``top``.
+    truncate : bool | None
+        Cut texts over the limit of the model instead of refusing them, for
+        ``transformers``.
     """
 
     top_k: int | None
+    truncate: bool | None
 
 
 class EmbeddingsParams(TypedDict, total=False):
@@ -95,4 +99,19 @@ class EmbeddingsParams(TypedDict, total=False):
 
     dimensions: int | None
     prompt_name: str | None
+    truncate: bool | None
+
+
+class NerParams(TypedDict, total=False):
+    """Parameters of ``ner``.
+
+    Attributes
+    ----------
+    aggregation : Literal["simple", "first", "average", "max"] | None
+        How to join tokens into entities; ``simple`` may split a word.
+    truncate : bool | None
+        Cut texts over the limit of the model instead of refusing them.
+    """
+
+    aggregation: Literal["simple", "first", "average", "max"] | None
     truncate: bool | None

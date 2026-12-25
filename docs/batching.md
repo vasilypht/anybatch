@@ -87,7 +87,7 @@ anybatch serve easyocr --max-batch-size recognize=128 --max-batch-size detect=2 
 | `easyocr` | `detect` 4, `recognize` 64 | 5 |
 | `paddleocr` | `detect` 4, `orient` 64, `recognize` 32 | 5 |
 | `timm` | `forward` 32 | 5 |
-| `embeddings` | `forward` 32 texts of similar length | 5 |
+| `embeddings`, `transformers` | `forward` 32 texts of similar length | 5 |
 | `sklearn` | `forward` 1024 | 0 |
 | `onnx` | `forward` 32, or that of `yolo`; 1 if the file allows no more | 5; 0 if one at a time |
 
@@ -101,7 +101,8 @@ gained nothing on 4 cores either.
 Embeddings do gain on a CPU. With `multilingual-e5-small` on 4 cores and texts of 1 to 200 words, 32
 clients got 135 requests per second, and 51 when the library was called for each request. A single
 client got 44 instead of 55, because each text waits up to 5 ms for others to join its batch;
-`--max-wait-ms 0` avoids that.
+`--max-wait-ms 0` avoids that. A DistilBERT classifier behaved the same: 90 against 47
+with 32 clients.
 
 There are no results on a GPU yet. To compare a preset with calling its library for each request, run
 this in a clone of the repository on a machine with a GPU:
@@ -111,4 +112,5 @@ uv run --all-extras python benchmarks/compare.py yolo
 uv run --all-extras python benchmarks/compare.py easyocr
 uv run --all-extras python benchmarks/compare.py paddleocr
 uv run --all-extras python benchmarks/compare.py embeddings
+uv run --all-extras python benchmarks/compare.py transformers
 ```
