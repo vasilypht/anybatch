@@ -1,0 +1,74 @@
+"""Request parameters of the ready-made models, for type checkers and editors.
+
+The server checks the values and owns the defaults, so nothing is repeated
+here: a parameter that is left out, or is ``None``, is not sent.
+"""
+
+from collections.abc import Sequence
+from typing import Literal, TypedDict
+
+
+class DetectParams(TypedDict, total=False):
+    """Parameters of ``detect``.
+
+    Attributes
+    ----------
+    conf : float | None
+        Lowest score to return, from 0 to 1.
+    iou : float | None
+        Boxes of one class that overlap more than this are merged.
+    max_det : int | None
+        Most detections per image.
+    classes : Sequence[int] | None
+        Return only these class ids.
+    """
+
+    conf: float | None
+    iou: float | None
+    max_det: int | None
+    classes: Sequence[int] | None
+
+
+class SegmentParams(DetectParams, total=False):
+    """Parameters of ``segment``: those of ``detect`` and the mask format.
+
+    Attributes
+    ----------
+    mask_format : Literal["polygon", "rle"] | None
+        Approximate outlines, or exact COCO run-length encoding.
+    """
+
+    mask_format: Literal["polygon", "rle"] | None
+
+
+class OcrParams(TypedDict, total=False):
+    """Parameters of ``ocr``.
+
+    Attributes
+    ----------
+    min_score : float | None
+        Leave out lines recognized with a lower score.
+    text_threshold : float | None
+        Lowest confidence that a region is text.
+    low_text : float | None
+        Lower bound for the edges of a text region.
+    link_threshold : float | None
+        Lowest confidence that neighboring characters belong together.
+    """
+
+    min_score: float | None
+    text_threshold: float | None
+    low_text: float | None
+    link_threshold: float | None
+
+
+class ClassifyParams(TypedDict, total=False):
+    """Parameters of ``classify``.
+
+    Attributes
+    ----------
+    top_k : int | None
+        Number of best classes in ``top``.
+    """
+
+    top_k: int | None

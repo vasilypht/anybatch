@@ -1,0 +1,98 @@
+# anybatch-client
+
+Python client for [anybatch](https://github.com/vasilypht/anybatch) servers: typed results, sync
+and async. It installs nothing of the server.
+
+```python
+from anybatch_client import Client
+
+with Client("http://localhost:8000") as client:
+    result = client.detect("photo.jpg", conf=0.4)
+    for detection in result.detections:
+        print(detection.label, detection.score, detection.box)
+```
+
+Not on PyPI yet:
+
+```bash
+pip install "anybatch-client @ git+https://github.com/vasilypht/anybatch#subdirectory=client"
+```
+
+## Methods
+
+| Method | Input | Result |
+|---|---|---|
+| `detect` | image | `detections` with `label`, `score`, `box` |
+| `segment` | image | the same, with a `mask` |
+| `ocr` | image | `text`, and `lines` with `score` and `polygon` |
+| `classify` | row, text, or file | `label`, `score`, `top` |
+| `predict` | row, text, or file | `output` |
+| `infer(task, ...)` | row, text, or file | whatever your model returns |
+
+A server runs one model, so one of them fits; `client.models()` shows the task.
+
+**Files** are a `Path` or `bytes`. `detect`, `segment`, and `ocr` always take a file, so there a
+string is a path too. Elsewhere a string is text:
+
+```python
+client.classify(Path("cat.jpg"))
+client.classify("What a great day")
+client.classify({"age": 31, "city": "Kazan"})
+```
+
+**Several inputs** in one request go to the `_many` methods, which return a list:
+
+```python
+client.ocr_many(["page1.png", "page2.png"], min_score=0.5)
+client.predict_many([[5.1, 3.5], [6.2, 2.9]])
+```
+
+**Request details** are in `response`:
+
+```python
+result.response.id  # to find the request in the server's log
+result.response.usage.inputs
+result.response.timings.queue_ms
+```
+
+## Async
+
+`AsyncClient` has the same methods. Requests sent at the same time share batches on the server:
+
+```python
+async with AsyncClient("http://localhost:8000") as client:
+    results = await asyncio.gather(*(client.detect(path) for path in paths))
+```
+
+`Client` can be shared by threads, with the same effect.
+
+## Your own task
+
+`infer` calls `/v1/<task>`. Describe the fields to have them checked and typed:
+
+```python
+class Depth(Result):
+    meters: list[list[float]]
+
+
+client.infer("depth", Path("room.jpg"), result_type=Depth).meters
+```
+
+## Errors and retries
+
+| Error | When |
+|---|---|
+| `BadRequestError` | wrong input or parameter |
+| `AuthenticationError`, `PermissionDeniedError` | wrong `api_key`, or one without the right |
+| `NotFoundError` | the server runs another task |
+| `OverloadedError` | the queue is full |
+| `ServerError` | the model failed, or the server timed out |
+| `APIConnectionError`, `APITimeoutError` | no answer |
+| `InvalidResponseError` | an answer that does not fit the method |
+
+All derive from `ClientError`. Requests are repeated up to twice when the queue is full (429), the
+server is stopping (503), or the connection breaks. Settings and their defaults:
+
+```python
+Client("http://localhost:8000", api_key=None, timeout=65, max_retries=2)
+```

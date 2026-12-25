@@ -15,6 +15,7 @@
   <a href="#presets">Presets</a> ·
   <a href="#writing-a-model">Writing a model</a> ·
   <a href="#serving">Serving</a> ·
+  <a href="#python-client">Python client</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#roadmap">Roadmap</a> ·
   <a href="#development">Development</a>
@@ -308,6 +309,25 @@ Logged requests have the name of the client in `client`, never the key.
 > `127.0.0.1` by default and speaks plain HTTP, so put a proxy with TLS in front of it before
 > opening it to a network. A model file is code: serve only files you trust.
 
+## Python client
+
+`anybatch-client` is a small separate package: applications that call a server do not install it.
+
+```bash
+pip install "anybatch-client @ git+https://github.com/vasilypht/anybatch#subdirectory=client"
+```
+
+```python
+from anybatch_client import Client
+
+with Client("http://localhost:8000") as client:
+    result = client.detect("photo.jpg", conf=0.4)
+    result.detections[0].label
+```
+
+There is a method for each task, `infer` for your own ones, and `AsyncClient` with the same
+methods. See [its README](client/README.md).
+
 ## How it works
 
 ```mermaid
@@ -338,7 +358,7 @@ key, one request after another, and hands them over.
 | ✅ | Presets: YOLO, EasyOCR, image classifiers from timm, scikit-learn and boosting |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
-| ⏳ | Python client library: typed results and async calls instead of raw HTTP |
+| ✅ | Python client library: typed results and async calls instead of raw HTTP |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
 | ⏳ | ONNX |
 | ⏳ | More OCR models, BERT, several GPUs |
@@ -358,6 +378,7 @@ src/anybatch/
   server/       HTTP API, API keys, logs, metrics
   context.py    per-request timings
   errors.py     errors a caller can handle
+client/         the anybatch-client package
 examples/       models that run without weights
 benchmarks/     presets against calling the libraries directly
 tests/          unit tests, and presets compared with the original libraries
