@@ -21,6 +21,7 @@ service, one model per process.
 | Path | What lives there |
 | --- | --- |
 | `src/anybatch/model.py` | Public API for model authors: `Model`, `Params`, `@batched`. |
+| `src/anybatch/annotations.py` | Reading types from the signatures of a model. |
 | `src/anybatch/batcher.py` | Batch formation for one stage. Knows nothing about threads. |
 | `src/anybatch/engine.py` | Threads, admission, timeouts, shutdown. |
 | `src/anybatch/inputs.py` | Decoding and checking of inputs; `ab.Image`. |
@@ -58,6 +59,9 @@ Implemented:
 - Within a batch, requests take turns; overdue items go before full batches of other keys.
 - `Model` has no `preprocess` or `postprocess` hooks: `run` with `self.offload` covers them in
   plain, typed code.
+- The input type and `Params` of a model come from the signatures of `run` and `forward`. Brackets,
+  `Model[Image, OcrParams]`, are optional: they type `engine.infer(...)` for a checker. A clear
+  contradiction between the two stops the start.
 - One model per service: `anybatch serve <model>` runs one model on one port, so there is no
   multi-model config.
 - The server calls the engine only through `infer_many(inputs, params)`. Inputs, parameters, and

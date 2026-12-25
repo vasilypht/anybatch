@@ -60,7 +60,7 @@ def crop(page: str, boxes: list[tuple[int, int]]) -> list[str]:
     return [page[start:end] for start, end in boxes]
 
 
-class ToyOcr(ab.Model[str, OcrParams]):
+class ToyOcr(ab.Model):
     """Detects the lines of a page, then recognizes them."""
 
     task = "ocr"
