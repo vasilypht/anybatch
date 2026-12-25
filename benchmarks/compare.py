@@ -1,10 +1,11 @@
 """Compare a preset with the naive way and with itself without batching.
 
-Starts three servers, one after another, and loads each of them::
+Starts four servers, one after another, and loads each of them::
 
-    naive       the library is called for each request
-    batch 1     the preset with --max-batch-size 1
-    batched     the preset with its defaults
+    naive           the library is called for each request
+    batch 1         the preset with --max-batch-size 1
+    batched         the preset with its defaults
+    2 API servers   the same with HTTP in processes of its own
 
 Run it on the machine with the GPU, with nothing else running::
 
@@ -81,6 +82,7 @@ def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, li
         "naive": [f"{NAIVE}:{naive}", *options],
         "batch 1": [preset, *options, "--max-batch-size", "1"],
         "batched": [preset, *options],
+        "2 API servers": [preset, *options, "--api-server-count", "2"],
     }
 
 

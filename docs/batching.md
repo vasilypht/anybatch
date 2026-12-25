@@ -70,7 +70,7 @@ Use inputs like those of your clients: images of one size batch better than real
 | The model is busy and batches reach the limit | A larger `--max-batch-size`, while memory allows and throughput grows |
 | The model is busy and batches stay small under load | Check the key: many different image sizes split the queue. Resize to a few sizes before batching |
 | The model is idle, but the CPU cores are busy | Smaller images, or more cores. For JPEG files, make sure OpenCV is installed |
-| About one core is busy and the model is light | [Several copies](production.md#scaling), or more inputs per request |
+| About one core is busy and the model is light | [`--api-server-count 2`](production.md#several-api-servers), several copies, or more inputs per request |
 | Single requests are slow without load | A smaller `--max-wait-ms`; 0 suits models that are faster than the wait |
 | Many 429 | More capacity. A larger `--max-pending` helps with short peaks but adds latency, not throughput |
 | Memory grows with large images | A smaller `--max-decoded`. A 12-megapixel photo takes 36 MB decoded |

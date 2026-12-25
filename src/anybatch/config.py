@@ -13,6 +13,7 @@ under ``options`` in YAML.
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from os import PathLike
 from pathlib import Path
 from typing import ClassVar, Literal, TypedDict, cast
@@ -153,6 +154,12 @@ class ServeOptions(AppOptions, total=False):
         machine can connect.
     port : int
         Port to listen on, 8000 by default.
+    engine : Literal["thread", "process"]
+        Where batches form and the model runs: in the process that answers
+        HTTP, or in one of its own. By default ``"thread"``, and ``"process"``
+        with several API servers, which cannot do without.
+    api_server_count : int
+        Processes that answer HTTP, 1 by default. All use the same model.
     log_level : Literal["debug", "info", "warning", "error"]
         Least severe level to log. ``"debug"`` adds a line for every batch and
         the messages of exceptions, which may quote a client's input.
@@ -162,8 +169,17 @@ class ServeOptions(AppOptions, total=False):
 
     host: str
     port: int
+    engine: Literal["thread", "process"]
+    api_server_count: int
     log_level: Literal["debug", "info", "warning", "error"]
     log_format: Literal["json", "console"]
+
+
+class EngineMode(StrEnum):
+    """Where the engine runs."""
+
+    THREAD = "thread"
+    PROCESS = "process"
 
 
 class ServerConfig(BaseModel):
@@ -186,6 +202,8 @@ class ServerConfig(BaseModel):
     served_model_name: str | None = None
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=0, le=65535)
+    engine: EngineMode | None = None
+    api_server_count: int = Field(default=1, ge=1)
     api_key: str | None = None
     api_keys_file: Path | None = None
     max_pending: int = Field(default=256, ge=1)

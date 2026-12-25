@@ -38,6 +38,28 @@ class LogFormat(StrEnum):
     CONSOLE = "console"
 
 
+class ReportedError(Exception):
+    """An error of another process, which sent its stack as text.
+
+    Parameters
+    ----------
+    kind : str
+        Name of the original class.
+    report : str
+        Rendered stack of the original, already without the messages unless
+        the log may show them.
+
+    Attributes
+    ----------
+    report : str
+        The same text, for the log.
+    """
+
+    def __init__(self, kind: str, report: str) -> None:
+        super().__init__(kind)
+        self.report: str = report
+
+
 def configure_logging(level: LogLevel, log_format: LogFormat) -> None:
     """Send all logs of the process to stdout in one format.
 
@@ -124,6 +146,8 @@ def exception_field(error: BaseException | None) -> dict[str, object]:
         ``exc_info`` for the configured output to render, otherwise
         ``exception`` with the types and the stack as text.
     """
+    if isinstance(error, ReportedError):
+        return {"exception": error.report}
     if error is None or structlog.is_configured():
         return {"exc_info": error}
     return {"exception": format_exception(error, with_messages=False)}

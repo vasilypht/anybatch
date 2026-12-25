@@ -2,9 +2,10 @@
 
 import asyncio
 import selectors
-from typing import override
+from typing import cast, override
 
 import pytest
+from server_modes import ServeHttp, api_servers, one_process
 
 
 class _JumpingSelector(selectors.DefaultSelector):
@@ -47,3 +48,9 @@ def anyio_backend() -> tuple[str, dict[str, object]]:
 @pytest.fixture
 def virtual_time() -> tuple[str, dict[str, object]]:
     return "asyncio", {"loop_factory": VirtualTimeLoop}
+
+
+@pytest.fixture(params=[one_process, api_servers], ids=["one process", "api servers"])
+def serve_http(request: pytest.FixtureRequest) -> ServeHttp:
+    """Serve a backend in process, in each of the ways the server can run."""
+    return cast(ServeHttp, request.param)

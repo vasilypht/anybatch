@@ -1,6 +1,6 @@
 # Running in production
 
-One process serves one model on one port:
+One server runs one model on one port:
 
 ```bash
 anybatch serve my_model.py:Ocr --host 0.0.0.0 --port 8000 --api-keys-file clients.keys
@@ -21,6 +21,8 @@ Before opening a server to a network:
 | `--config` | none | [YAML file](#configuration) with these settings |
 | `--host` | `127.0.0.1` | Address to listen on; `0.0.0.0` for all |
 | `--port` | 8000 | Port to listen on |
+| `--engine` | `thread` | `process` gives the model a process of its own. See [Scaling](#several-api-servers) |
+| `--api-server-count` | 1 | Processes for HTTP, in front of one model; more than one implies `--engine process` |
 | `--served-model-name` | from the model | Name in the API |
 | `--api-key` | none | One key for all clients |
 | `--api-keys-file` | none | A key for each client |
@@ -126,6 +128,7 @@ Logs go to stdout, one JSON object per line:
 | `unknown_environment_variables` | Variables that look like settings but are none, such as typos |
 | `model_options_ignored` | `ab.serve` got a ready model, so its options from variables and YAML have no effect |
 | `model_loaded` | The server is about to accept requests; has the stages and the loading time |
+| `server_started` | With `--engine process`: all API servers accept connections; has the address |
 | `request_finished` | A finished request. Failed and slow ones are always logged, others are sampled |
 | `request_failed` | The model failed (500); `exception` has the stack |
 | `job_finished` | A background job reached its end; has its status and the number of failed inputs |
@@ -134,6 +137,8 @@ Logs go to stdout, one JSON object per line:
 | `batch_finished` | Every batch, only at the level `debug` |
 | `drain_timeout` | Requests were still unfinished when the time to stop ran out |
 | `engine_stopped` | The model has stopped |
+| `startup_failed`, `port_not_available` | With `--engine process`: why the server did not start |
+| `api_server_exited`, `engine_lost` | With `--engine process`: one of the processes ended, so the server stops |
 
 `client` is the name from the key file, or `shared` for `--api-key`.
 
@@ -160,7 +165,8 @@ logs of your own model are up to you.
 | `anybatch:infer_seconds` | histogram, by `stage` | Run time of a batch |
 | `anybatch:batch_size` | histogram, by `stage` | Items in a batch |
 
-On Linux there are also the `process_*` metrics for CPU time and memory.
+On Linux there are also the `process_*` metrics for CPU time and memory. With `--engine process` they
+are the sum over all processes; memory that the processes share is then counted more than once.
 
 Queries to start with:
 
@@ -186,9 +192,61 @@ exits.
 
 ## Scaling
 
-HTTP is handled on one CPU core. With a light model, such as gradient boosting, that core is the
-limit, not the model. Start several copies on different ports behind a load balancer: on 2 cores, two
-copies answered twice as many requests as one. Sending several rows in one request helps even more.
+One process answers HTTP, forms the batches, and runs the model. Python then keeps most of the work
+on one CPU core, and with a light model, such as gradient boosting, that core is the limit, not the
+model.
 
-Each copy loads the model and has its own queue, limits, and metrics. To use several GPUs, start one
-copy for each, for example with `--device cuda:1` for the presets that have this option.
+### Several API servers
+
+```bash
+anybatch serve model.joblib --api-server-count 2
+```
+
+HTTP gets processes of its own, and the model stays in one process that serves all of them:
+
+```
+clients ──> port 8000 ──┬──> API server 1 ──┐
+                        └──> API server 2 ──┴──> queue, batches, model
+```
+
+The weights are in memory once, and batches still form from the requests of all clients. The API,
+background jobs, and limits such as `--max-pending` work as with one process, and `/metrics` shows
+the totals of the server whichever process answers.
+
+LightGBM with 200 iterations, one row per request, requests per second. The server had 3 CPU cores,
+the load generator one more. The servers took turns; these are medians of six runs:
+
+| Clients | 1 process | `--engine process` | 2 API servers | 2 copies |
+|---|---:|---:|---:|---:|
+| 1 | 981 | 799 | 793 | |
+| 32 | 4437 | 4904 | 7351 | 5764 |
+| 128 | 4111 | 4647 | 6894 | 8431 |
+
+- **It helps** when `anybatch bench` shows about one busy CPU core. With a light model `model busy` may
+  be high all the same: the time in which the model waits for the interpreter counts too.
+- **It does not help** a single client: the way between the processes adds a few tenths of a
+  millisecond. Models that keep the CPU busy themselves gain nothing either.
+- With images most of the CPU time goes into decoding, which already uses several cores. A model that
+  only decodes, resizes, and pauses like a GPU answered about 13% more requests with 32 clients.
+- Start with 2. A third one brought nothing on 3 cores. All requests pass through the process of the
+  model, so it becomes the next limit.
+- Each API server takes about 70 MB of memory. It does not import the model or its libraries.
+- If one of the processes ends by itself, the others stop too and the exit status is 1, so let Docker,
+  systemd, or Kubernetes restart the server.
+- `ab.serve` has the same options, `engine="process"` and `api_server_count=2`. `ab.create_app` has
+  not: there, the ASGI server owns the processes. Windows is not supported.
+
+`--engine process` alone keeps one API server and moves the model out of its process. It gains less,
+and its speed varied from run to run, from 3891 to 6535 with 128 clients. It is for models that spend
+long in Python code of their own, which holds up everything else in the process: with one that
+computes 20 ms at a time, `/health` answered in 0.1 ms under load instead of 10 ms.
+
+### Several copies
+
+For light models under heavy load, copies on different ports behind a load balancer go further,
+because nothing is shared: their throughput grows with the number of cores. Each copy loads the model and has its own
+queue, limits, and metrics. On a GPU they would divide the memory and form smaller batches. To use
+several GPUs, start one copy for each, for example with `--device cuda:1` for the presets that have
+this option.
+
+Sending several rows in one request helps more than either.

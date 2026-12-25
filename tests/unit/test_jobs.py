@@ -5,19 +5,21 @@ import shutil
 import sqlite3
 import stat
 import threading
-from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from pathlib import Path
 from typing import override
 
 import httpx
 import pytest
+from server_modes import ServeHttp
 from structlog.testing import capture_logs
 
 from anybatch import Engine, InvalidInputError, Model, Params, batched
 from anybatch.server.app import ServerSettings, create_app
 from anybatch.server.auth import KeyFile
+from anybatch.server.backend import LocalBackend
 from anybatch.server.jobs import MAX_ATTEMPTS, JobInput, JobStatus, JobStoreFullError, Pace
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.sqlite_jobs import SqliteJobStore
@@ -70,19 +72,20 @@ class Echo(Model[str, EchoParams]):
         assert await asyncio.to_thread(self.entered.wait, 10)
 
 
-@asynccontextmanager
-async def client_for(
-    model: Echo, directory: Path, settings: ServerSettings = SETTINGS, **options: float
-) -> AsyncGenerator[httpx.AsyncClient, None]:
-    metrics = ServerMetrics()
-    store = SqliteJobStore(directory, settings.model_name)
-    engine = Engine(model, **options)  # pyright: ignore[reportArgumentType]
-    app = create_app(engine, settings, metrics, store)
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client,
-    ):
-        yield client
+type ClientFor = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
+
+
+@pytest.fixture
+def client_for(serve_http: ServeHttp) -> ClientFor:
+    def build(
+        model: Echo, directory: Path, settings: ServerSettings = SETTINGS, **options: float
+    ) -> AbstractAsyncContextManager[httpx.AsyncClient]:
+        store = SqliteJobStore(directory, settings.model_name)
+        engine = Engine(model, **options)  # pyright: ignore[reportArgumentType]
+        backend = LocalBackend(engine, ServerMetrics(), store, jobs_per_minute=settings.jobs_per_minute)
+        return serve_http(backend, settings)
+
+    return build
 
 
 async def submit(client: httpx.AsyncClient, inputs: list[str], **params: object) -> str:
@@ -107,7 +110,7 @@ async def finished(client: httpx.AsyncClient, job_id: str) -> dict:
 # --- HTTP API ---
 
 
-async def test_job_gives_the_same_data_as_an_ordinary_request(tmp_path: Path) -> None:
+async def test_job_gives_the_same_data_as_an_ordinary_request(client_for: ClientFor, tmp_path: Path) -> None:
     texts = [f"text {index}" for index in range(9)]
     async with client_for(Echo(), tmp_path) as client:
         ordinary = (await client.post("/v1/echo", json={"input": texts, "suffix": "!"})).json()
@@ -125,7 +128,7 @@ async def test_job_gives_the_same_data_as_an_ordinary_request(tmp_path: Path) ->
     assert "anybatch:jobs_unfinished 0.0" in metrics
 
 
-async def test_tokens_of_completed_inputs_are_summed(tmp_path: Path) -> None:
+async def test_tokens_of_completed_inputs_are_summed(client_for: ClientFor, tmp_path: Path) -> None:
     class Counting(Echo):
         @override
         async def run(self, item: str, params: EchoParams) -> str:
@@ -156,7 +159,7 @@ async def test_files_can_be_sent_as_a_job(tmp_path: Path) -> None:
     assert [entry["output"] for entry in job["data"]] == [2, 3]
 
 
-async def test_bad_inputs_fail_alone(tmp_path: Path) -> None:
+async def test_bad_inputs_fail_alone(client_for: ClientFor, tmp_path: Path) -> None:
     with capture_logs() as logs:
         async with client_for(Echo(), tmp_path) as client:
             job = await finished(client, await submit(client, ["a", "crash", "wrong", "b"]))
@@ -175,7 +178,7 @@ async def test_bad_inputs_fail_alone(tmp_path: Path) -> None:
     assert {entry["event"] for entry in logs} >= {"job_input_failed", "job_finished"}
 
 
-async def test_wrong_parameters_are_refused_at_once(tmp_path: Path) -> None:
+async def test_wrong_parameters_are_refused_at_once(client_for: ClientFor, tmp_path: Path) -> None:
     async with client_for(Echo(), tmp_path) as client:
         unknown = await client.post("/v1/echo", json={"input": "a", "background": True, "sufix": "!"})
         flag = await client.post("/v1/echo", json={"input": "a", "background": 1})
@@ -197,7 +200,7 @@ async def test_jobs_are_off_without_a_store() -> None:
     assert not any("jobs" in path for path in schema["paths"])
 
 
-async def test_ordinary_request_overtakes_a_job(tmp_path: Path) -> None:
+async def test_ordinary_request_overtakes_a_job(client_for: ClientFor, tmp_path: Path) -> None:
     model = Echo()
     model.gate.clear()
     async with client_for(model, tmp_path, max_pending=1, timeout_seconds=5) as client:
@@ -216,7 +219,7 @@ async def test_ordinary_request_overtakes_a_job(tmp_path: Path) -> None:
     assert len(model.batches[turn]) == 2
 
 
-async def test_concurrency_limits_the_share_of_a_job_in_a_batch(tmp_path: Path) -> None:
+async def test_concurrency_limits_the_share_of_a_job_in_a_batch(client_for: ClientFor, tmp_path: Path) -> None:
     model = Echo()
     async with client_for(model, tmp_path, background_limit=1) as client:
         job = await finished(client, await submit(client, [str(index) for index in range(6)]))
@@ -224,7 +227,7 @@ async def test_concurrency_limits_the_share_of_a_job_in_a_batch(tmp_path: Path) 
     assert [len(batch) for batch in model.batches] == [1] * 6
 
 
-async def test_rate_limit_holds_back_jobs_but_not_requests(tmp_path: Path) -> None:
+async def test_rate_limit_holds_back_jobs_but_not_requests(client_for: ClientFor, tmp_path: Path) -> None:
     model = Echo()
     # One input per hour: the second one cannot start during the test.
     settings = replace(SETTINGS, jobs_per_minute=1 / 60)
@@ -252,7 +255,7 @@ def test_pace_keeps_the_rate_and_does_not_save_up_idle_time(per_minute: float) -
     assert pace.due(now + 3600) == 1
 
 
-async def test_cancelled_job_keeps_its_results_and_frees_the_model(tmp_path: Path) -> None:
+async def test_cancelled_job_keeps_its_results_and_frees_the_model(client_for: ClientFor, tmp_path: Path) -> None:
     model = Echo()
     async with client_for(model, tmp_path) as client:
         model.gate.clear()
@@ -271,7 +274,7 @@ async def test_cancelled_job_keeps_its_results_and_frees_the_model(tmp_path: Pat
     assert "anybatch:jobs_unfinished 0.0" in metrics
 
 
-async def test_client_sees_only_its_own_jobs(tmp_path: Path) -> None:
+async def test_client_sees_only_its_own_jobs(client_for: ClientFor, tmp_path: Path) -> None:
     keys = tmp_path / "clients.keys"
     _ = keys.write_text("app: key-1\nbilling: key-2\n")
     settings = replace(SETTINGS, authenticator=KeyFile(keys))
@@ -290,7 +293,7 @@ async def test_client_sees_only_its_own_jobs(tmp_path: Path) -> None:
     assert schema["paths"]["/v1/jobs/{job_id}"]["get"]["security"] == [{"api_key": []}]
 
 
-async def test_restart_continues_a_job_without_repeating_finished_inputs(tmp_path: Path) -> None:
+async def test_restart_continues_a_job_without_repeating_finished_inputs(client_for: ClientFor, tmp_path: Path) -> None:
     first, second = Echo(), Echo()
     async with client_for(first, tmp_path) as client:
         job_id = await submit(client, ["a", "b"], suffix="!")
@@ -369,7 +372,7 @@ async def test_crash_returns_claimed_inputs_and_counts_the_attempt(tmp_path: Pat
     assert item.attempts == 3
 
 
-async def test_input_that_keeps_crashing_the_server_is_given_up(tmp_path: Path) -> None:
+async def test_input_that_keeps_crashing_the_server_is_given_up(client_for: ClientFor, tmp_path: Path) -> None:
     store = SqliteJobStore(tmp_path, "toy")
     _ = await store.create("job", None, ["killer", "fine"], {})
     await store.close()

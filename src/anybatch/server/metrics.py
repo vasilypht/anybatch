@@ -4,7 +4,21 @@ Labels stay few and bounded: a request id or a client's text in a label would
 create a time series per value and exhaust Prometheus.
 """
 
-from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, ProcessCollector, generate_latest
+from collections.abc import Iterable, Sequence
+from copy import copy
+from typing import override
+
+from prometheus_client import (
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    Metric,
+    ProcessCollector,
+    generate_latest,
+)
+from prometheus_client.registry import Collector
+from prometheus_client.samples import Sample
 
 from anybatch.batcher import BatchReport
 
@@ -91,12 +105,83 @@ class ServerMetrics:
         for seconds in report.queue_seconds:
             queue.observe(seconds)
 
+    def collect(self) -> list[Metric]:
+        """Read the current values, in a form that can be pickled.
+
+        Returns
+        -------
+        list[Metric]
+            All metrics of this process.
+        """
+        return list(self._registry.collect())
+
     def render(self) -> bytes:
-        """Write the metrics in the Prometheus text format.
+        """Write the metrics of this process.
 
         Returns
         -------
         bytes
             Body for ``GET /metrics``.
         """
-        return generate_latest(self._registry)
+        return render_metrics([self.collect()])
+
+
+class _Collected(Collector):
+    """Metrics that were read before, for the function that renders a registry.
+
+    Parameters
+    ----------
+    metrics : Sequence[Metric]
+        The metrics.
+    """
+
+    def __init__(self, metrics: Sequence[Metric]) -> None:
+        self._metrics: Sequence[Metric] = metrics
+
+    @override
+    def collect(self) -> Iterable[Metric]:
+        """Return the metrics.
+
+        Returns
+        -------
+        Iterable[Metric]
+            The ones given to the constructor.
+        """
+        return self._metrics
+
+
+def render_metrics(processes: Sequence[Sequence[Metric]]) -> bytes:
+    """Write the metrics of a server that consists of one or more processes.
+
+    Values are added up, those of ``process_*`` included, so CPU time and
+    memory are the totals of the server. Of start times the earliest counts.
+
+    Parameters
+    ----------
+    processes : Sequence[Sequence[Metric]]
+        Result of :meth:`ServerMetrics.collect` in each process.
+
+    Returns
+    -------
+    bytes
+        Body for ``GET /metrics``, in the Prometheus text format.
+    """
+    metrics: dict[str, Metric] = {}
+    samples: dict[str, dict[tuple[str, tuple[tuple[str, str], ...]], Sample]] = {}
+    for metric in (metric for process in processes for metric in process):
+        if metric.name not in metrics:
+            metrics[metric.name] = copy(metric)
+            samples[metric.name] = {}
+        merged = samples[metric.name]
+        for sample in metric.samples:
+            key = (sample.name, tuple(sample.labels.items()))
+            if key in merged:
+                is_start = sample.name.endswith("_created") or sample.name == "process_start_time_seconds"
+                combine = min if is_start else float.__add__
+                sample = sample._replace(value=combine(float(merged[key].value), float(sample.value)))
+            merged[key] = sample
+    for name, metric in metrics.items():
+        metric.samples = list(samples[name].values())
+    registry = CollectorRegistry()
+    registry.register(_Collected(list(metrics.values())))
+    return generate_latest(registry)

@@ -28,6 +28,8 @@ service, one model per process.
 | `src/anybatch/serving.py` | `ab.serve` and `ab.create_app`; the CLI uses them too. |
 | `src/anybatch/config.py` | Settings from code, YAML, `ANYBATCH_*`, and the command line; `ab.Config`. |
 | `src/anybatch/server/` | HTTP API, request parsing, background jobs, API keys, logs, metrics. |
+| `src/anybatch/server/backend.py` | What the HTTP API needs from a model, in this process or in another one. |
+| `src/anybatch/server/processes.py`, `channel.py` | `--engine process`, `--api-server-count`: the processes and the calls between them. |
 | `src/anybatch/server/playground/` | The page at `/playground`: plain HTML, CSS, and JS, no build step. |
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
@@ -76,6 +78,10 @@ Implemented:
 - The API is OpenAI-style, not OpenAI-compatible: `model` and `input` in, `data` out,
   milliseconds in `timings`. Every response has `usage` with the number of `inputs`; models that
   work with tokens will add token counts to it, named as in OpenAI's API.
+- The engine runs in a thread by default, or in a process of its own (`--engine process`), with one
+  or several API servers in front of it (`--api-server-count`, which implies it). Both wrap the same
+  engine code and pass the same tests; `bench` results decide the default. API servers never import
+  the model.
 - Queued images stay compressed, and the number of decoded images is bounded: a 12 MP photo
   takes 36 MB decoded.
 - Logs are JSON on stdout via structlog. Errors, 429s and slow requests are always logged,
@@ -91,8 +97,6 @@ Implemented:
 
 Agreed for the parts that are not written yet:
 
-- The engine will also run in a subprocess (`--engine process`; the thread stays the default).
-  Both wrap the same engine code and pass the same tests; `bench` results decide the default.
 - Image URLs in `input` will be off by default and need a domain allowlist, to prevent SSRF.
 
 ## Ask before changing
