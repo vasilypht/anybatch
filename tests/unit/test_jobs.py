@@ -125,6 +125,20 @@ async def test_job_gives_the_same_data_as_an_ordinary_request(tmp_path: Path) ->
     assert "anybatch:jobs_unfinished 0.0" in metrics
 
 
+async def test_tokens_of_completed_inputs_are_summed(tmp_path: Path) -> None:
+    class Counting(Echo):
+        @override
+        async def run(self, item: str, params: EchoParams) -> str:
+            self.count_tokens(len(item))
+            return await super().run(item, params)
+
+    async with client_for(Counting(), tmp_path) as client:
+        job = await finished(client, await submit(client, ["ab", "wrong", "abc"]))
+        metrics = (await client.get("/metrics")).text
+    assert job["usage"] == {"inputs": 2, "prompt_tokens": 5, "total_tokens": 5}
+    assert "anybatch:prompt_tokens_total 5.0" in metrics
+
+
 async def test_files_can_be_sent_as_a_job(tmp_path: Path) -> None:
     class Size(Model[object]):
         task = "size"
@@ -381,6 +395,21 @@ async def test_directory_is_refused_when_it_cannot_be_used_safely(tmp_path: Path
     _ = (tmp_path / "jobs.sqlite3").write_text("not a database, but long enough to look at" * 100)
     with pytest.raises(ValueError, match="not a file of anybatch"):
         _ = SqliteJobStore(tmp_path, "toy")
+
+
+async def test_file_of_the_first_schema_is_upgraded(tmp_path: Path) -> None:
+    store = SqliteJobStore(tmp_path, "toy")
+    _ = await store.create("job", None, ["a"], {})
+    await store.close()
+    with sqlite3.connect(tmp_path / "jobs.sqlite3") as database:
+        _ = database.execute("ALTER TABLE jobs DROP COLUMN tokens")
+        _ = database.execute("PRAGMA user_version = 1")
+    database.close()
+    store = SqliteJobStore(tmp_path, "toy")
+    _ = await store.claim(1)
+    job = await store.finish("job", 0, b"{}", is_error=False, tokens=4)
+    await store.close()
+    assert job is not None and job.tokens == 4
 
 
 async def test_finished_input_leaves_the_files_after_the_cleanup(tmp_path: Path) -> None:

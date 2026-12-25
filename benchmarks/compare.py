@@ -10,9 +10,11 @@ Run it on the machine with the GPU, with nothing else running::
 
     uv run --all-extras python benchmarks/compare.py yolo
     uv run --all-extras python benchmarks/compare.py easyocr --files scans/*.png
+    uv run --all-extras python benchmarks/compare.py paddleocr
+    uv run --all-extras python benchmarks/compare.py embeddings
 
-Without ``--files`` it uses the two sample photos of ultralytics, or drawn pages
-of text. The report goes to the terminal as Markdown, ready to be pasted, and
+Without ``--files`` it uses the two sample photos of ultralytics, drawn pages of
+text, or made-up texts of 1 to 200 words. The report goes to the terminal as Markdown, ready to be pasted, and
 the raw numbers to a JSON file.
 """
 
@@ -21,6 +23,7 @@ import asyncio
 import json
 import os
 import platform
+import random
 import socket
 import subprocess
 import sys
@@ -34,9 +37,10 @@ from pathlib import Path
 import torch
 from PIL import Image, ImageDraw, ImageFont
 
-from anybatch.bench import BenchError, LevelResult, file_payload, find_endpoint, run_level
+from anybatch.bench import BenchError, LevelResult, Payload, file_payload, find_endpoint, run_level
 
 NAIVE = Path(__file__).with_name("naive.py")
+DEFAULT_WEIGHTS = {"yolo": "yolo11n.pt", "embeddings": "intfloat/multilingual-e5-small"}
 
 
 def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, list[str]]:
@@ -45,11 +49,11 @@ def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, li
     Parameters
     ----------
     preset : str
-        ``"yolo"`` or ``"easyocr"``.
+        ``"yolo"``, ``"easyocr"``, ``"paddleocr"``, or ``"embeddings"``.
     weights : str
-        YOLO weights.
+        Weights of YOLO or of the embeddings.
     langs : str
-        Languages of EasyOCR.
+        Languages of EasyOCR, or the one of PaddleOCR.
     device : str
         PyTorch device.
 
@@ -58,14 +62,15 @@ def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, li
     dict[str, list[str]]
         Arguments of ``anybatch serve`` by name.
     """
-    if preset == "yolo":
-        options = ["--weights", weights, "--device", device]
-        naive = f"{NAIVE}:NaiveYolo"
-    else:
-        options = ["--langs", langs, "--device", device]
-        naive = f"{NAIVE}:NaiveEasyOcr"
+    naive, option, value = {
+        "yolo": ("NaiveYolo", "--weights", weights),
+        "easyocr": ("NaiveEasyOcr", "--langs", langs),
+        "paddleocr": ("NaivePaddleOcr", "--lang", langs),
+        "embeddings": ("NaiveEmbeddings", "--weights", weights),
+    }[preset]
+    options = [option, value, "--device", device]
     return {
-        "naive": [naive, *options],
+        "naive": [f"{NAIVE}:{naive}", *options],
         "batch 1": [preset, *options, "--max-batch-size", "1"],
         "batched": [preset, *options],
     }
@@ -112,8 +117,38 @@ def serving(arguments: list[str], log: Path) -> Generator[str, None, None]:
             process.terminate()
 
 
+def text_payload(text: str) -> Payload:
+    """Build a request for one text.
+
+    Parameters
+    ----------
+    text : str
+        The text.
+
+    Returns
+    -------
+    Payload
+        A JSON body.
+    """
+    return Payload("application/json", json.dumps({"input": text}).encode())
+
+
+def sample_texts() -> list[str]:
+    """Make up texts, most of them short and a few long.
+
+    Returns
+    -------
+    list[str]
+        The same 200 texts every time.
+    """
+    generator = random.Random(0)
+    words = ["invoice", "total", "quick", "delivery", "warehouse", "order", "payment", "goods", "from", "the"]
+    lengths = [min(200, max(1, round(generator.lognormvariate(3, 1)))) for _ in range(200)]
+    return [" ".join(generator.choices(words, k=length)) for length in lengths]
+
+
 def sample_files(preset: str, folder: Path) -> list[Path]:
-    """Provide inputs when the user gives none.
+    """Provide images when the user gives none.
 
     Parameters
     ----------
@@ -125,7 +160,7 @@ def sample_files(preset: str, folder: Path) -> list[Path]:
     Returns
     -------
     list[Path]
-        Images. Both presets get inputs of different sizes, because equal ones
+        Images. All presets get inputs of different sizes, because equal ones
         would batch better than real traffic does.
     """
     if preset == "yolo":
@@ -144,15 +179,15 @@ def sample_files(preset: str, folder: Path) -> list[Path]:
     return paths
 
 
-async def measure(url: str, files: list[Path], levels: list[int], seconds: float) -> list[LevelResult]:
+async def measure(url: str, payloads: list[Payload], levels: list[int], seconds: float) -> list[LevelResult]:
     """Load one server at every level.
 
     Parameters
     ----------
     url : str
         Address of the server.
-    files : list[Path]
-        Files to send.
+    payloads : list[Payload]
+        Requests to send.
     levels : list[int]
         Numbers of clients.
     seconds : float
@@ -164,7 +199,6 @@ async def measure(url: str, files: list[Path], levels: list[int], seconds: float
         Results in the order of `levels`.
     """
     _, path = await find_endpoint(url)
-    payloads = [file_payload(file, {}) for file in files]
     return [
         await run_level(url, path, payloads, concurrency=level, seconds=seconds, warmup_seconds=3) for level in levels
     ]
@@ -223,26 +257,34 @@ def report(results: dict[str, list[LevelResult]]) -> str:
 def main() -> None:
     """Run the comparison."""
     parser = argparse.ArgumentParser(description="Compare a preset with the naive way of serving the model.")
-    _ = parser.add_argument("preset", choices=["yolo", "easyocr"])
-    _ = parser.add_argument("--files", nargs="+", type=Path, help="images to send; default: samples")
-    _ = parser.add_argument("--weights", default="yolo11n.pt", help="YOLO weights")
-    _ = parser.add_argument("--langs", default="en", help="languages of EasyOCR")
+    _ = parser.add_argument("preset", choices=["yolo", "easyocr", "paddleocr", "embeddings"])
+    _ = parser.add_argument(
+        "--files", nargs="+", type=Path, help="images, or files with one text each, to send; default: samples"
+    )
+    _ = parser.add_argument("--weights", help="weights of yolo or embeddings")
+    _ = parser.add_argument("--langs", default="en", help="languages of easyocr, or the one of paddleocr")
     _ = parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     _ = parser.add_argument("--concurrency", default="1,8,32,64")
     _ = parser.add_argument("--seconds", type=float, default=15)
     _ = parser.add_argument("--output", type=Path, help="JSON file; default: bench-<preset>.json")
     options = parser.parse_args()
     levels = [int(level) for level in options.concurrency.split(",")]
+    weights = options.weights or DEFAULT_WEIGHTS.get(options.preset, "")
     results: dict[str, list[LevelResult]] = {}
     with tempfile.TemporaryDirectory() as folder:
-        files = options.files or sample_files(options.preset, Path(folder))
-        for name, arguments in variants(options.preset, options.weights, options.langs, options.device).items():
+        if options.preset == "embeddings":
+            texts = [path.read_text(encoding="utf-8") for path in options.files] if options.files else sample_texts()
+            payloads = [text_payload(text) for text in texts]
+        else:
+            files = options.files or sample_files(options.preset, Path(folder))
+            payloads = [file_payload(file, {}) for file in files]
+        for name, arguments in variants(options.preset, weights, options.langs, options.device).items():
             print(f"{name} ...", file=sys.stderr, flush=True)
             with serving(arguments, Path(folder) / "server.log") as url:
-                results[name] = asyncio.run(measure(url, files, levels, options.seconds))
+                results[name] = asyncio.run(measure(url, payloads, levels, options.seconds))
     machine = describe_machine(options.device)
-    model = options.weights if options.preset == "yolo" else f"easyocr ({options.langs})"
-    print(f"**{model}**, {len(files)} images, {options.seconds:g} s per level. {machine}\n\n{report(results)}")
+    model = weights or f"{options.preset} ({options.langs})"
+    print(f"**{model}**, {len(payloads)} inputs, {options.seconds:g} s per level. {machine}\n\n{report(results)}")
     output = options.output or Path(f"bench-{options.preset}.json")
     raw = {name: [asdict(level) for level in levels] for name, levels in results.items()}
     _ = output.write_text(json.dumps({"model": model, "machine": machine, "results": raw}, indent=2))

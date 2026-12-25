@@ -45,6 +45,7 @@ _OBJECT_NAMES = {
     "segment": "segmentation",
     "classify": "classification",
     "predict": "prediction",
+    "embeddings": "embedding",
 }
 _ERROR_STATUS: Mapping[type[AnyBatchError], int] = {
     InvalidInputError: 400,
@@ -366,11 +367,12 @@ def create_app(
                     "created": int(time.time()),
                     "model": settings.model_name,
                     "data": [_data_entry(index, model.task, output) for index, output in enumerate(outputs)],
-                    "usage": {"inputs": inputs},
+                    "usage": _usage(inputs, record.tokens),
                     "timings": _timings(record, time.monotonic() - began),
                 }
                 response = _json_response(body)
                 metrics.inputs.inc(inputs)
+                metrics.tokens.inc(record.tokens or 0)
         except HTTPException as exc:
             response = _error_response(exc.status_code, str(exc.detail))
         except tuple(_ERROR_STATUS) as exc:
@@ -720,9 +722,29 @@ def _job_response(job: Job, results: Sequence[bytes] | None = None, status: int 
     if results is not None:
         # The entries are JSON already; parsing thousands of them only to
         # write them again would block the event loop.
-        usage = to_json({"inputs": job.completed})
+        usage = to_json(_usage(job.completed, job.tokens))
         body = b"".join((body[:-1], b',"data":[', b",".join(results), b'],"usage":', usage, b"}"))
     return Response(body, status, media_type="application/json")
+
+
+def _usage(inputs: int, tokens: int | None) -> dict[str, int]:
+    """Count what a request consumed.
+
+    Parameters
+    ----------
+    inputs : int
+        Number of inputs.
+    tokens : int | None
+        Tokens the model read; ``None`` if it does not count them.
+
+    Returns
+    -------
+    dict[str, int]
+        The inputs, and the tokens under OpenAI's names if there are any.
+    """
+    if tokens is None:
+        return {"inputs": inputs}
+    return {"inputs": inputs, "prompt_tokens": tokens, "total_tokens": tokens}
 
 
 def _timings(record: RequestContext, total_seconds: float) -> dict[str, object]:

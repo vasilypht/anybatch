@@ -285,3 +285,11 @@ def test_quoted_names_resolve_and_unknown_ones_leave_the_input_unchecked() -> No
 
 class Later(BaseModel):
     text: str
+
+
+def test_tokens_are_counted_only_inside_a_request() -> None:
+    class Plain(Model[str]):
+        pass
+
+    with pytest.raises(RuntimeError, match="only in run"):
+        Plain().count_tokens(1)

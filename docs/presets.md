@@ -9,6 +9,7 @@ A preset is a ready-made model. It returns what the library it is built on retur
 | [`easyocr`](#easyocr) | `anybatch serve easyocr --langs ru,en` | `/v1/ocr` |
 | [`paddleocr`](#paddleocr) | `anybatch serve paddleocr --lang ru` | `/v1/ocr` |
 | [`timm`](#timm) | `anybatch serve timm --weights resnet50.a1_in1k` | `/v1/classify` |
+| [`embeddings`](#embeddings) | `anybatch serve embeddings --weights intfloat/multilingual-e5-small` | `/v1/embeddings` |
 | [`sklearn`](#scikit-learn) | `anybatch serve model.joblib` | `/v1/classify` or `/v1/predict` |
 | [`onnx`](#onnx) | `anybatch serve model.onnx` | those of `yolo` for YOLO, else `/v1/predict` |
 
@@ -171,6 +172,39 @@ anybatch serve timm --weights resnet50 --checkpoint best.pth --labels cat,dog
 ```
 
 The parameter `top_k` and the response are those of [YOLO classification](#classification).
+
+## Embeddings
+
+Turns texts into vectors with BERT, E5, BGE, or any other text transformer that
+[sentence-transformers](https://github.com/huggingface/sentence-transformers) loads. Pooling,
+normalization, and prompts come with the weights.
+
+| Option | Default | |
+|---|---|---|
+| `--weights` | required | A name on Hugging Face, or a folder |
+| `--device` | `auto` | PyTorch device |
+| `--half` | off | 16-bit floats, meant for GPUs |
+
+| Parameter | Default | |
+|---|---|---|
+| `dimensions` | all | Return only this many first numbers, scaled to length 1. For models trained for it |
+| `encoding_format` | `float` | `base64` returns little-endian 32-bit floats as one string |
+| `prompt_name` | that of the model | Prompt from the weights to put before the text, such as `query` |
+| `truncate` | `false` | Cut a text over the limit of the model instead of answering 400 |
+
+```json
+{"index": 0, "object": "embedding", "embedding": [0.0402, -0.0291, 0.0517]}
+```
+
+Clients of OpenAI's embeddings API work too. They send texts; arrays of token ids are not accepted:
+
+```python
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")
+client.embeddings.create(model="embeddings", input=["first text", "second text"])
+```
+
+E5 expects `query: ` or `passage: ` before the text but does not declare them as prompts, so write them
+into the text yourself.
 
 ## scikit-learn
 

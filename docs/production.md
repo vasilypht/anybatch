@@ -94,6 +94,7 @@ logs of your own model are up to you.
 |---|---|---|
 | `anybatch:requests_total` | counter, by `status` | Finished requests |
 | `anybatch:inputs_total` | counter | Inputs of successful requests |
+| `anybatch:prompt_tokens_total` | counter | Tokens of successful requests, if the model counts them |
 | `anybatch:request_duration_seconds` | histogram | Total time of a request |
 | `anybatch:decode_seconds` | histogram | Decoding time of a request |
 | `anybatch:requests_waiting` | gauge | Requests none of whose items has reached the model |

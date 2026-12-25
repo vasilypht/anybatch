@@ -26,6 +26,7 @@ pip install "anybatch-client @ git+https://github.com/vasilypht/anybatch#subdire
 | `segment` | image | the same, with a `mask` |
 | `ocr` | image | `text`, and `lines` with `score` and `polygon` |
 | `classify` | row, text, or file | `label`, `score`, `top` |
+| `embeddings` | text | `embedding` |
 | `predict` | row, text, or file | `output` |
 | `infer(task, ...)` | row, text, or file | whatever your model returns |
 
@@ -51,7 +52,7 @@ client.predict_many([[5.1, 3.5], [6.2, 2.9]])
 
 ```python
 result.response.id  # to find the request in the server's log
-result.response.usage.inputs
+result.response.usage.inputs  # and prompt_tokens, if the model counts them
 result.response.timings.queue_ms
 ```
 

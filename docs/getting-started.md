@@ -15,8 +15,8 @@ This is the core, which is enough for [your own models](writing-models.md). Each
 pip install "anybatch[yolo] @ git+https://github.com/vasilypht/anybatch"
 ```
 
-The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `sklearn`, and `onnx`. Combine them with
-commas:
+The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `sklearn`, and `onnx`.
+Combine them with commas:
 `anybatch[yolo,sklearn]`.
 
 To work on anybatch itself or run the examples, clone the repository and use

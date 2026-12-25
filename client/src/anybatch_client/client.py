@@ -27,10 +27,11 @@ from anybatch_client._protocol import (
     retry_delay,
 )
 from anybatch_client.errors import APIConnectionError, APITimeoutError
-from anybatch_client.params import ClassifyParams, DetectParams, OcrParams, SegmentParams
+from anybatch_client.params import ClassifyParams, DetectParams, EmbeddingsParams, OcrParams, SegmentParams
 from anybatch_client.results import (
     ClassifyResult,
     DetectResult,
+    EmbeddingsResult,
     ModelInfo,
     OcrResult,
     PredictResult,
@@ -334,6 +335,42 @@ class Client(_BaseClient):
             One result for each input, in order.
         """
         return self._run("classify", items, params, ClassifyResult)
+
+    def embeddings(self, text: str, /, **params: Unpack[EmbeddingsParams]) -> EmbeddingsResult:
+        """Turn one text into a vector.
+
+        Parameters
+        ----------
+        text : str
+            The text.
+        **params : Unpack[EmbeddingsParams]
+            Parameters of the model; see ``EmbeddingsParams``.
+
+        Returns
+        -------
+        EmbeddingsResult
+            The result.
+        """
+        return self._run("embeddings", [text], params, EmbeddingsResult)[0]
+
+    def embeddings_many(self, texts: Sequence[str], /, **params: Unpack[EmbeddingsParams]) -> list[EmbeddingsResult]:
+        """Turn several texts into vectors.
+
+        They travel in one request, so an error in one fails them all.
+
+        Parameters
+        ----------
+        texts : Sequence[str]
+            The texts.
+        **params : Unpack[EmbeddingsParams]
+            Parameters of the model; see ``EmbeddingsParams``.
+
+        Returns
+        -------
+        list[EmbeddingsResult]
+            One result for each text, in order.
+        """
+        return self._run("embeddings", texts, params, EmbeddingsResult)
 
     def predict(self, item: object, /) -> PredictResult:
         """Predict a value for one input.
@@ -754,6 +791,44 @@ class AsyncClient(_BaseClient):
             One result for each input, in order.
         """
         return await self._run("classify", items, params, ClassifyResult)
+
+    async def embeddings(self, text: str, /, **params: Unpack[EmbeddingsParams]) -> EmbeddingsResult:
+        """Turn one text into a vector.
+
+        Parameters
+        ----------
+        text : str
+            The text.
+        **params : Unpack[EmbeddingsParams]
+            Parameters of the model; see ``EmbeddingsParams``.
+
+        Returns
+        -------
+        EmbeddingsResult
+            The result.
+        """
+        return (await self._run("embeddings", [text], params, EmbeddingsResult))[0]
+
+    async def embeddings_many(
+        self, texts: Sequence[str], /, **params: Unpack[EmbeddingsParams]
+    ) -> list[EmbeddingsResult]:
+        """Turn several texts into vectors.
+
+        They travel in one request, so an error in one fails them all.
+
+        Parameters
+        ----------
+        texts : Sequence[str]
+            The texts.
+        **params : Unpack[EmbeddingsParams]
+            Parameters of the model; see ``EmbeddingsParams``.
+
+        Returns
+        -------
+        list[EmbeddingsResult]
+            One result for each text, in order.
+        """
+        return await self._run("embeddings", texts, params, EmbeddingsResult)
 
     async def predict(self, item: object, /) -> PredictResult:
         """Predict a value for one input.

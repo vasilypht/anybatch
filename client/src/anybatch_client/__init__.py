@@ -17,12 +17,13 @@ from anybatch_client.errors import (
     PermissionDeniedError,
     ServerError,
 )
-from anybatch_client.params import ClassifyParams, DetectParams, OcrParams, SegmentParams
+from anybatch_client.params import ClassifyParams, DetectParams, EmbeddingsParams, OcrParams, SegmentParams
 from anybatch_client.results import (
     ClassifyResult,
     ClassScore,
     Detection,
     DetectResult,
+    EmbeddingsResult,
     ModelInfo,
     OcrLine,
     OcrResult,
@@ -52,6 +53,8 @@ __all__ = [
     "DetectParams",
     "DetectResult",
     "Detection",
+    "EmbeddingsParams",
+    "EmbeddingsResult",
     "InvalidResponseError",
     "ModelInfo",
     "NotFoundError",

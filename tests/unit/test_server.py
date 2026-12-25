@@ -111,6 +111,20 @@ async def test_json_request_returns_openai_style_list() -> None:
     assert body["timings"].keys() == {"decode_ms", "queue_ms", "infer_ms", "total_ms"}
 
 
+async def test_tokens_are_summed_in_usage() -> None:
+    class Counting(Echo):
+        @override
+        async def run(self, item: str, params: Params) -> str:
+            self.count_tokens(len(item.split()))
+            return await self.forward(item)
+
+    async with client_for(Counting()) as client:
+        body = (await client.post("/v1/echo", json={"input": ["one two", "three"]})).json()
+        metrics = (await client.get("/metrics")).text
+    assert body["usage"] == {"inputs": 2, "prompt_tokens": 3, "total_tokens": 3}
+    assert "anybatch:prompt_tokens_total 3.0" in metrics
+
+
 async def test_file_upload_is_equivalent_to_json() -> None:
     async with client_for(Detector()) as client:
         response = await client.post(

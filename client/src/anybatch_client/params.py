@@ -78,3 +78,21 @@ class ClassifyParams(TypedDict, total=False):
     """
 
     top_k: int | None
+
+
+class EmbeddingsParams(TypedDict, total=False):
+    """Parameters of ``embeddings``.
+
+    Attributes
+    ----------
+    dimensions : int | None
+        Return only this many first numbers, scaled to length 1.
+    prompt_name : str | None
+        Prompt to put before the text, such as ``query``.
+    truncate : bool | None
+        Cut texts over the limit of the model instead of refusing them.
+    """
+
+    dimensions: int | None
+    prompt_name: str | None
+    truncate: bool | None

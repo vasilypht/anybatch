@@ -22,6 +22,8 @@ class ServerMetrics:
     inputs : Counter
         Inputs of successful requests, the sum of ``usage.inputs`` in the
         responses.
+    tokens : Counter
+        Tokens of successful requests, the sum of ``usage.prompt_tokens``.
     duration : Histogram
         Seconds from the first byte of a request to its response.
     decode : Histogram
@@ -42,6 +44,9 @@ class ServerMetrics:
         self.requests: Counter = Counter("anybatch:requests", "Finished requests.", ["status"], registry=self._registry)
         self.inputs: Counter = Counter(
             "anybatch:inputs", "Inputs processed in successful requests.", registry=self._registry
+        )
+        self.tokens: Counter = Counter(
+            "anybatch:prompt_tokens", "Tokens processed in successful requests.", registry=self._registry
         )
         self.duration: Histogram = Histogram(
             "anybatch:request_duration_seconds", "Total time of a request.", buckets=_SECONDS, registry=self._registry
