@@ -37,6 +37,10 @@ sklearn = [
 onnx = [
     "onnxruntime>=1.21",
 ]
+paddleocr = [
+    "onnxruntime>=1.21",
+    "rapidocr>=3.10",
+]
 
 [project.scripts]
 anybatch = "anybatch.cli:app"

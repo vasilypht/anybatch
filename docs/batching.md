@@ -85,6 +85,7 @@ anybatch serve easyocr --max-batch-size recognize=128 --max-batch-size detect=2 
 |---|---|---|
 | `yolo` | `forward` 16; 32 for classification | 5 |
 | `easyocr` | `detect` 4, `recognize` 64 | 5 |
+| `paddleocr` | `detect` 4, `orient` 64, `recognize` 32 | 5 |
 | `timm` | `forward` 32 | 5 |
 | `sklearn` | `forward` 1024 | 0 |
 | `onnx` | `forward` 32, or that of `yolo`; 1 if the file allows no more | 5; 0 if one at a time |

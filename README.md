@@ -75,6 +75,7 @@ uv sync --all-extras
 uv run anybatch serve yolo11n.pt                  # POST /v1/detect
 uv run anybatch serve yolo11n-seg.pt              # POST /v1/segment
 uv run anybatch serve easyocr --langs ru,en       # POST /v1/ocr
+uv run anybatch serve paddleocr --lang ru         # POST /v1/ocr
 uv run anybatch serve model.joblib                # POST /v1/classify or /v1/predict
 uv run anybatch serve model.onnx                  # YOLO as above, others POST /v1/predict
 ```
@@ -112,6 +113,7 @@ curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
 |---|---|---|---|
 | `yolo` | `yolo11n.pt`, `yolo11n-seg.pt`, `yolo11n-cls.pt`, or your `best.pt` | `/v1/detect`, `/v1/segment`, or `/v1/classify`, by the weights | `conf`, `iou`, `max_det`, `classes`, `mask_format`; `top_k` for classification |
 | `easyocr` | `easyocr --langs ru,en` | `/v1/ocr` | `min_score`, `text_threshold`, `low_text`, `link_threshold` |
+| `paddleocr` | `paddleocr --lang ru` | `/v1/ocr` | `min_score`, `box_thresh`, `unclip_ratio` |
 | `timm` | `timm --weights resnet50.a1_in1k` | `/v1/classify` | `top_k` |
 | `sklearn` | `model.joblib` | `/v1/classify` or `/v1/predict`, by the model | `top_k` for classification |
 | `onnx` | `model.onnx` | those of `yolo` for YOLO, else `/v1/predict` | those of `yolo` for YOLO, else none |
@@ -121,6 +123,7 @@ those of `anybatch serve`:
 
 - `yolo`: `--weights`, `--device`, `--imgsz`, `--half`
 - `easyocr`: `--langs`, `--device`, `--model-dir`, `--canvas-size`
+- `paddleocr`: `--lang`, `--size` (`tiny`, `small`, `medium`), `--device`, `--model-dir`
 - `timm`: `--weights`, `--checkpoint`, `--labels`, `--device`, `--half`
 - `sklearn`: `--weights`, `--labels`
 - `onnx`: `--weights`, `--device`, and `--imgsz` for YOLO with dynamic sizes
@@ -130,11 +133,20 @@ JPEG files are decoded with OpenCV, which comes with `yolo` and `easyocr`. Witho
 `pip install opencv-python-headless` helps.
 
 Results are compared with the original libraries in [the tests](tests/integration): requests that
-share a batch get what `ultralytics`, `easyocr`, `timm`, `scikit-learn`, and ONNX Runtime return for
-them alone.
+share a batch get what `ultralytics`, `easyocr`, `rapidocr`, `timm`, `scikit-learn`, and ONNX Runtime
+return for them alone.
 
 **Masks** come as polygons, one per visible part of an object, or as exact COCO RLE with
 `mask_format=rle`.
+
+**PaddleOCR** runs on ONNX Runtime through [RapidOCR](https://github.com/RapidAI/RapidOCR), without
+PaddlePaddle. One model reads a group of languages: `--lang ru` knows Russian, Ukrainian, Belarusian,
+and English. The small model for English, Chinese, and most European languages with the Latin alphabet
+comes with the package; others are downloaded from ModelScope on the first start.
+
+RapidOCR pads each line to the widest of its neighbors; anybatch pads to a width that does not depend on
+them. So scores can differ from RapidOCR's by a few hundredths, and an unclear line can get another
+character or space, as it does in RapidOCR itself when its batch size changes.
 
 **Fine-tuned timm models** need the names of their classes:
 
@@ -171,7 +183,7 @@ curl localhost:8000/v1/predict -H "Content-Type: application/json" \
 ```
 
 The first axis of every input and output must be the batch. Only items of equal shapes share a batch.
-To run on a GPU, replace the package `onnxruntime` with `onnxruntime-gpu`.
+To run ONNX or PaddleOCR models on a GPU, replace the package `onnxruntime` with `onnxruntime-gpu`.
 
 > [!IMPORTANT]
 > The `yolo` preset uses [ultralytics](https://github.com/ultralytics/ultralytics), which is
@@ -448,7 +460,7 @@ key, one request after another, and hands them over.
 |---|---|
 | ✅ | Batching engine and the model API |
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
-| ✅ | Presets: YOLO, EasyOCR, image classifiers from timm, scikit-learn and boosting |
+| ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, scikit-learn and boosting |
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
@@ -457,7 +469,7 @@ key, one request after another, and hands them over.
 | ✅ | Playground: try the served model by hand in the browser |
 | ⏳ | Background jobs in the Python client, and in Redis for several servers |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
-| ⏳ | More OCR models, BERT, several GPUs |
+| ⏳ | BERT, several GPUs |
 | ⏳ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ⏳ | Docker images for CPU and GPU |
 
@@ -469,7 +481,7 @@ src/anybatch/
   batcher.py    queues, grouping, fairness, splitting of failed batches
   engine.py     threads, admission, timeouts, shutdown
   inputs.py     decoding and checking of inputs, ab.Image
-  presets/      YOLO, EasyOCR, timm, scikit-learn, ONNX
+  presets/      YOLO, EasyOCR, PaddleOCR, timm, scikit-learn, ONNX
   loading.py    model class and options from the command line
   bench.py      load generator
   cli.py        anybatch serve, anybatch bench

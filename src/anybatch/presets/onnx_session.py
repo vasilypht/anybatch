@@ -92,9 +92,7 @@ class OnnxSession:
         if not Path(weights).is_file():
             raise PresetError(f"There is no file {weights}.")
         self._session: ort.InferenceSession = _open(weights, device)
-        self._has_lost_gpu: bool = (
-            device == "auto" and _CUDA in ort.get_available_providers() and _CUDA not in self._session.get_providers()
-        )
+        self._device: str = device
         self.metadata: Mapping[str, str] = dict(self._session.get_modelmeta().custom_metadata_map)
         nodes = self._session.get_inputs()
         self.inputs: list[OnnxInput] = [_describe_input(node) for node in nodes]
@@ -112,8 +110,7 @@ class OnnxSession:
         Call it from ``Model.load``. The file is opened earlier, when the
         server has not set up its JSON log yet.
         """
-        if self._has_lost_gpu:
-            _logger.warning("onnx_gpu_not_used", hint="ONNX Runtime could not start CUDA; the model runs on the CPU")
+        warn_if_gpu_lost(self._session, self._device)
         if self.max_batch_size == 1:
             _logger.warning(
                 "onnx_batching_disabled",
@@ -242,8 +239,40 @@ def _open(weights: str, device: str) -> ort.InferenceSession:
         If the file cannot be read, or a GPU was requested by name and cannot
         be used. ONNX Runtime itself would silently continue on the CPU.
     """
+    gpu = pick_gpu(device)
+    providers: list[str | tuple[str, dict[str, object]]] = [_CPU]
+    if gpu is not None:
+        providers.insert(0, (_CUDA, {"device_id": gpu}))
+    try:
+        session = ort.InferenceSession(weights, providers=providers)
+    except Exception as exc:
+        # ONNX Runtime raises a separate, unrelated class for every status.
+        raise PresetError(f"ONNX Runtime cannot load {weights}: {exc}") from exc
+    check_gpu(session, device)
+    return session
+
+
+def pick_gpu(device: str) -> int | None:
+    """Read a device option for ONNX Runtime.
+
+    Parameters
+    ----------
+    device : str
+        ``"cpu"``, ``"cuda"``, ``"cuda:1"``, or ``"auto"``.
+
+    Returns
+    -------
+    int | None
+        Number of the GPU, or ``None`` for the CPU.
+
+    Raises
+    ------
+    PresetError
+        If the option is malformed, or names a GPU that the installed ONNX
+        Runtime cannot use.
+    """
     kind, _, index = device.partition(":")
-    if kind not in ("auto", "cpu", "cuda") or (index and not index.isdecimal()):
+    if kind not in ("auto", "cpu", "cuda") or (index and not (kind == "cuda" and index.isdecimal())):
         raise PresetError(f"Unknown device {device!r}; use auto, cpu, cuda, or cuda:1.")
     has_cuda = _CUDA in ort.get_available_providers()
     if kind == "cuda" and not has_cuda:
@@ -251,19 +280,45 @@ def _open(weights: str, device: str) -> ort.InferenceSession:
             f"Device {device!r} is not available: the installed ONNX Runtime has no CUDA support. "
             + "Replace the package onnxruntime with onnxruntime-gpu."
         )
-    providers: list[str | tuple[str, dict[str, object]]] = [_CPU]
-    if has_cuda and kind != "cpu":
-        # Finds the CUDA libraries that come with PyTorch or as pip packages.
-        ort.preload_dlls()
-        providers.insert(0, (_CUDA, {"device_id": int(index or 0)}))
-    try:
-        session = ort.InferenceSession(weights, providers=providers)
-    except Exception as exc:
-        # ONNX Runtime raises a separate, unrelated class for every status.
-        raise PresetError(f"ONNX Runtime cannot load {weights}: {exc}") from exc
-    if kind == "cuda" and _CUDA not in session.get_providers():
+    if kind == "cpu" or not has_cuda:
+        return None
+    # Finds the CUDA libraries that come with PyTorch or as pip packages.
+    ort.preload_dlls()
+    return int(index or 0)
+
+
+def check_gpu(session: ort.InferenceSession, device: str) -> None:
+    """Make sure a session runs on the GPU that was asked for.
+
+    Parameters
+    ----------
+    session : ort.InferenceSession
+        Open session.
+    device : str
+        Device option it was opened with.
+
+    Raises
+    ------
+    PresetError
+        If a GPU was requested by name but CUDA did not start. ONNX Runtime
+        itself would silently continue on the CPU.
+    """
+    if device.startswith("cuda") and _CUDA not in session.get_providers():
         raise PresetError(f"ONNX Runtime could not start on {device!r}; its message above says why.")
-    return session
+
+
+def warn_if_gpu_lost(session: ort.InferenceSession, device: str) -> None:
+    """Log that a model runs on the CPU although there should be a GPU.
+
+    Parameters
+    ----------
+    session : ort.InferenceSession
+        Open session.
+    device : str
+        Device option it was opened with.
+    """
+    if device == "auto" and _CUDA in ort.get_available_providers() and _CUDA not in session.get_providers():
+        _logger.warning("onnx_gpu_not_used", hint="ONNX Runtime could not start CUDA; the model runs on the CPU")
 
 
 def _describe_input(node: ort.NodeArg) -> OnnxInput:
