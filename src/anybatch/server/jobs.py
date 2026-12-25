@@ -11,12 +11,14 @@ stored on its own, so a restart loses nothing but the batches in progress::
                                                                        │
     GET /v1/jobs/<id>  <───────────────────────────────────────────────┘
 
-The runner knows only the :class:`JobStore` interface. The one implementation
-so far is :class:`anybatch.server.sqlite_jobs.SqliteJobStore`.
+The runner knows only the :class:`JobStore` interface. There are two stores:
+:class:`anybatch.server.sqlite_jobs.SqliteJobStore` for one server, and
+:class:`anybatch.server.redis_jobs.RedisJobStore`, which several can share.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Generic, Protocol
@@ -36,6 +38,7 @@ MAX_ATTEMPTS = 3
 _RETRY_SECONDS = 5.0
 _CLEANUP_SECONDS = 60.0
 _CATCH_UP_SECONDS = 0.1
+_COUNT_SECONDS = 1.0
 
 _logger = structlog.get_logger("anybatch.server")
 
@@ -120,11 +123,23 @@ class JobStoreFullError(Exception):
     """The inputs of a new job do not fit into the store now."""
 
 
+class JobStoreUnavailableError(Exception):
+    """The service that keeps the jobs does not answer now."""
+
+
 class JobStore(Protocol):
     """Keeps jobs, their inputs, and their results.
 
     Every method is atomic: a crash leaves all of its effect or none.
+
+    Attributes
+    ----------
+    poll_seconds : float | None
+        How often to look for work that came from another server; ``None`` if
+        only this one uses the store.
     """
+
+    poll_seconds: float | None
 
     async def create(
         self, job_id: str, client: str | None, inputs: Sequence[object], params: Mapping[str, object]
@@ -392,7 +407,6 @@ class JobRunner(Generic[InputT, ParamsT]):
     async def start(self) -> None:
         """Continue the jobs in the store and begin accepting new ones."""
         unfinished = await self._store.count_unfinished()
-        self._metrics.jobs_unfinished.set(unfinished)
         if unfinished:
             _logger.info("jobs_resumed", jobs=unfinished)
         self._loops = [asyncio.create_task(self._feed()), asyncio.create_task(self._clean_up())]
@@ -404,6 +418,18 @@ class JobRunner(Generic[InputT, ParamsT]):
             _ = task.cancel()
         _ = await asyncio.gather(*tasks, return_exceptions=True)
         await self._store.close()
+
+    async def update_metrics(self) -> None:
+        """Count the unfinished jobs, which another server may have finished.
+
+        If the store does not answer, the metric keeps its last value: the
+        others are needed most when something is broken.
+        """
+        try:
+            async with asyncio.timeout(_COUNT_SECONDS):
+                self._metrics.jobs_unfinished.set(await self._store.count_unfinished())
+        except Exception as exc:
+            _logger.warning("job_store_failed", **exception_field(exc))
 
     async def submit(
         self, job_id: str, client: str | None, inputs: Sequence[object], params: Mapping[str, object]
@@ -438,7 +464,6 @@ class JobRunner(Generic[InputT, ParamsT]):
         # Without inputs the engine only checks the parameters.
         _ = await self._engine.infer_many([], params)
         job = await self._store.create(job_id, client, inputs, params)
-        self._metrics.jobs_unfinished.inc()
         self._wakeup.set()
         return job
 
@@ -490,7 +515,6 @@ class JobRunner(Generic[InputT, ParamsT]):
             The new state; ``None`` if the job has just expired.
         """
         if await self._store.cancel(job.id):
-            self._metrics.jobs_unfinished.dec()
             _logger.info("job_cancelled", request_id=job.id, model=job.model)
         for task, job_id in self._running.items():
             if job_id == job.id:
@@ -516,7 +540,9 @@ class JobRunner(Generic[InputT, ParamsT]):
                 self._running[task] = item.job_id
                 task.add_done_callback(self._forget)
             if not claimed:
-                _ = await self._wakeup.wait()
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(self._store.poll_seconds):
+                        _ = await self._wakeup.wait()
 
     def _forget(self, task: asyncio.Task[None]) -> None:
         """Free the place of a finished input.
@@ -566,7 +592,6 @@ class JobRunner(Generic[InputT, ParamsT]):
             self._metrics.inputs.inc()
             self._metrics.tokens.inc(tokens or 0)
         if job.finished_at is not None:
-            self._metrics.jobs_unfinished.dec()
             _logger.info(
                 "job_finished",
                 request_id=job.id,

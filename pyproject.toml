@@ -66,6 +66,11 @@ otel = [
     "opentelemetry-sdk>=1.30",
 ]
 
+# Not a preset: for --jobs-redis-url.
+redis = [
+    "redis>=5.2",
+]
+
 [project.scripts]
 anybatch = "anybatch.cli:app"
 

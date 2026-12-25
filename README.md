@@ -495,11 +495,13 @@ A finished job also has `data` and `usage`, as in an ordinary response.
 - **A bad input fails alone:** its entry in `data` has an `error` instead of a result.
 - **A restart** continues unfinished jobs and does not repeat finished inputs. An input during which
   the server died three times is given up.
-- **Client data** is on disk, in a SQLite file only the user of the server can read. An input is
+- **Several servers** need a directory each, and only the one that accepted a job knows it. To share
+  jobs, [keep them in Redis](https://github.com/vasilypht/anybatch/blob/main/docs/background-jobs.md#several-servers)
+  with `--jobs-redis-url`.
+- **Client data** is in a SQLite file, which only the user of the server can read. An input is
   deleted once it is computed, a finished job after `--jobs-ttl-hours` (24).
 - **Limits.** One request is still limited by `--max-body-mb` (64); split a larger archive into
   several jobs. With `--jobs-max-mb` (10240) of unfinished inputs, new jobs get a 429.
-- **Several servers** need a directory each, and only the one that accepted a job knows it.
 
 With [separate API keys](#api-keys), clients see only their own jobs.
 
@@ -599,10 +601,10 @@ key, one request after another, and hands them over.
 | ✅ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
 | ✅ | Background jobs that survive a restart, stored in SQLite; `submit` in the Python client |
+| ✅ | Background jobs in Redis, shared by several servers |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
 | ✅ | Playground: try the served model by hand in the browser |
 | ✅ | An engine in a process of its own, with one or several API servers: `--engine process`, `--api-server-count` |
-| ⏳ | Background jobs in Redis, shared by several servers |
 | ⏳ | Several GPUs |
 | ⏳ | Docker images for CPU and GPU |
 

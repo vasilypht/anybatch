@@ -320,6 +320,8 @@ class LocalBackend(Generic[InputT, ParamsT]):
         bytes
             Prometheus text format.
         """
+        if self._jobs is not None:
+            await self._jobs.update_metrics()
         return self._metrics.render()
 
 

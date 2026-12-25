@@ -20,8 +20,9 @@ from anybatch import Engine, InvalidInputError, Model, Params, batched
 from anybatch.server.app import ServerSettings, create_app
 from anybatch.server.auth import KeyFile
 from anybatch.server.backend import LocalBackend
-from anybatch.server.jobs import MAX_ATTEMPTS, JobInput, JobStatus, JobStoreFullError, Pace
+from anybatch.server.jobs import MAX_ATTEMPTS, JobInput, JobStatus, JobStore, JobStoreFullError, Pace
 from anybatch.server.metrics import ServerMetrics
+from anybatch.server.redis_jobs import RedisJobStore
 from anybatch.server.sqlite_jobs import SqliteJobStore
 
 pytestmark = pytest.mark.anyio
@@ -75,14 +76,25 @@ class Echo(Model[str, EchoParams]):
 type ClientFor = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
 
 
+type OpenStore = Callable[[Path], JobStore]
+
+
+@pytest.fixture(params=["sqlite", "redis"])
+def open_store(request: pytest.FixtureRequest) -> OpenStore:
+    """Open the jobs kept under a name, which is a directory for either store."""
+    if request.param == "sqlite":
+        return lambda directory: SqliteJobStore(directory, "toy")
+    url: str = request.getfixturevalue("redis_url")
+    return lambda directory: RedisJobStore(url, f"toy {directory}")
+
+
 @pytest.fixture
-def client_for(serve_http: ServeHttp) -> ClientFor:
+def client_for(serve_http: ServeHttp, open_store: OpenStore) -> ClientFor:
     def build(
         model: Echo, directory: Path, settings: ServerSettings = SETTINGS, **options: float
     ) -> AbstractAsyncContextManager[httpx.AsyncClient]:
-        store = SqliteJobStore(directory, settings.model_name)
         engine = Engine(model, **options)  # pyright: ignore[reportArgumentType]
-        backend = LocalBackend(engine, ServerMetrics(), store, jobs_per_minute=settings.jobs_per_minute)
+        backend = LocalBackend(engine, ServerMetrics(), open_store(directory), jobs_per_minute=settings.jobs_per_minute)
         return serve_http(backend, settings)
 
     return build
@@ -303,7 +315,7 @@ async def test_restart_continues_a_job_without_repeating_finished_inputs(client_
         interrupted = await submit(client, [str(index) for index in range(20)], suffix="!")
         await first.wait_entered()
         # Opens during the shutdown, so that the thread can end.
-        _ = asyncio.get_running_loop().call_later(0.05, first.gate.set)
+        threading.Timer(0.05, first.gate.set).start()
     async with client_for(second, tmp_path) as client:
         kept = await finished(client, job_id)
         resumed = await finished(client, interrupted)
@@ -315,8 +327,8 @@ async def test_restart_continues_a_job_without_repeating_finished_inputs(client_
 # --- store ---
 
 
-async def test_small_job_does_not_wait_for_a_large_one(tmp_path: Path) -> None:
-    store = SqliteJobStore(tmp_path, "toy")
+async def test_small_job_does_not_wait_for_a_large_one(open_store: OpenStore, tmp_path: Path) -> None:
+    store = open_store(tmp_path)
     _ = await store.create("large", None, list(range(100)), {})
     _ = await store.claim(3)
     _ = await store.create("small", None, ["x", "y"], {"conf": 0.5})
@@ -372,7 +384,7 @@ async def test_crash_returns_claimed_inputs_and_counts_the_attempt(tmp_path: Pat
     assert item.attempts == 3
 
 
-async def test_input_that_keeps_crashing_the_server_is_given_up(client_for: ClientFor, tmp_path: Path) -> None:
+async def test_input_that_keeps_crashing_the_server_is_given_up(serve_http: ServeHttp, tmp_path: Path) -> None:
     store = SqliteJobStore(tmp_path, "toy")
     _ = await store.create("job", None, ["killer", "fine"], {})
     await store.close()
@@ -380,7 +392,8 @@ async def test_input_that_keeps_crashing_the_server_is_given_up(client_for: Clie
         _ = database.execute("UPDATE inputs SET attempts = ? WHERE position = 0", (MAX_ATTEMPTS,))
     database.close()
     model = Echo()
-    async with client_for(model, tmp_path) as client:
+    backend = LocalBackend(Engine(model), ServerMetrics(), SqliteJobStore(tmp_path, "toy"))
+    async with serve_http(backend, SETTINGS) as client:
         job = await finished(client, "job")
     assert model.batches == [["fine"]]
     assert job["progress"] == {"total": 2, "completed": 1, "failed": 1}

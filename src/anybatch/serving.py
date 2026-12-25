@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
     from anybatch.server.app import ServerSettings
     from anybatch.server.backend import LocalBackend
+    from anybatch.server.jobs import JobStore
 
 _logger = structlog.get_logger("anybatch.server")
 
@@ -234,7 +235,6 @@ def _build_backend(
     """
     from anybatch.server.backend import LocalBackend
     from anybatch.server.metrics import ServerMetrics
-    from anybatch.server.sqlite_jobs import SqliteJobStore
 
     if settings.environment:
         # Without the values, which may be secrets.
@@ -265,15 +265,44 @@ def _build_backend(
         background_limit=config.jobs_concurrency,
         on_batch=metrics.record_batch,
     )
-    job_store = None
+    return LocalBackend(engine, metrics, _job_store(config, model_name), jobs_per_minute=config.jobs_rpm), model_name
+
+
+def _job_store(config: ServerConfig, model_name: str) -> "JobStore | None":
+    """Open the store of background jobs.
+
+    Parameters
+    ----------
+    config : ServerConfig
+        Says where they are kept.
+    model_name : str
+        Name of the model in the API.
+
+    Returns
+    -------
+    JobStore | None
+        ``None`` if background jobs are off.
+
+    Raises
+    ------
+    ConfigError
+        If two places are given, or the package for Redis is not installed.
+    """
+    ttl_seconds = config.jobs_ttl_hours * 3600
+    max_input_bytes = config.jobs_max_mb * 1024 * 1024
+    if config.jobs_redis_url is None:
+        if config.jobs_dir is None:
+            return None
+        from anybatch.server.sqlite_jobs import SqliteJobStore
+
+        return SqliteJobStore(config.jobs_dir, model_name, ttl_seconds=ttl_seconds, max_input_bytes=max_input_bytes)
     if config.jobs_dir is not None:
-        job_store = SqliteJobStore(
-            config.jobs_dir,
-            model_name,
-            ttl_seconds=config.jobs_ttl_hours * 3600,
-            max_input_bytes=config.jobs_max_mb * 1024 * 1024,
-        )
-    return LocalBackend(engine, metrics, job_store, jobs_per_minute=config.jobs_rpm), model_name
+        raise ConfigError("jobs_dir (--jobs-dir) and jobs_redis_url (--jobs-redis-url) exclude each other.")
+    try:
+        from anybatch.server.redis_jobs import RedisJobStore
+    except ModuleNotFoundError as exc:
+        raise ConfigError(f"Jobs in Redis need {exc.name}; run: pip install 'anybatch[redis]'") from exc
+    return RedisJobStore(config.jobs_redis_url, model_name, ttl_seconds=ttl_seconds, max_input_bytes=max_input_bytes)
 
 
 def _run_app(app: "FastAPI", config: ServerConfig) -> None:
