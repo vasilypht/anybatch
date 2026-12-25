@@ -18,6 +18,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 from pydantic import Field
+from tokenizers import Tokenizer
 from transformers import (
     AutoConfig,
     AutoModelForSequenceClassification,
@@ -34,9 +35,23 @@ from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
 from anybatch.presets.devices import resolve_device
-from anybatch.presets.texts import check_length, length_group
+from anybatch.presets.texts import (
+    SHORT_CHARACTERS,
+    check_length,
+    copy_backend,
+    length_group,
+    pad,
+    read_fields,
+    samples,
+    shortest_group,
+)
 
 type Logits = npt.NDArray[np.float32]
+# Label, score, start, and end of an entity.
+type _Span = tuple[str, float, int, int]
+
+# Label of the tokens that belong to no entity.
+_OUTSIDE = "O"
 
 
 class TextClassifyParams(ClassifyParams):
@@ -85,11 +100,14 @@ class _Tokens:
         1 for tokens such as ``[CLS]``, which are not part of the text.
     offsets : list[tuple[int, int]]
         Where each token starts and ends in the text.
+    group : int
+        Texts of one group may share a batch; see :func:`length_group`.
     """
 
     fields: Mapping[str, list[int]]
     special: list[int]
     offsets: list[tuple[int, int]]
+    group: int
 
     def __len__(self) -> int:
         """Count the tokens.
@@ -115,7 +133,7 @@ def _batch_key(text: _Tokens) -> int:
     int
         Group of its length.
     """
-    return length_group(len(text))
+    return text.group
 
 
 class _Encoder:
@@ -154,9 +172,70 @@ class _Encoder:
         self.lock: threading.Lock = threading.Lock()
         self._device: torch.device = device
         self._limit: int | None = _token_limit(network, tokenizer)
+        self._shortest_group: int = shortest_group(device)
+        self._names: list[str] = list(self._call_tokenizer("warm-up", truncate=False).fields)
+        self._backend: Tokenizer | None = copy_backend(tokenizer, self._names)
+        for sample in samples(tokenizer):
+            if self._backend and self._encode(sample) != self._call_tokenizer(sample, truncate=False):
+                self._backend = None
+
+    def is_quick(self, text: str) -> bool:
+        """Tell whether a text is tokenized faster than another thread could start on it.
+
+        Parameters
+        ----------
+        text : str
+            The text.
+
+        Returns
+        -------
+        bool
+            Whether to call :meth:`tokenize` in the current thread.
+        """
+        return self._backend is not None and len(text) <= SHORT_CHARACTERS
 
     def tokenize(self, text: str, *, truncate: bool) -> _Tokens:
         """Split a text into tokens.
+
+        Parameters
+        ----------
+        text : str
+            The text.
+        truncate : bool
+            Cut a text over the limit.
+
+        Returns
+        -------
+        _Tokens
+            The tokens.
+        """
+        tokens = self._encode(text) if self._backend is not None else None
+        if tokens is None or (truncate and self._limit is not None and len(tokens) > self._limit):
+            tokens = self._call_tokenizer(text, truncate=truncate)
+        check_length(len(tokens), self._limit)
+        return tokens
+
+    def _encode(self, text: str) -> _Tokens:
+        """Split a text into tokens without the Python code around the tokenizer.
+
+        Parameters
+        ----------
+        text : str
+            The text.
+
+        Returns
+        -------
+        _Tokens
+            The same tokens as from :meth:`_call_tokenizer`, never cut.
+        """
+        assert self._backend is not None, "callers check it"
+        encoding = self._backend.encode(text)
+        fields = read_fields(encoding, self._names)
+        group = length_group(len(encoding), self._shortest_group)
+        return _Tokens(fields, encoding.special_tokens_mask, encoding.offsets, group)
+
+    def _call_tokenizer(self, text: str, *, truncate: bool) -> _Tokens:
+        """Split a text into tokens the way the pipelines of transformers do.
 
         Parameters
         ----------
@@ -180,14 +259,12 @@ class _Encoder:
                 return_offsets_mapping=True,
                 verbose=False,
             )
-        fields = dict(encoded)
-        special = cast(list[int], fields.pop("special_tokens_mask"))
-        offsets = cast(list[tuple[int, int]], fields.pop("offset_mapping"))
-        tokens = _Tokens(cast(dict[str, list[int]], fields), special, offsets)
-        check_length(len(tokens), self._limit)
-        return tokens
+        fields = cast(dict[str, list[int]], dict(encoded))
+        special = fields.pop("special_tokens_mask")
+        offsets = cast(list[tuple[int, int]], cast(object, fields.pop("offset_mapping")))
+        return _Tokens(fields, special, offsets, length_group(len(special), self._shortest_group))
 
-    def run(self, texts: Sequence[_Tokens]) -> tuple[torch.Tensor, torch.Tensor]:
+    def run(self, texts: Sequence[_Tokens]) -> torch.Tensor:
         """Run the network on a batch.
 
         Parameters
@@ -197,14 +274,12 @@ class _Encoder:
 
         Returns
         -------
-        tuple[torch.Tensor, torch.Tensor]
-            Logits as 32-bit floats, and the attention mask, both on the CPU.
+        torch.Tensor
+            Logits as 32-bit floats, on the CPU.
         """
-        padded = self.tokenizer.pad([dict(text.fields) for text in texts], return_tensors="pt")
-        fields = {name: cast(torch.Tensor, value) for name, value in padded.items()}
         with torch.inference_mode():
-            outputs = self.network(**{name: value.to(self._device) for name, value in fields.items()})
-            return outputs.logits.float().cpu(), fields["attention_mask"]
+            outputs = self.network(**pad(self.tokenizer, [text.fields for text in texts], self._device))
+            return outputs.logits.float().cpu()
 
 
 class TextClassifier(Model[str, TextClassifyParams]):
@@ -258,7 +333,7 @@ class TextClassifier(Model[str, TextClassifyParams]):
             Score of every class for each text: probabilities, unless the
             model was trained for regression.
         """
-        logits, _ = self._encoder.run(texts)
+        logits = self._encoder.run(texts)
         if self._activation == "softmax":
             logits = logits.softmax(-1)
         elif self._activation == "sigmoid":
@@ -281,7 +356,10 @@ class TextClassifier(Model[str, TextClassifyParams]):
         dict[str, object]
             The best class, and the runners-up under ``top``.
         """
-        tokens = await self.offload(self._encoder.tokenize, item, truncate=params.truncate)
+        if self._encoder.is_quick(item):
+            tokens = self._encoder.tokenize(item, truncate=params.truncate)
+        else:
+            tokens = await self.offload(self._encoder.tokenize, item, truncate=params.truncate)
         self.count_tokens(len(tokens))
         return describe_classes(await self.forward(tokens), self._names, params)
 
@@ -313,6 +391,14 @@ class EntityRecognizer(Model[str, NerParams]):
         network = AutoModelForTokenClassification.from_pretrained(self._weights)
         tokenizer = _load_tokenizer(self._weights)
         self._encoder: _Encoder = _Encoder(network, tokenizer, self._device, half=self._half)
+        names = [str(network.config.id2label[index]) for index in range(network.config.num_labels)]
+        # As the pipeline reads them: whether the label always starts an entity, what
+        # neighbors must share to be joined, and the name in the response. Only "B-"
+        # and "I-" are prefixes when joining, but "E-PER" is still called "PER".
+        self._labels: list[tuple[bool, str, str]] = [
+            (name.startswith("B-"), name.removeprefix("B-" if name.startswith("B-") else "I-"), name.split("-", 1)[-1])
+            for name in names
+        ]
         # Used only to join tokens into entities.
         self._pipeline: TokenClassificationPipeline = TokenClassificationPipeline(
             model=network, tokenizer=tokenizer, device=self._device
@@ -320,7 +406,7 @@ class EntityRecognizer(Model[str, NerParams]):
         _ = self.forward.direct([self._encoder.tokenize(text, truncate=True) for text in ("warm-up", "a longer one")])
 
     @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
-    def forward(self, texts: list[_Tokens]) -> list[torch.Tensor]:
+    def forward(self, texts: list[_Tokens]) -> list[Logits]:
         """Score the labels of every token in a batch.
 
         Parameters
@@ -330,11 +416,13 @@ class EntityRecognizer(Model[str, NerParams]):
 
         Returns
         -------
-        list[torch.Tensor]
+        list[Logits]
             Logits by token and label for each text, without padding.
         """
-        logits, mask = self._encoder.run(texts)
-        return [scores[kept] for scores, kept in zip(logits, mask.bool(), strict=True)]
+        logits = self._encoder.run(texts).numpy()
+        if self._encoder.tokenizer.padding_side == "left":
+            return [scores[-len(text) :] for scores, text in zip(logits, texts, strict=True)]
+        return [scores[: len(text)] for scores, text in zip(logits, texts, strict=True)]
 
     @override
     async def run(self, item: str, params: NerParams) -> dict[str, object]:
@@ -352,12 +440,19 @@ class EntityRecognizer(Model[str, NerParams]):
         dict[str, object]
             The ``entities`` in the order of the text.
         """
-        tokens = await self.offload(self._encoder.tokenize, item, truncate=params.truncate)
+        if self._encoder.is_quick(item):
+            tokens = self._encoder.tokenize(item, truncate=params.truncate)
+        else:
+            tokens = await self.offload(self._encoder.tokenize, item, truncate=params.truncate)
         self.count_tokens(len(tokens))
         logits = await self.forward(tokens)
-        return {"entities": await self.offload(self._join, item, tokens, logits, params.aggregation)}
+        if params.aggregation == "simple" and self._encoder.is_quick(item):
+            entities = self._join(item, tokens, logits, params.aggregation)
+        else:
+            entities = await self.offload(self._join, item, tokens, logits, params.aggregation)
+        return {"entities": entities}
 
-    def _join(self, text: str, tokens: _Tokens, logits: torch.Tensor, aggregation: str) -> list[dict[str, object]]:
+    def _join(self, text: str, tokens: _Tokens, logits: Logits, aggregation: str) -> list[dict[str, object]]:
         """Join labelled tokens into entities.
 
         Parameters
@@ -366,7 +461,7 @@ class EntityRecognizer(Model[str, NerParams]):
             The text.
         tokens : _Tokens
             Its tokens.
-        logits : torch.Tensor
+        logits : Logits
             Scores by token and label.
         aggregation : str
             Strategy of transformers.
@@ -376,8 +471,82 @@ class EntityRecognizer(Model[str, NerParams]):
         list[dict[str, object]]
             Label, score, text, and position of each entity.
         """
+        spans = (
+            self._join_neighbors(tokens, logits)
+            if aggregation == "simple"
+            else self._join_words(text, tokens, logits, aggregation)
+        )
+        entities: list[dict[str, object]] = []
+        for label, score, start, end in spans:
+            # Some tokenizers count the space before a word as part of it.
+            start += len(text[start:end]) - len(text[start:end].lstrip())
+            entities.append(
+                {"label": label, "score": round(score, 4), "text": text[start:end], "start": start, "end": end}
+            )
+        return entities
+
+    def _join_neighbors(self, tokens: _Tokens, logits: Logits) -> list[_Span]:
+        """Join neighbors with the same label: the strategy ``simple``.
+
+        The pipeline of transformers does the same several times slower,
+        because it describes every token in a dict first.
+
+        Parameters
+        ----------
+        tokens : _Tokens
+            Tokens of the text.
+        logits : Logits
+            Scores by token and label.
+
+        Returns
+        -------
+        list[_Span]
+            The entities in the order of the text.
+        """
+        exponents = np.exp(logits - logits.max(-1, keepdims=True))
+        scores = exponents.max(-1) / exponents.sum(-1)
+        spans: list[_Span] = []
+        members: list[int] = []
+        labels = cast(list[int], logits.argmax(-1).tolist())
+
+        def finish() -> None:
+            if members and (name := self._labels[labels[members[0]]][2]) != _OUTSIDE:
+                start, end = tokens.offsets[members[0]][0], tokens.offsets[members[-1]][1]
+                spans.append((name, float(scores[members].mean()), start, end))
+
+        for index, label in enumerate(labels):
+            if tokens.special[index]:
+                continue
+            is_first, kind, _ = self._labels[label]
+            if members and kind == self._labels[labels[members[-1]]][1] and not is_first:
+                members.append(index)
+                continue
+            finish()
+            members = [index]
+        finish()
+        return spans
+
+    def _join_words(self, text: str, tokens: _Tokens, logits: Logits, aggregation: str) -> list[_Span]:
+        """Join tokens with the pipeline of transformers.
+
+        Parameters
+        ----------
+        text : str
+            The text.
+        tokens : _Tokens
+            Its tokens.
+        logits : Logits
+            Scores by token and label.
+        aggregation : str
+            Strategy of transformers.
+
+        Returns
+        -------
+        list[_Span]
+            The entities in the order of the text.
+        """
         outputs = {
-            "logits": logits[None],
+            "logits": torch.from_numpy(logits)[None],
             "input_ids": torch.tensor([tokens.fields["input_ids"]]),
             "special_tokens_mask": torch.tensor([tokens.special]),
             "offset_mapping": [tokens.offsets],
@@ -385,16 +554,15 @@ class EntityRecognizer(Model[str, NerParams]):
         }
         with self._encoder.lock:
             found = self._pipeline.postprocess([outputs], aggregation_strategy=AggregationStrategy(aggregation))
-        entities: list[dict[str, object]] = []
-        for entity in cast(list[dict[str, object]], found):
-            start, end = cast(int, entity["start"]), cast(int, entity["end"])
-            # Some tokenizers count the space before a word as part of it.
-            start += len(text[start:end]) - len(text[start:end].lstrip())
-            score = round(float(cast(float, entity["score"])), 4)
-            entities.append(
-                {"label": entity["entity_group"], "score": score, "text": text[start:end], "start": start, "end": end}
+        return [
+            (
+                cast(str, entity["entity_group"]),
+                float(cast(float, entity["score"])),
+                cast(int, entity["start"]),
+                cast(int, entity["end"]),
             )
-        return entities
+            for entity in cast(list[dict[str, object]], found)
+        ]
 
 
 def create(weights: str, *, device: str = "auto", half: bool = False) -> TextClassifier | EntityRecognizer:

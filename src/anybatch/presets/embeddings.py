@@ -27,18 +27,18 @@ from anybatch.errors import InvalidInputError
 from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.devices import resolve_device
-from anybatch.presets.texts import check_length, length_group, pad
+from anybatch.presets.texts import (
+    SHORT_CHARACTERS,
+    check_length,
+    copy_backend,
+    length_group,
+    pad,
+    read_fields,
+    samples,
+    shortest_group,
+)
 
 type Vector = npt.NDArray[np.float32]
-
-# All texts under this many tokens share batches on a GPU. With sentences on an
-# RTX 5060 Ti, 64 gave 16% more texts per second than 32 with 16-bit floats, and
-# as many with 32-bit ones. On a CPU padding costs more, so there is no such group.
-_SHORT_ON_GPU = 64
-# Tokenizing a text up to this long takes less time than a trip to another thread.
-_SHORT_CHARACTERS = 500
-# What tokenizers return for most models, and where to read it from an encoding.
-_FIELDS = {"input_ids": "ids", "token_type_ids": "type_ids", "attention_mask": "attention_mask"}
 
 
 class EmbeddingsParams(Params):
@@ -134,7 +134,7 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
         # Tokenizers keep the truncation setting inside, so two threads must
         # not use one with different settings.
         self._tokenizer_lock: threading.Lock = threading.Lock()
-        self._shortest_group: int = _SHORT_ON_GPU if self._device.type == "cuda" else 1
+        self._shortest_group: int = shortest_group(self._device)
 
     @override
     def load(self) -> None:
@@ -200,7 +200,7 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
         if params.prompt_name is not None and params.prompt_name not in self._prompts:
             known = ", ".join(self._prompts) or "none"
             raise InvalidInputError(f"prompt_name: the model has no prompt {params.prompt_name!r}. Known: {known}.")
-        if self._backend is not None and len(item) <= _SHORT_CHARACTERS:
+        if self._backend is not None and len(item) <= SHORT_CHARACTERS:
             tokens = self._tokenize(item, params.prompt_name, truncate=params.truncate)
         else:
             tokens = await self.offload(self._tokenize, item, params.prompt_name, truncate=params.truncate)
@@ -284,8 +284,7 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
             The same fields as from :meth:`_preprocess`, never cut.
         """
         assert self._backend is not None, "callers check it"
-        encoding = self._backend.encode(text)
-        return {name: cast(list[int], getattr(encoding, _FIELDS[name])) for name in self._names}
+        return read_fields(self._backend.encode(text), self._names)
 
     def _measure_prompt(self, prompt: str) -> int | None:
         """Count the tokens of a prompt; each prompt is measured once.
@@ -307,33 +306,19 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
     def _copy_backend(self) -> Tokenizer | None:
         """Copy the tokenizer written in Rust, if it alone gives the right tokens.
 
-        ``SentenceTransformer.preprocess`` spends most of its time in Python,
-        where it keeps the other threads waiting. The copy never truncates, so
-        threads can share it without a lock.
-
         Returns
         -------
         Tokenizer | None
             The copy, or ``None`` if the model needs the code around it.
         """
-        backend = cast(Tokenizer | None, getattr(self._tokenizer, "backend_tokenizer", None))
-        if backend is None or not set(self._names) <= _FIELDS.keys():
+        self._backend = copy_backend(self._tokenizer, self._names)
+        if self._backend is None:
             return None
-        try:
-            copy = Tokenizer.from_str(backend.to_str())
-        except Exception:  # The library raises nothing narrower for parts written in Python.
-            return None
-        copy.no_padding()
-        copy.no_truncation()
-        copy.encode_special_tokens = backend.encode_special_tokens
-        self._backend = copy
-        special = " ".join(cast(list[str], self._tokenizer.all_special_tokens))
-        samples = ("warm-up", "", "  Two  words,\n\tÜBER 42 \u4f60\u597d ", f"a {special} b")
         for prompt in ("", *filter(None, self._prompts.values())):
-            for sample in samples:
+            for sample in samples(self._tokenizer):
                 if self._encode(prompt + sample) != self._preprocess(sample, prompt, truncate=False)[0]:
                     return None
-        return copy
+        return self._backend
 
 
 def create(weights: str, *, device: str = "auto", half: bool = False) -> TextEmbedder:
