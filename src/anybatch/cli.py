@@ -42,7 +42,7 @@ def serve(
     model: Annotated[
         str,
         typer.Argument(
-            help="Preset (yolo, easyocr, timm, sklearn), file (yolo11n.pt, model.joblib), or file.py:Class."
+            help="Preset (yolo, easyocr, timm, sklearn, onnx), file (yolo11n.pt, model.onnx), or file.py:Class."
         ),
     ],
     host: Annotated[str, typer.Option(help="Address to listen on; 0.0.0.0 for all.")] = "127.0.0.1",

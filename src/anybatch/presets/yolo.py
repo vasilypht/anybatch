@@ -9,13 +9,18 @@ Every request has its own thresholds, so a batch cannot share one NMS call.
 Instead, the batched stage drops the boxes below each request's ``conf`` while
 they are still on the GPU, and the rest is done per image in the CPU pool.
 
+The network comes from a ``.pt`` file and runs on PyTorch, or from an ``.onnx``
+file exported by ultralytics and runs on ONNX Runtime. Everything around it is
+the same.
+
 ultralytics is licensed under AGPL-3.0. It is an optional dependency, and
 whoever serves this preset has to follow that license or buy another one.
 """
 
+import ast
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, Protocol, cast, override
+from typing import TYPE_CHECKING, Literal, Protocol, cast, override
 
 import cv2
 import numpy as np
@@ -36,6 +41,10 @@ from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
 from anybatch.presets.devices import resolve_device
+
+if TYPE_CHECKING:
+    # onnxruntime is not among the packages of this preset.
+    from anybatch.presets.onnx_session import OnnxSession
 
 
 class DetectParams(Params):
@@ -146,6 +155,100 @@ class _Network(Protocol):
         ...
 
 
+class _OnnxNetwork:
+    """A network exported to ONNX that can be called like a PyTorch one.
+
+    Parameters
+    ----------
+    session : OnnxSession
+        Model exported by ultralytics, which describes itself in the metadata.
+
+    Attributes
+    ----------
+    names : dict[int, str]
+        Class names, not yet translated from WordNet ids.
+    stride : torch.Tensor
+        Sides of an image must be multiples of it.
+    end2end : bool
+        Whether the outputs need no NMS: the network is built that way, or NMS
+        was exported with it. The latter fixes ``iou`` and the lowest ``conf``.
+    exported_size : tuple[int, int]
+        Height and width the network was exported with.
+    is_dynamic : bool
+        Whether it takes other sizes as well.
+
+    Raises
+    ------
+    PresetError
+        If the network does not take RGB images.
+    """
+
+    def __init__(self, session: "OnnxSession") -> None:
+        self._session: OnnxSession = session
+        metadata = session.metadata
+        channels = int(metadata.get("channels", "3"))
+        if len(session.inputs) != 1 or channels != 3:
+            raise PresetError(f"The model takes images with {channels} channels; only RGB is supported.")
+        self.names: dict[int, str] = cast(dict[int, str], ast.literal_eval(metadata["names"]))
+        self.stride: torch.Tensor = torch.tensor([float(metadata["stride"])])
+        options = cast(dict[str, object], ast.literal_eval(metadata.get("args", "{}")))
+        self.end2end: bool = metadata.get("end2end") == "True" or bool(options.get("nms"))
+        if options.get("nms") and session.max_batch_size is None:
+            # Exported NMS handles only as many images as it was exported for;
+            # the rest of a larger batch would silently get no detections.
+            session.max_batch_size = int(metadata.get("batch", "1"))
+        height, width = session.inputs[0].shape[1:]
+        self.is_dynamic: bool = height is None or width is None
+        saved = cast(list[int], ast.literal_eval(metadata.get("imgsz", "[640, 640]")))
+        self.exported_size: tuple[int, int] = (height or saved[0], width or saved[1])
+
+    def __call__(self, batch: torch.Tensor) -> tuple[object, ...]:
+        """Run the network.
+
+        Parameters
+        ----------
+        batch : torch.Tensor
+            Images, ``(n, 3, height, width)``, from 0 to 1, on the CPU.
+
+        Returns
+        -------
+        tuple[object, ...]
+            Predictions first, arranged as PyTorch networks return them.
+        """
+        outputs = self._session.run([batch.numpy()])
+        first, *others = [torch.from_numpy(np.asarray(output)) for output in outputs.values()]
+        return ((first, others[0]),) if others else (first,)
+
+    def warn_if_slow(self) -> None:
+        """Log what keeps the network slow; see :meth:`OnnxSession.warn_if_slow`."""
+        self._session.warn_if_slow()
+
+    def pick_size(self, imgsz: int | None) -> int | tuple[int, int]:
+        """Decide the size of the images to prepare.
+
+        Parameters
+        ----------
+        imgsz : int | None
+            Size the operator asked for.
+
+        Returns
+        -------
+        int | tuple[int, int]
+            Longer side, or height and width if the network takes only that.
+
+        Raises
+        ------
+        PresetError
+            If the network cannot take the requested size.
+        """
+        if self.is_dynamic:
+            return imgsz or max(self.exported_size)
+        height, width = self.exported_size
+        if imgsz is not None and (imgsz, imgsz) != self.exported_size:
+            raise PresetError(f"The model was exported for {height}x{width} images only; leave out --imgsz.")
+        return self.exported_size
+
+
 class _Yolo[P: DetectParams](Model[Image, P]):
     """What detection and segmentation have in common.
 
@@ -155,31 +258,48 @@ class _Yolo[P: DetectParams](Model[Image, P]):
         Path of a ``.pt`` file, or a name ultralytics can download.
     device : str
         PyTorch device, or ``"auto"``.
-    imgsz : int
-        Longer side of the image given to the network.
+    imgsz : int | tuple[int, int]
+        Longer side of the image given to the network, or its exact height and
+        width.
     half : bool
         Use 16-bit floats; faster on most GPUs.
+    onnx : _OnnxNetwork | None
+        Network to use instead of the weights. It has a device and a precision
+        of its own; the others then refer to the code around it.
     """
 
-    def __init__(self, weights: str, *, device: str = "auto", imgsz: int = 640, half: bool = False) -> None:
+    def __init__(
+        self,
+        weights: str,
+        *,
+        device: str = "auto",
+        imgsz: int | tuple[int, int] = 640,
+        half: bool = False,
+        onnx: _OnnxNetwork | None = None,
+    ) -> None:
         self._weights: str = weights
         self._device: torch.device = resolve_device(device)
-        self._imgsz: int = imgsz
+        self._imgsz: int | tuple[int, int] = imgsz
         self._dtype: torch.dtype = torch.float16 if half else torch.float32
+        self._onnx: _OnnxNetwork | None = onnx
 
     @override
     def load(self) -> None:
         """Load the weights, move them to the device, and run once."""
-        network = _load_network(self._weights, self._device, self._dtype)
+        if self._onnx is not None:
+            self._onnx.warn_if_slow()
+        network = self._onnx or _load_network(self._weights, self._device, self._dtype)
         self._network: _Network = cast(_Network, cast(object, network))
         self._names: dict[int, str] = _class_names(network)
         self._end2end: bool = bool(getattr(network, "end2end", False))
         stride = max(32, int(self._network.stride.max()))
         # auto=True pads only up to the stride, as ultralytics does for a
         # single image. A fixed square would batch any shapes together but
-        # give slightly different boxes.
-        self._letterbox = LetterBox(self._imgsz, auto=True, stride=stride)
-        blank = np.zeros((3, stride, stride), dtype=np.uint8)
+        # give slightly different boxes. A network of a fixed size needs it.
+        is_fixed = self._onnx is not None and not self._onnx.is_dynamic
+        self._letterbox = LetterBox(self._imgsz, auto=not is_fixed, stride=stride)
+        size = self._onnx.exported_size if self._onnx is not None else (stride, stride)
+        blank = np.zeros((3, *size), dtype=np.uint8)
         _ = self.forward.direct([_Prepared(blank, conf=0.99)])
 
     @batched(max_batch_size=16, max_wait_ms=5, key=_shape)
@@ -412,11 +532,22 @@ class YoloClassifier(Model[Image, ClassifyParams]):
         Side of the square given to the network.
     half : bool
         Use 16-bit floats.
+    onnx : _OnnxNetwork | None
+        Network to use instead of the weights.
     """
 
     task = "classify"
 
-    def __init__(self, weights: str, *, device: str = "auto", imgsz: int = 224, half: bool = False) -> None:
+    def __init__(
+        self,
+        weights: str,
+        *,
+        device: str = "auto",
+        imgsz: int = 224,
+        half: bool = False,
+        onnx: _OnnxNetwork | None = None,
+    ) -> None:
+        self._onnx: _OnnxNetwork | None = onnx
         self._weights: str = weights
         self._device: torch.device = resolve_device(device)
         self._imgsz: int = imgsz
@@ -425,8 +556,10 @@ class YoloClassifier(Model[Image, ClassifyParams]):
     @override
     def load(self) -> None:
         """Load the weights, move them to the device, and run once."""
-        network = _load_network(self._weights, self._device, self._dtype)
-        self._network: torch.nn.Module = network
+        if self._onnx is not None:
+            self._onnx.warn_if_slow()
+        network = self._onnx or _load_network(self._weights, self._device, self._dtype)
+        self._network: Callable[[torch.Tensor], object] = network
         names = _class_names(network)
         self._names: list[str] = [names[index] for index in range(len(names))]
         # The transforms saved with the weights fit the size they were trained on.
@@ -505,11 +638,9 @@ def create(
     PresetError
         If the weights are for another task.
     """
-    # ultralytics prints to stdout through a handler of its own, which would
-    # break the JSON log. Its warnings now take the same path as all others.
-    LOGGER.handlers.clear()
-    LOGGER.propagate = True
-    LOGGER.setLevel("WARNING")
+    if weights.endswith(".onnx"):
+        raise PresetError(f"Serve ONNX files without naming the preset: anybatch serve {weights}")
+    _redirect_logs()
     # Reads the file a second time in load(), but the task decides the class,
     # and with it the endpoint, before the engine starts.
     task = YOLO(weights).task
@@ -520,6 +651,57 @@ def create(
     if task == "classify":
         return YoloClassifier(weights, device=device, imgsz=imgsz or 224, half=half)
     raise PresetError(f"{weights} is a {task} model; the yolo preset supports detect, segment, and classify.")
+
+
+def create_from_onnx(session: "OnnxSession", *, imgsz: int | None) -> YoloDetector | YoloSegmenter | YoloClassifier:
+    """Create the model that fits a file exported by ultralytics.
+
+    Parameters
+    ----------
+    session : OnnxSession
+        Opened file.
+    imgsz : int | None
+        Size of the image given to the network. By default the one it was
+        exported with.
+
+    Returns
+    -------
+    YoloDetector | YoloSegmenter | YoloClassifier
+        Model, not loaded.
+
+    Raises
+    ------
+    PresetError
+        If the file is for another task, or for another size of images.
+    """
+    # Here because presets.onnx_session needs a package of another extra.
+    from anybatch.presets.onnx_session import with_batch_limit
+
+    _redirect_logs()
+    network = _OnnxNetwork(session)
+    size = network.pick_size(imgsz)
+    task = session.metadata["task"]
+    if task == "classify":
+        side = size if isinstance(size, int) else size[0]
+        if size not in (side, (side, side)):
+            raise PresetError("The classifier was exported for images that are not square, which is not supported.")
+        classifier = with_batch_limit(YoloClassifier, session.max_batch_size)
+        return classifier("", device="cpu", imgsz=side, onnx=network)
+    if task not in ("detect", "segment"):
+        raise PresetError(f"This is a {task} model; the yolo preset supports detect, segment, and classify.")
+    cls: type[YoloDetector | YoloSegmenter] = YoloDetector if task == "detect" else YoloSegmenter
+    return with_batch_limit(cls, session.max_batch_size)("", device="cpu", imgsz=size, onnx=network)
+
+
+def _redirect_logs() -> None:
+    """Send the log lines of ultralytics the same way as all others.
+
+    It prints to stdout through a handler of its own, which would break the
+    JSON log.
+    """
+    LOGGER.handlers.clear()
+    LOGGER.propagate = True
+    LOGGER.setLevel("WARNING")
 
 
 def _load_network(weights: str, device: torch.device, dtype: torch.dtype) -> BaseModel:
@@ -581,12 +763,12 @@ def _to_original(boxes: torch.Tensor, padded: tuple[int, int], original: tuple[i
     return cast(torch.Tensor, ops.scale_boxes(padded, boxes, original))
 
 
-def _class_names(network: BaseModel) -> dict[int, str]:
+def _class_names(network: BaseModel | _OnnxNetwork) -> dict[int, str]:
     """Read the class names of a network.
 
     Parameters
     ----------
-    network : BaseModel
+    network : BaseModel | _OnnxNetwork
         Loaded network.
 
     Returns
