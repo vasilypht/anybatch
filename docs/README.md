@@ -11,6 +11,7 @@ one model and batches the requests that are in flight.
 | [HTTP API](http-api.md) | look up requests, responses, and errors |
 | [Background jobs](background-jobs.md) | process many inputs without waiting for the answer |
 | [Running in production](production.md) | look up options, and set up API keys, logs, metrics, tracing, and scaling |
+| [Docker](docker.md) | build an image for the CPU or a GPU |
 | [Batching and tuning](batching.md) | understand how batches form, measure a server, and tune it |
 | [Python client](../client/README.md) | call a server from Python with typed results |
 

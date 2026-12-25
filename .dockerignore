@@ -1,0 +1,9 @@
+# Only what the Dockerfile copies, so that keys and weights never get into an image.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src
+!client
+**/__pycache__

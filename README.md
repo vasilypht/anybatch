@@ -272,6 +272,7 @@ and shows how to measure your own model with `anybatch bench`.
 > HTTP, so put a proxy with TLS in front of it. A model file is code: serve only files you trust.
 
 [Running in production](https://github.com/vasilypht/anybatch/blob/main/docs/production.md) covers
+| [Docker](https://github.com/vasilypht/anybatch/blob/main/docs/docker.md) | build an image for the CPU or a GPU |
 settings from YAML and variables, keys, logs, metrics, tracing, and several API servers for light models.
 
 ## Documentation
@@ -303,8 +304,8 @@ settings from YAML and variables, keys, logs, metrics, tracing, and several API 
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
 | ✅ | Playground: try the served model by hand in the browser |
 | ✅ | An engine in a process of its own, with one or several API servers: `--engine process`, `--api-server-count` |
+| ✅ | A Dockerfile for CPU and GPU images |
 | ⏳ | Several GPUs |
-| ⏳ | Docker images for CPU and GPU |
 
 ## Development
 
