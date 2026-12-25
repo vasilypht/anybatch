@@ -75,6 +75,7 @@ def serve(
     log_format: Annotated[LogFormat, typer.Option(help="json or console.")] = LogFormat.JSON,
     access_log_sample: Annotated[float, typer.Option(min=0, max=1, help="Share of successful requests to log.")] = 0.01,
     slow_request_ms: Annotated[float, typer.Option(min=0, help="Always log requests this slow.")] = 1000,
+    playground: Annotated[bool, typer.Option(help="Serve a page for trying the model at /playground.")] = True,
 ) -> None:
     """Serve one model over HTTP.
 
@@ -102,6 +103,7 @@ def serve(
             max_body_bytes=max_body_mb * 1024 * 1024,
             access_log_sample=access_log_sample,
             slow_request_seconds=slow_request_ms / 1000,
+            playground=playground,
         )
         server = create_app(engine, settings, metrics)
     except (AnyBatchError, OSError, TypeError, ValueError) as exc:

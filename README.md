@@ -265,6 +265,7 @@ annotations. `anybatch serve --help` lists the server's own.
 | `GET /health` | 200 while requests are accepted |
 | `GET /metrics` | Prometheus: requests, durations, queue time and batch size of every stage |
 | `GET /docs` | Interactive documentation |
+| `GET /playground` | A page for trying the model by hand |
 
 ```bash
 curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg -F min_score=0.5
@@ -280,6 +281,16 @@ dropped.
 Logs go to stdout as JSON. Failed and slow requests are always logged, successful ones are
 sampled (`--access-log-sample`, 1% by default). Messages of model exceptions may quote a
 client's input, so they appear only with `--log-level debug`.
+
+### Playground
+
+Open `http://localhost:8000/playground` to try the model without writing code: choose or paste an
+image, move the thresholds, and see boxes, masks, text, or classes at once, next to the JSON and
+the `curl` command that gives it. The form comes from the types of your model, so models of your own
+have a page too: items with a `box` or a `polygon` are drawn on the image.
+
+The page loads nothing from other hosts and sends requests through the same API, with the same
+keys. `--no-playground` turns it off.
 
 ### API keys
 
@@ -305,7 +316,7 @@ curl localhost:8000/v1/detect -H "Authorization: Bearer <key>" -F file=@photo.jp
 Logged requests have the name of the client in `client`, never the key.
 
 > [!WARNING]
-> Keys protect only `/v1`: `/health`, `/metrics`, and `/docs` stay open. The server listens on
+> Keys protect only `/v1`: `/health`, `/metrics`, `/docs`, and `/playground` stay open. The server listens on
 > `127.0.0.1` by default and speaks plain HTTP, so put a proxy with TLS in front of it before
 > opening it to a network. A model file is code: serve only files you trust.
 
@@ -359,6 +370,7 @@ key, one request after another, and hands them over.
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
+| ✅ | Playground: try the served model in a browser |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
 | ⏳ | ONNX |
 | ⏳ | More OCR models, BERT, several GPUs |
@@ -375,7 +387,7 @@ src/anybatch/
   loading.py    model class and options from the command line
   bench.py      load generator
   cli.py        anybatch serve, anybatch bench
-  server/       HTTP API, API keys, logs, metrics
+  server/       HTTP API, API keys, logs, metrics, the playground
   context.py    per-request timings
   errors.py     errors a caller can handle
 client/         the anybatch-client package
