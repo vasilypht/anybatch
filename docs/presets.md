@@ -1,0 +1,173 @@
+# Presets
+
+A preset is a ready-made model. It returns what the library it is built on returns; the
+[integration tests](../tests/integration) compare the two, with several requests in a batch.
+
+| Preset | Serve | Endpoint |
+|---|---|---|
+| [`yolo`](#yolo) | `anybatch serve yolo11n.pt` | `/v1/detect`, `/v1/segment`, or `/v1/classify` |
+| [`easyocr`](#easyocr) | `anybatch serve easyocr --langs ru,en` | `/v1/ocr` |
+| [`timm`](#timm) | `anybatch serve timm --weights resnet50.a1_in1k` | `/v1/classify` |
+| [`sklearn`](#scikit-learn) | `anybatch serve model.joblib` | `/v1/classify` or `/v1/predict` |
+
+A file selects its preset by suffix: `.pt` is `yolo`; `.joblib`, `.pkl`, and `.pickle` are
+`sklearn`. The long form is the same: `anybatch serve yolo --weights yolo11n.pt`.
+
+Every preset is installed with [an extra of the same name](getting-started.md#install). The options
+below come on top of [those of the server](production.md#options). Responses show one entry of
+`data`; [the rest of the response](http-api.md#response) is the same for all models.
+
+`--device` is `auto` by default: the first GPU, or the CPU without one. Asking for a GPU that does
+not exist, such as `cuda:1`, is an error.
+
+> [!NOTE]
+> The presets have not been tested or measured on a GPU yet.
+
+JPEG files are decoded with OpenCV, which comes with `yolo` and `easyocr`. Without it, Pillow
+decodes the same pixels more slowly, and the server logs `opencv_not_available` at startup. Install
+`opencv-python-headless` to fix that.
+
+## YOLO
+
+Detection, instance segmentation, and classification with `.pt` weights of
+[ultralytics](https://github.com/ultralytics/ultralytics). The weights decide the task and with it
+the endpoint. Other tasks, such as pose, are rejected at startup.
+
+> [!IMPORTANT]
+> ultralytics is licensed under AGPL-3.0. Whoever serves YOLO models has to comply with that license
+> or buy a commercial one.
+
+| Option | Default | |
+|---|---|---|
+| `--weights` | from the file name | A `.pt` file, or a name ultralytics can download |
+| `--device` | `auto` | PyTorch device |
+| `--imgsz` | 640; 224 for classification | Longer side of the image given to the network |
+| `--half` | off | 16-bit floats, meant for GPUs |
+
+### Detection
+
+| Parameter | Default | |
+|---|---|---|
+| `conf` | 0.25 | Lowest score to return |
+| `iou` | 0.7 | Boxes of one class that overlap more than this are merged. No effect on models without NMS, such as YOLO26 |
+| `max_det` | 300 | Most detections per image, up to 3000 |
+| `classes` | all | Return only these class ids |
+
+```bash
+curl localhost:8000/v1/detect -F file=@photo.jpg -F 'classes=[0,5]'
+```
+
+In a form, write `classes` as a JSON list, also for a single class: `classes=[5]`.
+
+```json
+{
+  "index": 0, "object": "detection", "width": 810, "height": 1080,
+  "detections": [
+    {"label": "bus", "label_id": 5, "score": 0.9402, "box": [3.83, 229.36, 796.19, 728.41]}
+  ]
+}
+```
+
+`box` is `[x1, y1, x2, y2]` in pixels of the original image, after its EXIF rotation.
+
+### Segmentation
+
+Takes the parameters of detection and `mask_format`. Each detection also has a `mask`:
+
+| `mask_format` | `mask` | |
+|---|---|---|
+| `polygon` (default) | `{"format": "polygon", "points": [[[x, y], …], …]}` | One polygon per visible part. Compact and approximate: holes are filled |
+| `rle` | `{"format": "rle", "size": [height, width], "counts": […]}` | Exact. COCO's uncompressed run-length encoding, by columns |
+
+### Classification
+
+Takes `top_k`, 5 by default, and returns the best class with the runners-up under `top`:
+
+```json
+{
+  "index": 0, "object": "classification", "label": "minibus", "label_id": 654, "score": 0.571,
+  "top": [
+    {"label": "minibus", "label_id": 654, "score": 0.571},
+    {"label": "police_van", "label_id": 734, "score": 0.3375}
+  ]
+}
+```
+
+## EasyOCR
+
+Finds the lines of a page and reads them. Lines of all pages in flight are read together.
+
+| Option | Default | |
+|---|---|---|
+| `--langs` | `en` | [Language codes of EasyOCR](https://www.jaided.ai/easyocr/), such as `ru,en` |
+| `--device` | `auto` | PyTorch device |
+| `--model-dir` | `~/.EasyOCR` | Folder with the weights; missing ones are downloaded |
+| `--canvas-size` | 2560 | Pages with a longer side are shrunk to this for finding lines |
+
+| Parameter | Default | |
+|---|---|---|
+| `min_score` | 0 | Lowest score of a line to return |
+| `text_threshold` | 0.7 | How sure the detector must be that a region is text |
+| `low_text` | 0.4 | Lower values give larger boxes |
+| `link_threshold` | 0.4 | Confidence needed to join characters into one line |
+
+An entry of `data` has the whole `text` and its `lines` from top to bottom. `polygon` holds the four
+corners of a line, clockwise from the top left:
+
+```json
+{
+  "index": 0, "object": "ocr", "text": "TOTAL 12.50",
+  "lines": [
+    {"text": "TOTAL 12.50", "score": 0.8563791984381555, "polygon": [[37, 63], [281, 63], [281, 107], [37, 107]]}
+  ]
+}
+```
+
+## timm
+
+Image classifiers from [timm](https://github.com/huggingface/pytorch-image-models), with the
+preprocessing timm keeps for the weights.
+
+| Option | Default | |
+|---|---|---|
+| `--weights` | required | A name in timm, such as `resnet50.a1_in1k`, or `hf-hub:user/model` |
+| `--checkpoint` | none | File with fine-tuned weights; `--weights` then only names the architecture |
+| `--labels` | from the weights | Class names, `cat,dog`, or a `.txt` file with one per line. Required with `--checkpoint` |
+| `--device` | `auto` | PyTorch device |
+| `--half` | off | 16-bit floats, meant for GPUs |
+
+```bash
+anybatch serve timm --weights resnet50 --checkpoint best.pth --labels cat,dog
+```
+
+The parameter `top_k` and the response are those of [YOLO classification](#classification).
+
+## scikit-learn
+
+Any model with the scikit-learn interface, saved with joblib or pickle. Pipelines work, and so do the
+scikit-learn classes of XGBoost, LightGBM, and CatBoost, if those packages are installed. Classifiers
+are served at `/v1/classify`, everything else at `/v1/predict`.
+
+> [!WARNING]
+> Loading such a file runs code stored in it. Serve only files you trust.
+
+| Option | Default | |
+|---|---|---|
+| `--weights` | from the file name | The model file |
+| `--labels` | from the model | Class names of a classifier, in the order of its `classes_` |
+
+One input is a row: a list of values in the order of the training data. If the model was trained on a
+data frame, an object with the column names works too. `null` is a missing value.
+
+```bash
+curl localhost:8000/v1/classify -H "Content-Type: application/json" \
+  -d '{"input": [[5.1, 3.5, 1.4, 0.2], [6.2, 2.9, 4.3, 1.3]], "top_k": 1}'
+```
+
+A classifier answers as in [YOLO classification](#classification) and takes `top_k`. For a model
+without probabilities, such as `LinearSVC`, `score` is `null`. Other models take no parameters and
+return the prediction in `output`:
+
+```json
+{"index": 0, "object": "prediction", "output": 0.21625189892792174}
+```
