@@ -147,14 +147,15 @@ on the same server:
 
 | Model | 8 clients: library | anybatch | 32 clients: library | anybatch |
 |---|---:|---:|---:|---:|
-| `yolo11n.pt` | 173 | 384 | 176 | 579 (3.3x) |
+| `yolo11n.pt` | 173 | 530 | 176 | 683 (3.9x) |
 | `multilingual-e5-small` | 292 | 702 | 289 | 1308 (4.5x) |
 | DistilBERT classifier | 484 | 779 | 484 | 1421 (2.9x) |
 | EasyOCR | 8.5 | 15.9 | 8.9 | 16.4 (1.8x) |
 
 These are single runs of 10 seconds with 32-bit floats and `max_wait_ms` 5. The inputs were two photos,
 200 texts of 1 to 200 words, and three drawn pages. Two other services held 9 of the 16 GB of memory
-but were idle.
+but were idle. anybatch with `yolo11n.pt` was measured again after its code got faster, twice for 6
+seconds and without a wait. The table about waiting below is older.
 
 **Waiting for a batch** did not pay off there, so `yolo`, `timm`, `embeddings`, and `transformers` do not
 wait by default. Median latency of a single client, and requests per second of 32:
@@ -169,7 +170,7 @@ wait by default. Median latency of a single client, and requests per second of 3
 With 4 and 8 clients no wait was as fast or faster, up to run-to-run differences of about 10%. The
 texts differ from those of the first table, so the two tables cannot be compared.
 
-**16-bit floats** (`--half`) answered 1.2 times more requests with 32 clients for YOLO, 1.4 times more for
+**16-bit floats** (`--half`) answered 1.3 times more requests with 32 clients for YOLO, 1.4 times more for
 the embeddings, 2 times more for DistilBERT, and 1.15 times more for `resnet50`. The results hardly changed:
 
 | Model | Inputs | With 16-bit floats, against the library |
@@ -183,7 +184,7 @@ the embeddings, 2 times more for DistilBERT, and 1.15 times more for `resnet50`.
 
 **timm and ONNX.** Without batches `resnet50` answered 259 requests per second with 32 clients, and 538
 with them. `yolo11n.onnx` gained little from batches, 404 without them and 403 to 437 with them, so on a GPU serve
-the `.pt` file: 584. Its boxes were those of the library, except for 1 of 651.
+the `.pt` file: 683. Its boxes were those of the library, except for 1 of 651.
 
 **PaddleOCR** is slower with batches than without them, at any load. Pages per second for drawn English
 pages:

@@ -97,7 +97,7 @@ async def test_yolo_works_with_any_number_of_candidates() -> None:
     counts: list[int] = []
     suppress = model._suppress  # pyright: ignore[reportPrivateUsage]
     model._suppress = lambda raw, params: (  # pyright: ignore[reportPrivateUsage]
-        counts.append(raw.candidates.shape[-1]) or suppress(raw, params)
+        counts.append(len(raw.candidates)) or suppress(raw, params)
     )
     outputs = await run_together(
         model, [image.read_bytes()] * len(thresholds), [{"conf": conf} for conf in thresholds], "forward"
@@ -108,6 +108,30 @@ async def test_yolo_works_with_any_number_of_candidates() -> None:
         expected = reference.predict(PilImage.open(image), conf=conf, iou=0.7, device="cpu", verbose=False)[0]
         assert expected.boxes is not None
         assert [found["label_id"] for found in output["detections"]] == expected.boxes.cls.int().tolist()
+
+
+@pytest.mark.parametrize("weights", ["yolo11n.pt", "yolo26n.pt"])
+@pytest.mark.usefixtures("workdir")
+async def test_yolo_parameters_apply_to_their_own_request(weights: str) -> None:
+    image = ASSETS / "bus.jpg"
+    params: list[dict[str, object]] = [
+        {"conf": 0.01},
+        {"conf": 0.01, "iou": 0.2},
+        {"conf": 0.01, "classes": [5, 0]},
+        {"conf": 0.01, "classes": []},
+        {"conf": 0.01, "max_det": 3},
+        {"conf": 1.0},
+    ]
+    outputs = await run_together(
+        yolo_preset.create(weights, device="cpu"), [image.read_bytes()] * len(params), params, "forward"
+    )
+    reference = YOLO(weights)
+    for options, output in zip(params, outputs, strict=True):
+        expected = reference.predict(PilImage.open(image), device="cpu", verbose=False, **{"iou": 0.7, **options})[0]
+        assert expected.boxes is not None
+        assert [found["label_id"] for found in output["detections"]] == expected.boxes.cls.int().tolist()
+        found = np.array([found["box"] for found in output["detections"]]).reshape(-1, 4)
+        np.testing.assert_allclose(found, expected.boxes.xyxy, atol=0.05)
 
 
 @pytest.mark.usefixtures("workdir")

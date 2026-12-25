@@ -265,7 +265,7 @@ Batching pays off when the hardware runs 16 inputs together in much less time th
 |---|---:|---:|
 | Embeddings, `multilingual-e5-small` | 289 requests/s | **1308 requests/s** |
 | Text classifier, DistilBERT | 484 requests/s | **1421 requests/s** |
-| Detection, `yolo11n.pt` | 176 requests/s | **579 requests/s** |
+| Detection, `yolo11n.pt` | 176 requests/s | **683 requests/s** |
 
 | 32 clients, 4 CPU cores | Library called for each request | anybatch |
 |---|---:|---:|
