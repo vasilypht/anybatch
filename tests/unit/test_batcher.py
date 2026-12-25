@@ -287,3 +287,39 @@ async def test_timings_describe_the_request() -> None:
 def test_config_rejects_limits_that_would_hang(size: int, wait_ms: float) -> None:
     with pytest.raises(ValueError, match="must be"):
         _ = BatchConfig(max_batch_size=size, max_wait_ms=wait_ms)
+
+
+def background(name: str = "b") -> RequestContext:
+    return RequestContext(name, is_background=True)
+
+
+async def test_background_items_get_only_the_free_places() -> None:
+    stage = FakeStage(seconds=1.0)
+    async with running(stage, size=2, wait_ms=0) as batcher:
+        job = asyncio.create_task(batcher.map([f"job{index}" for index in range(6)], background()))
+        await asyncio.sleep(0.5)
+        _ = await asyncio.gather(*(batcher.map([item], request(item)) for item in "abc"), job)
+    assert stage.batches == [["job0", "job1"], ["a", "b"], ["c", "job2"], ["job3", "job4"], ["job5"]]
+
+
+async def test_background_batch_does_not_start_while_a_request_waits_for_others() -> None:
+    stage = FakeStage(seconds=1.0)
+    async with running(stage, size=2, wait_ms=10, key=len) as batcher:
+        waiting = asyncio.create_task(batcher.map(["a"], request()))
+        await asyncio.sleep(0)
+        _ = await asyncio.gather(batcher.map(["job1", "job2"], background()), waiting)
+    assert stage.batches == [["a"], ["job1", "job2"]]
+    assert stage.started_at == pytest.approx([0.010, 1.010])
+
+
+async def test_cancelled_background_items_leave_the_queue() -> None:
+    stage = FakeStage(seconds=1.0)
+    async with running(stage, size=1, wait_ms=0) as batcher:
+        first = asyncio.create_task(batcher.map(["a"], request()))
+        await asyncio.sleep(0.5)
+        job = asyncio.create_task(batcher.map(["job"], background()))
+        await asyncio.sleep(0)
+        _ = job.cancel()
+        _ = await first
+        assert await batcher.map(["b"], request()) == ["B"]
+    assert stage.batches == [["a"], ["b"]]
