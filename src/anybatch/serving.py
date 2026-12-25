@@ -199,6 +199,7 @@ def http_settings(config: ServerConfig, model_name: str) -> "ServerSettings":
         access_log_sample=config.access_log_sample,
         slow_request_seconds=config.slow_request_ms / 1000,
         jobs_per_minute=config.jobs_rpm,
+        docs=config.docs,
         playground=config.playground,
         playground_examples=find_examples(config.playground_examples),
     )

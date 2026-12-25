@@ -11,7 +11,9 @@ Before opening a server to a network:
 - Put a proxy with TLS in front of it. The server speaks plain HTTP and listens on `127.0.0.1` by
   default.
 - Set [API keys](#api-keys). Without them the API is open.
-- Keep `/health`, `/metrics`, `/docs`, and `/playground` internal. Keys protect only `/v1`.
+- Keep `/health` and `/metrics` internal. Keys protect only `/v1`.
+- Turn off `/docs` and `/playground` with `--no-docs` if clients do not need them; they are open to
+  everyone who can reach the server.
 - Serve only model files you trust. A model file is code.
 
 ## Options
@@ -33,7 +35,8 @@ Before opening a server to a network:
 | `--max-decoded` | 64, or two full batches if that is more | Decoded images in memory; the others wait compressed |
 | `--max-body-mb` | 64 | Largest request |
 | `--cpu-workers` | number of cores | Threads for decoding, preprocessing, and postprocessing |
-| `--no-playground` | | Turns off the page at `/playground` |
+| `--no-docs` | | Turns off `/docs`, `/redoc`, `/openapi.json`, and `/playground`, which is built from that document |
+| `--no-playground` | | Turns off only the page at `/playground` |
 | `--playground-examples` | none | Directory with [inputs to offer](getting-started.md#examples-on-the-page) on that page; readable without a key |
 | `--log-level` | `info` | `debug`, `info`, `warning`, or `error` |
 | `--log-format` | `json` | `json`, or `console` for people |

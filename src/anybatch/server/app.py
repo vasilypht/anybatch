@@ -75,8 +75,12 @@ class ServerSettings:
     jobs_per_minute : float | None
         Most inputs of background jobs to start per minute; ``None`` for no
         limit.
+    docs : bool
+        Whether to serve ``/docs``, ``/redoc``, ``/openapi.json``, and the
+        page at ``/playground``, which cannot work without the latter.
     playground : bool
-        Whether to serve the page for trying the model at ``/playground``.
+        Whether to serve the page for trying the model at ``/playground``;
+        has no effect without `docs`.
     playground_examples : Mapping[str, Path]
         Files to offer on that page as inputs, by name. Anyone who can open
         the page can read them.
@@ -88,6 +92,7 @@ class ServerSettings:
     access_log_sample: float = 0.01
     slow_request_seconds: float = 1.0
     jobs_per_minute: float | None = None
+    docs: bool = True
     playground: bool = True
     playground_examples: Mapping[str, Path] = field(default_factory=dict)
 
@@ -255,7 +260,12 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
         finally:
             await backend.stop()
 
-    app = _InferenceFirst(title=f"anybatch: {settings.model_name}", lifespan=lifespan)
+    app = _InferenceFirst(
+        title=f"anybatch: {settings.model_name}",
+        lifespan=lifespan,
+        # Without this path FastAPI serves neither /docs nor /redoc.
+        openapi_url="/openapi.json" if settings.docs else None,
+    )
     app.add_middleware(_BodyLimit, max_bytes=settings.max_body_bytes)
 
     @app.exception_handler(HTTPException)
@@ -461,7 +471,8 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
     app.inference = (path, _BodyLimit(handle_inference, settings.max_body_bytes))
     # The route documents the endpoint and answers other methods with 405.
     app.add_api_route(path, infer, methods=["POST"], tags=["inference"], response_class=Response)
-    if settings.playground:
+    # The page builds its form from /openapi.json.
+    if settings.docs and settings.playground:
         add_playground(app, settings.playground_examples)
 
     async def find_job(request: Request, job_id: str) -> tuple[JobService, Job]:

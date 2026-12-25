@@ -10,8 +10,8 @@ replacement for it.
 | `GET /v1/models` | The served model, with its `task` |
 | `GET /health` | 200 while requests are accepted, 503 while the server stops |
 | `GET /metrics` | [Prometheus metrics](production.md#metrics) |
-| `GET /docs`, `GET /openapi.json` | Documentation generated from the types of the model |
-| `GET /playground` | A page for trying the model in a browser |
+| `GET /docs`, `GET /redoc`, `GET /openapi.json` | Documentation generated from the types of the model; off with `--no-docs` |
+| `GET /playground` | A page for trying the model in a browser; off with `--no-docs` or `--no-playground` |
 
 ## Request
 

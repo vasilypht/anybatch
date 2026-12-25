@@ -114,6 +114,10 @@ class AppOptions(TypedDict, total=False):
         requests are always logged.
     slow_request_ms : float
         Requests at least this long count as slow.
+    docs : bool
+        Whether to serve the documentation at ``/docs`` and ``/redoc``, its
+        source ``/openapi.json``, and ``/playground``, which is built from the
+        same document. If false, `playground` has no effect.
     playground : bool
         Whether to serve the page for trying the model at ``/playground``.
     playground_examples : str | PathLike[str]
@@ -140,6 +144,7 @@ class AppOptions(TypedDict, total=False):
     jobs_rpm: float
     access_log_sample: float
     slow_request_ms: float
+    docs: bool
     playground: bool
     playground_examples: str | PathLike[str]
 
@@ -220,6 +225,7 @@ class ServerConfig(BaseModel):
     log_format: LogFormat = LogFormat.JSON
     access_log_sample: float = Field(default=0.01, ge=0, le=1)
     slow_request_ms: float = Field(default=1000, ge=0)
+    docs: bool = True
     playground: bool = True
     playground_examples: Path | None = None
 
