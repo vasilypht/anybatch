@@ -14,6 +14,7 @@ import structlog
 from fastapi import FastAPI
 
 import anybatch as ab
+from anybatch.config import ConfigError
 
 pytestmark = pytest.mark.anyio
 
@@ -113,6 +114,38 @@ async def test_playground_can_be_turned_off() -> None:
     app = ab.create_app(Upper(), playground=False)
     async with app.router.lifespan_context(app), client_of(app) as client:
         assert (await client.get("/playground")).status_code == 404
+
+
+async def test_playground_offers_the_files_of_a_directory_and_no_others(tmp_path: Path) -> None:
+    examples = tmp_path / "examples"
+    (examples / "nested").mkdir(parents=True)
+    _ = (tmp_path / "secret.txt").write_text("secret")
+    _ = (examples / ".hidden").write_text("hidden")
+    _ = (examples / "short text.txt").write_text("hello")
+    _ = (examples / "page.html").write_text("<script>alert(1)</script>")
+    app = ab.create_app(Upper(), api_key="key", playground_examples=examples)
+    async with app.router.lifespan_context(app), client_of(app) as client:
+        names = (await client.get("/playground/examples")).json()["data"]
+        text = await client.get("/playground/examples/short%20text.txt")
+        page = await client.get("/playground/examples/page.html")
+        others = [
+            await client.get(f"/playground/examples/{name}")
+            for name in (".hidden", "nested", "..%2Fsecret.txt", "%2E%2E/secret.txt")
+        ]
+    assert names == ["page.html", "short text.txt"]
+    assert text.text == "hello"
+    assert page.headers["content-disposition"].startswith("attachment")
+    assert "default-src 'none'" in page.headers["content-security-policy"]
+    assert {response.status_code for response in others} == {404}
+
+
+def test_wrong_directory_of_examples_stops_the_start(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="not a readable directory"):
+        _ = ab.create_app(Upper(), playground_examples=tmp_path / "missing")
+    for number in range(51):
+        (tmp_path / f"{number}.txt").touch()
+    with pytest.raises(ConfigError, match="has 51 files"):
+        _ = ab.create_app(Upper(), playground_examples=tmp_path)
 
 
 async def test_mounted_app_without_its_lifespan_answers_503() -> None:

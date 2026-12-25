@@ -34,6 +34,7 @@ Before opening a server to a network:
 | `--max-body-mb` | 64 | Largest request |
 | `--cpu-workers` | number of cores | Threads for decoding, preprocessing, and postprocessing |
 | `--no-playground` | | Turns off the page at `/playground` |
+| `--playground-examples` | none | Directory with [inputs to offer](getting-started.md#examples-on-the-page) on that page; readable without a key |
 | `--log-level` | `info` | `debug`, `info`, `warning`, or `error` |
 | `--log-format` | `json` | `json`, or `console` for people |
 | `--access-log-sample` | 0.01 | Share of successful requests to log |

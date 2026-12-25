@@ -87,6 +87,25 @@ Open <http://localhost:8000/playground>, choose or paste an image, and move the 
 draws boxes, masks, and text on the image and shows the JSON and the `curl` command behind it. It
 works for [your own models](writing-models.md) too: items with a `box` or a `polygon` are drawn.
 
+- **Compare** runs the model twice and shows both results side by side, such as
+  `conf=0.25` and `conf=0.5`.
+- **Classes, labels, masks, and zoom** are switched above and beside the image. Zoom with the buttons
+  or with Ctrl and the wheel, and drag to move. *Download image* saves what you see in full size.
+- **curl** and **Python** show the request as code to paste. The key is read from `ANYBATCH_API_KEY`.
+- **Copy link** gives an address with the current parameters. The input and the key are not in it.
+
+### Examples on the page
+
+Let visitors try the model without a file of their own:
+
+```bash
+anybatch serve yolo11n.pt --playground-examples samples/
+```
+
+Every file in the directory, up to 50, becomes a button. For models that take text, a `.txt` file is one
+input; for tables and other JSON, a `.json` file is what goes into `input`. Anyone who can open the
+page can read these files, even if the server has API keys.
+
 <http://localhost:8000/docs> describes all endpoints and the parameters of the served model.
 
 ## Try it without weights

@@ -190,6 +190,7 @@ def http_settings(config: ServerConfig, model_name: str) -> "ServerSettings":
         Settings of the HTTP layer. Reads the file with the API keys.
     """
     from anybatch.server.app import ServerSettings
+    from anybatch.server.playground import find_examples
 
     return ServerSettings(
         model_name=model_name,
@@ -199,6 +200,7 @@ def http_settings(config: ServerConfig, model_name: str) -> "ServerSettings":
         slow_request_seconds=config.slow_request_ms / 1000,
         jobs_per_minute=config.jobs_rpm,
         playground=config.playground,
+        playground_examples=find_examples(config.playground_examples),
     )
 
 

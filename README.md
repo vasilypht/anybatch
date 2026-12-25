@@ -501,6 +501,9 @@ image, move the thresholds, and see boxes, masks, text, or classes at once, next
 the `curl` command that gives it. The form comes from the types of your model, so models of your own
 have a page too: items with a `box` or a `polygon` are drawn on the image.
 
+Two settings can be compared side by side, and the page writes the request as `curl` and as Python.
+`--playground-examples samples/` offers files of a directory as inputs, for visitors without one.
+
 The page loads nothing from other hosts and sends requests through the same API, with the same
 keys. `--no-playground` turns it off.
 

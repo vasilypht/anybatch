@@ -358,7 +358,11 @@ async def test_playground_is_served_without_a_key_and_loads_only_its_own_files(c
         page = await client.get("/playground")
         links = re.findall(r'(?:src|href)="(playground/[^"]+)"', page.text)
         files = [await client.get(f"/{link}") for link in links]
+        imports = re.findall(r'^import .* from "\./(.+)";$', files[-1].text, re.MULTILINE)
+        modules = [await client.get(f"/playground/{name}") for name in imports]
         schema = (await client.get("/openapi.json")).json()
+    assert len(modules) == 3
+    assert {module.headers["content-type"].partition(";")[0] for module in modules} == {"text/javascript"}
     assert page.headers["content-type"].startswith("text/html")
     assert "default-src 'none'" in page.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in page.headers["content-security-policy"]

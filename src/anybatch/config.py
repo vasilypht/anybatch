@@ -116,6 +116,10 @@ class AppOptions(TypedDict, total=False):
         Requests at least this long count as slow.
     playground : bool
         Whether to serve the page for trying the model at ``/playground``.
+    playground_examples : str | PathLike[str]
+        Directory with inputs to offer on that page: images, or ``.txt`` and
+        ``.json`` files with one input each. Its files are readable without
+        an API key.
     """
 
     config: str | PathLike[str]
@@ -137,6 +141,7 @@ class AppOptions(TypedDict, total=False):
     access_log_sample: float
     slow_request_ms: float
     playground: bool
+    playground_examples: str | PathLike[str]
 
 
 class ServeOptions(AppOptions, total=False):
@@ -216,6 +221,7 @@ class ServerConfig(BaseModel):
     access_log_sample: float = Field(default=0.01, ge=0, le=1)
     slow_request_ms: float = Field(default=1000, ge=0)
     playground: bool = True
+    playground_examples: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,7 +12,8 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import override
 
 import structlog
@@ -76,6 +77,9 @@ class ServerSettings:
         limit.
     playground : bool
         Whether to serve the page for trying the model at ``/playground``.
+    playground_examples : Mapping[str, Path]
+        Files to offer on that page as inputs, by name. Anyone who can open
+        the page can read them.
     """
 
     model_name: str
@@ -85,6 +89,7 @@ class ServerSettings:
     slow_request_seconds: float = 1.0
     jobs_per_minute: float | None = None
     playground: bool = True
+    playground_examples: Mapping[str, Path] = field(default_factory=dict)
 
 
 class _BodyLimit:
@@ -457,7 +462,7 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
     # The route documents the endpoint and answers other methods with 405.
     app.add_api_route(path, infer, methods=["POST"], tags=["inference"], response_class=Response)
     if settings.playground:
-        add_playground(app)
+        add_playground(app, settings.playground_examples)
 
     async def find_job(request: Request, job_id: str) -> tuple[JobService, Job]:
         """Look up the job a client asks about.
