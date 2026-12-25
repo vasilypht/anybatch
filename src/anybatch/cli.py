@@ -19,6 +19,7 @@ from anybatch.errors import AnyBatchError
 from anybatch.loading import ModelLoadError, create_model, parse_options, resolve_model
 from anybatch.model import Model
 from anybatch.server.app import ServerSettings, create_app
+from anybatch.server.auth import Authenticator, KeyFile, SharedKey
 from anybatch.server.logs import LogFormat, LogLevel, configure_logging
 from anybatch.server.metrics import ServerMetrics
 
@@ -50,6 +51,14 @@ def serve(
     served_model_name: Annotated[str | None, typer.Option(help="Name in the API. Default: from the model.")] = None,
     api_key: Annotated[
         str | None, typer.Option(envvar="ANYBATCH_API_KEY", help="Require this key for /v1.", show_envvar=True)
+    ] = None,
+    api_keys_file: Annotated[
+        Path | None,
+        typer.Option(
+            envvar="ANYBATCH_API_KEYS_FILE",
+            help="Instead of --api-key: a key for each client, one 'name: key' per line. Edits apply at once.",
+            show_envvar=True,
+        ),
     ] = None,
     max_batch_size: Annotated[
         list[str] | None, typer.Option(help="N for all stages or STAGE=N for one; repeatable.")
@@ -89,7 +98,7 @@ def serve(
         )
         settings = ServerSettings(
             model_name=served_model_name or target.name,
-            api_key=api_key,
+            authenticator=_authenticator(api_key, api_keys_file),
             max_body_bytes=max_body_mb * 1024 * 1024,
             access_log_sample=access_log_sample,
             slow_request_seconds=slow_request_ms / 1000,
@@ -243,6 +252,41 @@ def _split_param(value: str) -> tuple[str, str]:
     if not separator:
         raise ValueError(f"--param {value}: expected name=value.")
     return name, text
+
+
+def _authenticator(api_key: str | None, api_keys_file: Path | None) -> Authenticator | None:
+    """Choose how requests are authenticated.
+
+    Parameters
+    ----------
+    api_key : str | None
+        Value of ``--api-key``.
+    api_keys_file : Path | None
+        Value of ``--api-keys-file``.
+
+    Returns
+    -------
+    Authenticator | None
+        ``None`` if neither is set: the API is open.
+
+    Raises
+    ------
+    ValueError
+        If both are set or the key is empty.
+    """
+    if api_keys_file is not None:
+        if api_key is not None:
+            # Otherwise a forgotten ANYBATCH_API_KEY would keep working after
+            # its owner is removed from the file.
+            raise ValueError(
+                "--api-key (ANYBATCH_API_KEY) and --api-keys-file exclude each other; move the key into the file."
+            )
+        return KeyFile(api_keys_file)
+    if api_key is None:
+        return None
+    if not api_key:
+        raise ValueError("--api-key is empty; give a key, or leave the option out for an open API.")
+    return SharedKey(api_key)
 
 
 def _batch_configs(model: Model[object], sizes: list[str], waits: list[str]) -> dict[str, BatchConfig]:

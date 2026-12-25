@@ -1,14 +1,18 @@
 """What clients may send and how it reaches the model."""
 
 import base64
+import importlib
 import io
+from collections.abc import Generator
+from types import ModuleType
 
 import numpy as np
 import pytest
 from PIL import Image as PilImage
+from structlog.testing import capture_logs
 
-from anybatch import Image, InvalidInputError
-from anybatch.inputs import ImageDecoder, build_parser
+from anybatch import Engine, Image, InvalidInputError, Model, batched
+from anybatch.inputs import ImageDecoder, _find_opencv, build_parser  # pyright: ignore[reportPrivateUsage]
 
 
 def image_file(image: PilImage.Image, file_format: str = "PNG", **options: object) -> bytes:
@@ -97,3 +101,56 @@ def test_wrong_type_is_explained_without_quoting_the_value() -> None:
     with pytest.raises(InvalidInputError, match="valid number") as caught:
         _ = build_parser(list[float]).parse([1, "secret"])
     assert "secret" not in str(caught.value)
+
+
+@pytest.fixture
+def no_opencv(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Make the import of OpenCV fail as it does in an image without libGL."""
+    real_import = importlib.import_module
+
+    def import_module(name: str, package: str | None = None) -> ModuleType:
+        if name == "cv2":
+            raise ImportError("libGL.so.1: cannot open shared object file")
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", import_module)
+    _find_opencv.cache_clear()
+    yield
+    _find_opencv.cache_clear()
+
+
+@pytest.mark.usefixtures("no_opencv")
+def test_jpeg_is_read_without_opencv() -> None:
+    pixels = ImageDecoder().decode(image_file(PilImage.new("RGB", (40, 20), (255, 0, 0)), "JPEG"))
+    assert isinstance(pixels, np.ndarray)
+    assert pixels.shape == (20, 40, 3)
+    assert pixels.flags.writeable
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("no_opencv")
+async def test_missing_opencv_is_reported_once_and_only_for_images() -> None:
+    class Brightness(Model[Image]):
+        task = "predict"
+
+        @batched(max_wait_ms=0)
+        def forward(self, images: list[Image]) -> list[float]:
+            return [float(image.mean()) for image in images]
+
+    class Echo(Model[str]):
+        task = "predict"
+
+        @batched(max_wait_ms=0)
+        def forward(self, texts: list[str]) -> list[str]:
+            return texts
+
+    data = image_file(PilImage.new("RGB", (4, 2)), "JPEG")
+    with capture_logs() as logs:
+        async with Engine(Brightness()) as engine:
+            _ = await engine.infer_many([data, data, data])
+        async with Engine(Echo()) as engine:
+            _ = await engine.infer("a")
+    (warning,) = [entry for entry in logs if entry["event"] == "opencv_not_available"]
+    assert warning["log_level"] == "warning"
+    assert "libGL" in warning["reason"]
+    assert "slower" in warning["hint"]

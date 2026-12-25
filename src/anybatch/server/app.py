@@ -7,7 +7,6 @@ generated from the model's types.
 """
 
 import asyncio
-import hmac
 import random
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
@@ -34,6 +33,7 @@ from anybatch.errors import (
     RequestTimeoutError,
 )
 from anybatch.model import InputT, ParamsT
+from anybatch.server.auth import Authenticator
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.requests import RESERVED_FIELDS, read_request
 
@@ -64,8 +64,9 @@ class ServerSettings:
     ----------
     model_name : str
         Name clients use for the model.
-    api_key : str | None
-        Key required for ``/v1``; ``None`` leaves the API open.
+    authenticator : Authenticator | None
+        Checks the API key of requests to ``/v1``; ``None`` leaves the API
+        open.
     max_body_bytes : int
         Larger requests are rejected with 413.
     access_log_sample : float
@@ -76,7 +77,7 @@ class ServerSettings:
     """
 
     model_name: str
-    api_key: str | None = None
+    authenticator: Authenticator | None = None
     max_body_bytes: int = 64 * 1024 * 1024
     access_log_sample: float = 0.01
     slow_request_seconds: float = 1.0
@@ -274,7 +275,7 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
         Response
             A list with one model.
         """
-        if not _is_authorized(request, settings.api_key):
+        if settings.authenticator is not None and _identify(request, settings.authenticator) is None:
             return _error_response(401, "Invalid API key.")
         entry = {
             "id": settings.model_name,
@@ -301,10 +302,13 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
         began = time.monotonic()
         record = engine.new_request()
         inputs = 0
+        client: str | None = None
         failure: Exception | None = None
         try:
-            if not _is_authorized(request, settings.api_key):
-                raise HTTPException(401, "Invalid API key.")
+            if settings.authenticator is not None:
+                client = _identify(request, settings.authenticator)
+                if client is None:
+                    raise HTTPException(401, "Invalid API key.")
             parsed = await read_request(request, engine.parser)
             inputs = len(parsed.inputs)
             if parsed.model not in (None, settings.model_name):
@@ -339,16 +343,25 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
             # details are in the log.
             failure = exc
             response = _error_response(500, f"The model failed; request id {record.request_id}.")
-        _report(record, response.status_code, inputs, time.monotonic() - began, failure)
+        _report(record, client, response.status_code, inputs, time.monotonic() - began, failure)
         return response
 
-    def _report(record: RequestContext, status: int, inputs: int, seconds: float, failure: Exception | None) -> None:
+    def _report(
+        record: RequestContext,
+        client: str | None,
+        status: int,
+        inputs: int,
+        seconds: float,
+        failure: Exception | None,
+    ) -> None:
         """Count a finished request and log it unless it is routine.
 
         Parameters
         ----------
         record : RequestContext
             Timings of the request.
+        client : str | None
+            Name of the client; ``None`` if the API is open or the key wrong.
         status : int
             HTTP status sent.
         inputs : int
@@ -372,6 +385,8 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
             "inputs": inputs,
             **_timings(record, seconds),
         }
+        if client is not None:
+            fields["client"] = client
         if status == 500:
             _logger.error("request_failed", exc_info=failure, **fields)
         elif status in (429, 503, 504):
@@ -415,6 +430,11 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
             for part in (params, one_input):
                 definitions.update(part.pop("$defs", {}))
             schema["paths"][path]["post"]["requestBody"] = _request_body(settings.model_name, one_input, params)
+            if settings.authenticator is not None:
+                # Adds the "Authorize" button to /docs.
+                schema["components"]["securitySchemes"] = {"api_key": {"type": "http", "scheme": "bearer"}}
+                for item, method in ((path, "post"), ("/v1/models", "get")):
+                    schema["paths"][item][method]["security"] = [{"api_key": []}]
             app.openapi_schema = schema
         return app.openapi_schema
 
@@ -472,25 +492,22 @@ async def _unless_disconnected[T](request: Request, work: Awaitable[T]) -> T | N
         _ = await asyncio.gather(working, watching, return_exceptions=True)
 
 
-def _is_authorized(request: Request, api_key: str | None) -> bool:
-    """Check the ``Authorization: Bearer`` header.
+def _identify(request: Request, authenticator: Authenticator) -> str | None:
+    """Find out who sent a request.
 
     Parameters
     ----------
     request : Request
         Incoming request.
-    api_key : str | None
-        Expected key; ``None`` accepts everyone.
+    authenticator : Authenticator
+        Checks the key.
 
     Returns
     -------
-    bool
-        Whether the request may proceed.
+    str | None
+        Name of the client, or ``None`` if the key is missing or wrong.
     """
-    if api_key is None:
-        return True
-    expected = f"Bearer {api_key}".encode()
-    return hmac.compare_digest(request.headers.get("authorization", "").encode(), expected)
+    return authenticator.identify(request.headers.get("authorization", ""))
 
 
 def _data_entry(index: int, task: str, output: object) -> dict[str, object]:
