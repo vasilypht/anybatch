@@ -230,7 +230,67 @@ anybatch serve detector.py --weights best.pt --langs ru,en --half
 Lists are separated by commas, `--half` means true, and `--no-half` means false. A missing or unknown
 option is an error at startup.
 
-## Use it from Python
+The same options can come from variables, `ANYBATCH_MODEL_WEIGHTS=best.pt`, or from `options` in a
+[YAML file](production.md#configuration).
+
+If there are many options, or they need limits, declare them in a class. It is a pydantic model, so
+limits, validators, and nested models work:
+
+```python
+from pathlib import Path
+
+from pydantic import Field
+
+
+class DetectorConfig(ab.Config):
+    weights: Path
+    langs: list[str] = ["en"]
+    min_score: float = Field(default=0.3, ge=0, le=1)
+
+
+class Detector(ab.Model):
+    task = "detect"
+
+    def __init__(self, config: DetectorConfig) -> None:
+        self.config = config
+```
+
+Each field is an option: `--min-score 0.5` or `ANYBATCH_MODEL_MIN_SCORE=0.5`. `Config` is set once, when
+the server starts; [`Params`](#request-parameters) come with every request.
+
+## Serve it from Python
+
+`ab.serve` starts the same server as `anybatch serve`:
+
+```python
+if __name__ == "__main__":
+    ab.serve(Ocr, port=8000)
+```
+
+Pass the class: the server creates the model, with options from variables and YAML. `Ocr(...)` works
+too, but keeps the options you gave it in code.
+
+`ab.create_app` returns a FastAPI application instead. Run it with any ASGI server, such as
+`uvicorn my_model:app`, add routes of your own, or mount it in an application you already have:
+
+```python
+from fastapi import FastAPI
+
+app = ab.create_app(Ocr)
+
+site = FastAPI(lifespan=app.router.lifespan_context)
+site.mount("/ocr", app)  # POST /ocr/v1/ocr
+```
+
+The lifespan loads the model. A mounted application does not get it by itself, and without it
+requests are answered with 503.
+
+Arguments have the names of the [options](production.md#options) with underscores, such as
+`max_pending=512` or `max_batch_size={"recognize": 64}`. They are defaults: YAML and variables
+[override them](production.md#configuration). `create_app` does not take the host, the port, and the
+settings of logging, which belong to your application.
+
+## Use it without a server
 
 The engine works without a server, for example in a script or a test:
 

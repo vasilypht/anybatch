@@ -288,7 +288,43 @@ The types can also go in brackets, `class Ocr(ab.Model[ab.Image, OcrParams])`. T
 you call `engine.infer(...)` from your own code and want a type checker to check the input. If the
 brackets and the signatures contradict each other, the model does not start.
 
-**From Python**, without a server:
+### Running it
+
+Say the class `Iris` from above is in `my_model.py`. Add two lines and run the file:
+
+```python
+if __name__ == "__main__":
+    ab.serve(Iris, port=8000)  # python my_model.py
+```
+
+You get the whole server: `POST /v1/classify`, batching, metrics, `/docs`, and the
+[playground](#playground). The command line does the same without those lines:
+`anybatch serve my_model.py:Iris`.
+
+**As a FastAPI app**, to run it with any ASGI server or to add routes of your own:
+
+```python
+app = ab.create_app(Iris)  # uvicorn my_model:app
+
+
+@app.get("/version")
+def version() -> str:
+    return "2026-12"
+```
+
+**Inside an application you already have**, mount it. Pass the lifespan on, because it is what
+loads the model; without it requests get 503:
+
+```python
+iris = ab.create_app(Iris)
+site = FastAPI(lifespan=iris.router.lifespan_context)
+site.mount("/iris", iris)  # POST /iris/v1/classify
+```
+
+With `create_app`, logging is up to your application. Keep one worker process per GPU: each worker
+loads its own copy of the model.
+
+**Without a server**, call the engine:
 
 ```python
 async with ab.Engine(Ocr(), max_pending=256, timeout_seconds=30) as engine:
@@ -309,6 +345,44 @@ anybatch serve my_model.py:Ocr --port 8000 \
 
 Options the server does not know go to the `__init__` of your model, converted by its type
 annotations. `anybatch serve --help` lists the server's own.
+
+### Configuration
+
+Every setting can be changed without touching the code or the image. The stronger place wins:
+
+```
+arguments of ab.serve  <  YAML file  <  ANYBATCH_* variables  <  command line
+```
+
+```bash
+ANYBATCH_PORT=9000 ANYBATCH_MODEL_WEIGHTS=/models/best.pt python my_model.py
+```
+
+```yaml
+# anybatch serve --config config.yaml, or ANYBATCH_CONFIG=config.yaml
+model: my_model.py:Ocr
+max_pending: 512
+stages:
+  recognize: {max_batch_size: 64, max_wait_ms: 5}
+options: # of the model
+  weights: /models/best.pt
+```
+
+Give your model settings of its own with a pydantic class. They are checked before it loads:
+
+```python
+class OcrConfig(ab.Config):
+    weights: Path
+    min_score: float = Field(default=0.3, ge=0, le=1)  # ANYBATCH_MODEL_MIN_SCORE, --min-score
+
+
+class Ocr(ab.Model):
+    def __init__(self, config: OcrConfig) -> None: ...
+```
+
+Names and rules are in [Running in production](docs/production.md#configuration).
+
+### Endpoints
 
 | Endpoint | |
 |---|---|
@@ -482,6 +556,8 @@ src/anybatch/
   engine.py     threads, admission, timeouts, shutdown
   inputs.py     decoding and checking of inputs, ab.Image
   presets/      YOLO, EasyOCR, PaddleOCR, timm, scikit-learn, ONNX
+  serving.py    ab.serve and ab.create_app
+  config.py     settings from code, YAML, variables, and the command line
   loading.py    model class and options from the command line
   bench.py      load generator
   cli.py        anybatch serve, anybatch bench

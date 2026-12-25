@@ -16,6 +16,7 @@ dependencies = [
     "prometheus-client>=0.21",
     "pydantic>=2.10",
     "python-multipart>=0.0.18",
+    "pyyaml>=6.0",
     "rich>=13.9",
     "structlog>=24.4",
     "typer>=0.15",
