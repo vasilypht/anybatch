@@ -34,6 +34,9 @@ sklearn = [
     "pandas>=2.2",
     "scikit-learn>=1.6",
 ]
+onnx = [
+    "onnxruntime>=1.21",
+]
 
 [project.scripts]
 anybatch = "anybatch.cli:app"
@@ -58,10 +61,12 @@ dev = [
     "anybatch-client",
     "anyio>=4.6",
     "httpx>=0.28",
+    "onnx>=1.17",
     "pydoclint>=0.6",
     "pyright>=1.1.390",
     "pytest>=8.3",
     "ruff>=0.9",
+    "skl2onnx>=1.18",
 ]
 
 [tool.ruff]
@@ -131,4 +136,8 @@ markers = [
 xfail_strict = true
 # Warnings fail tests. Ignore a specific third-party warning here, with the
 # reason in a comment, rather than turning this off.
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    # skl2onnx, used only by the tests, imports a module that scikit-learn no longer needs.
+    "ignore:Since version 1.10, it is not needed to import enable_iterative_imputer:UserWarning",
+]
