@@ -123,7 +123,7 @@ anybatch serve easyocr --max-batch-size recognize=128 --max-batch-size detect=2 
 |---|---|---|
 | `yolo` | `forward` 16; 32 for classification | 0 |
 | `easyocr` | `detect` 4, `recognize` 64 | 5 |
-| `paddleocr` | `detect` 4, `orient` 64, `recognize` 32 | 5 |
+| `paddleocr` | `detect`, `orient`, `recognize` 1: [batches were slower](#on-a-gpu) | 0 |
 | `timm` | `forward` 32 | 0 |
 | `embeddings`, `transformers` | `forward` 32 texts of similar length | 0 |
 | `sklearn` | `forward` 1024 | 0 |
@@ -191,11 +191,11 @@ pages:
 | | 1 client | 4 clients | 8 clients | 32 clients |
 |---|---:|---:|---:|---:|
 | RapidOCR called for each request | 9.5 | 12.2 | 11.5 | 10.8 |
-| anybatch, default batches | 10.8 | 13.5 | 15.8 | 15.8 |
-| anybatch, `--max-batch-size 1 --max-wait-ms 0` | 16.7 | 23.2 | 23.3 | 22.0 (2.0x) |
+| anybatch, batches of up to 4 pages, 32 lines to read, and a 5 ms wait | 10.8 | 13.5 | 15.8 | 15.8 |
+| anybatch without batches, the default | 16.7 | 23.2 | 23.3 | 22.0 (2.0x) |
 
-So on a GPU, start it with `--max-batch-size 1 --max-wait-ms 0`. The text of 12 such pages was the same on
-the GPU, with and without batches, as on a CPU. Russian has not been compared on a GPU.
+So the preset does not batch by default; `--max-batch-size` turns batches on. The text of 12 such pages was
+the same on the GPU, with and without batches, as on a CPU. Russian has not been compared on a GPU.
 
 **A process of its own for the engine** brought 12% to 16% for the texts with two API servers and 32 or 64
 clients, and nothing beyond noise for YOLO with 32.

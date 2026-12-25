@@ -7,8 +7,10 @@
 
 The networks were trained by PaddlePaddle. The package ``rapidocr`` converts
 them to ONNX and prepares their inputs, so PaddlePaddle is not needed.
-``RapidOCR`` itself reads the lines of one page at a time; here the lines of
-all pages in flight share batches.
+
+By default every stage takes one item at a time: ONNX Runtime was slower with
+batches on a GPU, and no faster on a CPU. With ``--max-batch-size``, the lines
+of all pages in flight share batches.
 
 The recognizer needs lines of equal width. ``RapidOCR`` pads a line to the
 widest of its neighbors, so its score depends on them. Here the width is
@@ -207,7 +209,7 @@ class PaddleOcr(Model[Image, OcrParams]):
         _ = self.orient.direct([np.zeros(self._classifier.cls_image_shape, dtype=np.float32)])
         _ = self.recognize.direct([self._prepare_line(np.zeros((48, 320, 3), dtype=np.uint8))])
 
-    @batched(max_batch_size=4, max_wait_ms=5, key=_shape)
+    @batched(max_batch_size=1, max_wait_ms=0, key=_shape)
     def detect(self, pages: list[npt.NDArray[np.float32]]) -> list[npt.NDArray[np.float32]]:
         """Find text on pages of one shape.
 
@@ -224,7 +226,7 @@ class PaddleOcr(Model[Image, OcrParams]):
         """
         return list(self._detect(np.stack(pages)))
 
-    @batched(max_batch_size=64, max_wait_ms=5)
+    @batched(max_batch_size=1, max_wait_ms=0)
     def orient(self, lines: list[npt.NDArray[np.float32]]) -> list[bool]:
         """Tell which lines are upside down.
 
@@ -241,7 +243,7 @@ class PaddleOcr(Model[Image, OcrParams]):
         results = self._classifier.postprocess_op(self._orient(np.stack(lines)))
         return ["180" in label and score > self._classifier.cls_thresh for label, score in results]
 
-    @batched(max_batch_size=32, max_wait_ms=5, key=_shape)
+    @batched(max_batch_size=1, max_wait_ms=0, key=_shape)
     def recognize(
         self, lines: list[npt.NDArray[np.float32]]
     ) -> list[tuple[npt.NDArray[np.int64], npt.NDArray[np.float32]]]:

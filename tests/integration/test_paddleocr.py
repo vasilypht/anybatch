@@ -18,11 +18,14 @@ from PIL import Image as PilImage
 from PIL import ImageDraw, ImageFont
 from rapidocr import ModelType, OCRVersion, RapidOCR
 
-from anybatch import Engine, InvalidInputError
+from anybatch import BatchConfig, Engine, InvalidInputError
 from anybatch.presets import PresetError
 from anybatch.presets import paddleocr as paddleocr_preset
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
+
+# The preset takes one item at a time by default; results must not change with batches.
+BATCHES = {"detect": BatchConfig(4, 5), "orient": BatchConfig(64, 5), "recognize": BatchConfig(32, 5)}
 
 
 @pytest.fixture
@@ -61,7 +64,7 @@ async def test_matches_rapidocr() -> None:
         page(["A very wide strip"], size=(1200, 90)),
         page(["Shrunk before detection"], size=(2600, 1300)),
     ]
-    async with Engine(paddleocr_preset.create("en", device="cpu")) as engine:
+    async with Engine(paddleocr_preset.create("en", device="cpu"), batch_configs=BATCHES) as engine:
         records = [engine.new_request() for _ in pages * 2]
         results = await asyncio.gather(
             *(
@@ -106,7 +109,7 @@ async def test_reads_russian_like_rapidocr() -> None:
 
 async def test_line_does_not_depend_on_its_batch() -> None:
     first, second = page(["Invoice 2041", "Total: 1250.00"]), page(["Thank you for your order", "Row 5"])
-    async with Engine(paddleocr_preset.create(device="cpu")) as engine:
+    async with Engine(paddleocr_preset.create(device="cpu"), batch_configs=BATCHES) as engine:
         alone = await engine.infer(encode(first))
         together = await engine.infer_many([encode(image) for image in (second, first, second)])
     np.testing.assert_equal(together[1]["lines"], alone.output["lines"])
