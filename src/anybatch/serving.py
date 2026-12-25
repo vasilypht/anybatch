@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Unpack
 
 import structlog
 
+from anybatch.banner import print_server_banner
 from anybatch.config import (
     AppOptions,
     ConfigError,
@@ -167,12 +168,40 @@ def prepare_server(
     http = http_settings(config, model_name)
     if not has_own_process:
         app = create_backend_app(backend, http)
-        return lambda: _run_app(app, config)
+        return _with_banner(lambda: _run_app(app, config), config, model_name, backend.task)
 
     from anybatch.server.processes import run_processes
 
     setup = ApiSetup.of(backend, config, model_name)
-    return lambda: run_processes(backend, setup, count)
+    return _with_banner(lambda: run_processes(backend, setup, count), config, model_name, backend.task)
+
+
+def _with_banner(run: Callable[[], None], config: ServerConfig, model_name: str, task: str) -> Callable[[], None]:
+    """Show the banner before the server starts.
+
+    Parameters
+    ----------
+    run : Callable[[], None]
+        Serves until the process is told to stop.
+    config : ServerConfig
+        Settings of the server.
+    model_name : str
+        Name of the model in the API.
+    task : str
+        Task of the model.
+
+    Returns
+    -------
+    Callable[[], None]
+        Does both.
+    """
+
+    def run_with_banner() -> None:
+        """Print the banner, then serve."""
+        print_server_banner(config, model_name, task)
+        run()
+
+    return run_with_banner
 
 
 def http_settings(config: ServerConfig, model_name: str) -> "ServerSettings":

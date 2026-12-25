@@ -102,6 +102,9 @@ anybatch serve yolo11n.pt
 ultralytics downloads the weights if they are missing. The server is ready once it logs
 `model_loaded` and `Uvicorn running on http://127.0.0.1:8000`.
 
+In a terminal, the server also shows its logo, version, and addresses. They go to stderr, and only if that
+is a terminal, so the logs on stdout stay JSON.
+
 Add `--log-format console` for logs that are easier to read in a terminal.
 
 ## Send a request

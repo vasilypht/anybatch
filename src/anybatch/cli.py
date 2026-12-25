@@ -15,6 +15,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from anybatch.banner import print_banner
 from anybatch.bench import LevelResult, Payload, file_payload, find_endpoint, json_payload, run_level
 from anybatch.config import ConfigError, EngineMode, batch_configs, load_settings
 from anybatch.engine import Engine
@@ -194,6 +195,8 @@ def run_model(
         if output is not None:
             # Complain about a wrong path before the model loads.
             _ = ResultWriter(session, output, items)
+        if not items and sys.stdin.isatty():
+            print_banner(screen.status)
         with asyncio.Runner() as runner:
             with screen.loading(target.name):
                 runner.run(engine.start())

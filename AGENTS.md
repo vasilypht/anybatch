@@ -34,6 +34,7 @@ service, one model per process.
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `src/anybatch/console/` | `anybatch run`: a model in the terminal, without a server; prompt, progress bars, saved results. |
+| `src/anybatch/banner.py` | The logo and addresses that `serve` and `run` show on a terminal, never in a log or a pipe. |
 | `src/anybatch/bench.py` | Load generator behind `anybatch bench`. |
 | `src/anybatch/tune.py` | `anybatch tune`: tries options of the server and keeps the fastest. |
 | `client/` | The package `anybatch-client`: `Client`, `AsyncClient`, typed results. Imports nothing from `anybatch`. |
