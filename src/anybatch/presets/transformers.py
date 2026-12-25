@@ -243,7 +243,7 @@ class TextClassifier(Model[str, TextClassifyParams]):
             self._activation = "sigmoid"
         _ = self.forward.direct([self._encoder.tokenize(text, truncate=True) for text in ("warm-up", "a longer one")])
 
-    @batched(max_batch_size=32, max_wait_ms=5, key=_batch_key)
+    @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
     def forward(self, texts: list[_Tokens]) -> list[Logits]:
         """Score the classes for a batch.
 
@@ -319,7 +319,7 @@ class EntityRecognizer(Model[str, NerParams]):
         )
         _ = self.forward.direct([self._encoder.tokenize(text, truncate=True) for text in ("warm-up", "a longer one")])
 
-    @batched(max_batch_size=32, max_wait_ms=5, key=_batch_key)
+    @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
     def forward(self, texts: list[_Tokens]) -> list[torch.Tensor]:
         """Score the labels of every token in a batch.
 

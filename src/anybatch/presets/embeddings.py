@@ -134,7 +134,7 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
             raise PresetError(f"{self._weights} is not a transformer for text, so it cannot be served as embeddings.")
         self._size: int = len(self.forward.direct([self._tokenize("warm-up", None, truncate=True)])[0])
 
-    @batched(max_batch_size=32, max_wait_ms=5, key=_batch_key)
+    @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
     def forward(self, texts: list[_Tokens]) -> list[Vector]:
         """Embed a batch.
 

@@ -25,7 +25,9 @@ below come on top of [those of the server](production.md#options). Responses sho
 not exist, such as `cuda:1`, is an error.
 
 > [!NOTE]
-> The presets have not been tested or measured on a GPU yet.
+> On a GPU, `yolo`, `easyocr`, `embeddings`, and `transformers` have been
+> [measured](batching.md#on-a-gpu), but their results have not been compared with the libraries there.
+> The other presets have not run on one yet.
 
 JPEG files are decoded with OpenCV, which comes with `yolo`, `easyocr`, and `paddleocr`.
 Without it, Pillow decodes the same pixels more slowly, and the server logs `opencv_not_available` at

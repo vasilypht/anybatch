@@ -48,6 +48,9 @@ DEFAULT_WEIGHTS = {
     "transformers": "distilbert/distilbert-base-uncased-finetuned-sst-2-english",
 }
 TEXT_PRESETS = ("embeddings", "transformers")
+# Taken before sample_files() imports ultralytics, which sets OMP_NUM_THREADS=1.
+# Servers that inherit it would run PyTorch on one CPU thread.
+SERVER_ENVIRONMENT = dict(os.environ)
 
 
 def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, list[str]]:
@@ -112,7 +115,10 @@ def serving(arguments: list[str], log: Path) -> Generator[str, None, None]:
         port = int(probe.getsockname()[1])
     url = f"http://127.0.0.1:{port}"
     command = [sys.executable, "-m", "anybatch.cli", "serve", *arguments, "--port", str(port), "--max-pending", "1024"]
-    with log.open("w") as output, subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT) as process:
+    with (
+        log.open("w") as output,
+        subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, env=SERVER_ENVIRONMENT) as process,
+    ):
         try:
             while True:
                 if process.poll() is not None:
