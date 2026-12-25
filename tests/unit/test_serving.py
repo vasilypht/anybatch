@@ -17,7 +17,7 @@ import anybatch as ab
 pytestmark = pytest.mark.anyio
 
 
-class Upper(ab.Model[str]):
+class Upper(ab.Model):
     task = "echo"
 
     def __init__(self) -> None:
@@ -129,7 +129,7 @@ class Doubler(ab.Model):
     task = "predict"
 
     @ab.batched()
-    def forward(self, batch):
+    def forward(self, batch: list[int]) -> list[int]:
         return [2 * item for item in batch]
 
 if __name__ == "__main__":
