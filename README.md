@@ -361,6 +361,8 @@ key, one request after another, and hands them over.
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
 | ⏳ | More OCR models, BERT, several GPUs |
 | ⏳ | Web playground: try the served model by hand in the browser |
+| ⏳ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
+| ⏳ | Docker images for CPU and GPU |
 
 ## Project layout
 
