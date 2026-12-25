@@ -9,9 +9,10 @@ A preset is a ready-made model. It returns what the library it is built on retur
 | [`easyocr`](#easyocr) | `anybatch serve easyocr --langs ru,en` | `/v1/ocr` |
 | [`timm`](#timm) | `anybatch serve timm --weights resnet50.a1_in1k` | `/v1/classify` |
 | [`sklearn`](#scikit-learn) | `anybatch serve model.joblib` | `/v1/classify` or `/v1/predict` |
+| [`onnx`](#onnx) | `anybatch serve model.onnx` | those of `yolo` for YOLO, else `/v1/predict` |
 
 A file selects its preset by suffix: `.pt` is `yolo`; `.joblib`, `.pkl`, and `.pickle` are
-`sklearn`. The long form is the same: `anybatch serve yolo --weights yolo11n.pt`.
+`sklearn`; `.onnx` is `onnx`. The long form is the same: `anybatch serve yolo --weights yolo11n.pt`.
 
 Every preset is installed with [an extra of the same name](getting-started.md#install). The options
 below come on top of [those of the server](production.md#options). Responses show one entry of
@@ -30,7 +31,7 @@ decodes the same pixels more slowly, and the server logs `opencv_not_available` 
 ## YOLO
 
 Detection, instance segmentation, and classification with `.pt` weights of
-[ultralytics](https://github.com/ultralytics/ultralytics). The weights decide the task and with it
+[ultralytics](https://github.com/ultralytics/ultralytics); for exported files see [ONNX](#onnx). The weights decide the task and with it
 the endpoint. Other tasks, such as pose, are rejected at startup.
 
 > [!IMPORTANT]
@@ -171,3 +172,52 @@ return the prediction in `output`:
 ```json
 {"index": 0, "object": "prediction", "output": 0.21625189892792174}
 ```
+
+## ONNX
+
+Models exported to ONNX, on ONNX Runtime.
+
+| Option | Default | |
+|---|---|---|
+| `--weights` | from the file name | The `.onnx` file |
+| `--device` | `auto` | `cpu`, `cuda`, or `cuda:1`; `auto` takes a GPU if ONNX Runtime can use one |
+| `--imgsz` | size of the export | Longer side of the image, only for YOLO exported with dynamic sizes |
+
+To run on a GPU, replace the package `onnxruntime` with `onnxruntime-gpu`.
+
+The first axis of every input and output must be the batch. A model exported for a batch of 1 works,
+but its requests are not batched, and the server logs `onnx_batching_disabled` at startup. A larger
+fixed batch is refused.
+
+### Exported YOLO
+
+A file exported by ultralytics has the endpoint, parameters, and response of [its `.pt` weights](#yolo).
+Export it with a dynamic batch:
+
+```bash
+yolo export model=yolo11n.pt format=onnx dynamic=True
+anybatch serve yolo11n.onnx
+```
+
+This needs both extras, `anybatch[onnx,yolo]`: ultralytics (AGPL-3.0) still computes boxes and masks.
+If you export with `nms=True`, add `batch=16`, because such a file handles only as many images at once
+as it was exported for. The parameter `iou` then has no effect.
+
+### Other models
+
+Any other model takes numbers and returns numbers at `/v1/predict`, without parameters. Preprocessing
+is up to the client. One input is one item without the batch axis: a nested list, or an object by name
+if the model has several inputs. `/docs` shows what your model expects.
+
+```bash
+curl localhost:8000/v1/predict -H "Content-Type: application/json" \
+  -d '{"input": [{"input_ids": [101, 7592, 102], "attention_mask": [1, 1, 1]}]}'
+```
+
+`output` has the output of the model, or an object by name if there are several:
+
+```json
+{"index": 0, "object": "prediction", "output": {"label": 0, "probabilities": [0.98, 0.02, 0.0]}}
+```
+
+Only items of equal shapes share a batch, so pad texts to a few lengths rather than to any length.

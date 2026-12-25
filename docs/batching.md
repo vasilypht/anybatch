@@ -24,8 +24,8 @@ stage. One thread runs the batches of all stages, one at a time.
 - **`max_wait_ms` matters only while the model is idle.** The first item then waits this long for
   company, unless the batch fills up earlier.
 - **Only items with the same key share a batch.** The presets for YOLO and EasyOCR group images by
-  their shape after resizing, because one tensor holds images of one shape. The other presets batch
-  any inputs together.
+  their shape after resizing, because one tensor holds images of one shape. The ONNX
+  preset does the same for arrays. The other presets batch any inputs together.
 - **Requests take turns inside a batch.** A document with 500 lines does not hold back a receipt with 5.
 - **Overdue items go first,** before full batches with another key, so rare image sizes are not
   starved.
@@ -87,6 +87,7 @@ anybatch serve easyocr --max-batch-size recognize=128 --max-batch-size detect=2 
 | `easyocr` | `detect` 4, `recognize` 64 | 5 |
 | `timm` | `forward` 32 | 5 |
 | `sklearn` | `forward` 1024 | 0 |
+| `onnx` | `forward` 32, or that of `yolo`; 1 if the file allows no more | 5; 0 if one at a time |
 
 ## What to expect
 
