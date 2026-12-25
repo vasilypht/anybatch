@@ -47,6 +47,10 @@ client.ocr_many(["page1.png", "page2.png"], min_score=0.5)
 client.predict_many([[5.1, 3.5], [6.2, 2.9]])
 ```
 
+**Vectors** travel as base64, which is several times shorter than numbers in JSON; `embedding` is a
+list of floats all the same. A model of your own that has no `encoding_format` parameter is asked for
+numbers instead.
+
 **Request details** are in `response`:
 
 ```python

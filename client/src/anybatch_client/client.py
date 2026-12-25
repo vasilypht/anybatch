@@ -26,7 +26,7 @@ from anybatch_client._protocol import (
     response_error,
     retry_delay,
 )
-from anybatch_client.errors import APIConnectionError, APITimeoutError
+from anybatch_client.errors import APIConnectionError, APITimeoutError, BadRequestError
 from anybatch_client.jobs import AsyncJob, Job, job_path
 from anybatch_client.params import ClassifyParams, DetectParams, EmbeddingsParams, NerParams, OcrParams, SegmentParams
 from anybatch_client.results import (
@@ -48,6 +48,9 @@ from anybatch_client.results import (
 _DEFAULT_TIMEOUT_SECONDS = 65.0
 _DEFAULT_MAX_RETRIES = 2
 _MODELS_PATH = "/v1/models"
+# What the server calls the form of a vector, and the compact form of it.
+_VECTOR_FORMAT = "encoding_format"
+_COMPACT_VECTORS: Mapping[str, object] = {_VECTOR_FORMAT: "base64"}
 _FILE_TASKS = frozenset({"detect", "segment", "ocr"})
 _RESULT_TYPES: Mapping[str, type[Result]] = {
     "detect": DetectResult,
@@ -82,6 +85,8 @@ class _BaseClient:
         self._headers: dict[str, str] = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._timeout: float = timeout
         self._max_retries: int = max_retries
+        # Turned off by the first model that does not know the parameter.
+        self._asks_compact_vectors: bool = True
 
     def _delay_after_response(self, attempt: int, response: httpx2.Response) -> float | None:
         """Decide whether to repeat a request that was answered.
@@ -367,7 +372,7 @@ class Client(_BaseClient):
         EmbeddingsResult
             The result.
         """
-        return self._run("embeddings", [text], params, EmbeddingsResult)[0]
+        return self._embed([text], params)[0]
 
     def embeddings_many(self, texts: Sequence[str], /, **params: Unpack[EmbeddingsParams]) -> list[EmbeddingsResult]:
         """Turn several texts into vectors.
@@ -386,7 +391,7 @@ class Client(_BaseClient):
         list[EmbeddingsResult]
             One result for each text, in order.
         """
-        return self._run("embeddings", texts, params, EmbeddingsResult)
+        return self._embed(texts, params)
 
     def ner(self, text: str, /, **params: Unpack[NerParams]) -> NerResult:
         """Find the entities of one text.
@@ -631,6 +636,41 @@ class Client(_BaseClient):
             Name and task of each model.
         """
         return parse_models(self._request("GET", _MODELS_PATH))
+
+    def _embed(self, texts: Sequence[str], params: Mapping[str, object]) -> list[EmbeddingsResult]:
+        """Get vectors as base64, or as numbers from a model that has only those.
+
+        Base64 is several times shorter than numbers in JSON and holds the
+        same 32-bit floats.
+
+        Parameters
+        ----------
+        texts : Sequence[str]
+            The texts.
+        params : Mapping[str, object]
+            Parameters of the model.
+
+        Returns
+        -------
+        list[EmbeddingsResult]
+            One result for each text, in order.
+
+        Raises
+        ------
+        BadRequestError
+            If the server refused the request for another reason.
+        """
+        if not self._asks_compact_vectors or _VECTOR_FORMAT in params:
+            return self._run("embeddings", texts, params, EmbeddingsResult)
+        try:
+            return self._run("embeddings", texts, {**params, **_COMPACT_VECTORS}, EmbeddingsResult)
+        except BadRequestError as exc:
+            # A model of the user's own need not have the parameter.
+            if _VECTOR_FORMAT not in exc.message:
+                raise
+        results = self._run("embeddings", texts, params, EmbeddingsResult)
+        self._asks_compact_vectors = False
+        return results
 
     def _run[ResultT: Result](
         self, task: str, inputs: Sequence[object], params: Mapping[str, object], result_type: type[ResultT]
@@ -961,7 +1001,7 @@ class AsyncClient(_BaseClient):
         EmbeddingsResult
             The result.
         """
-        return (await self._run("embeddings", [text], params, EmbeddingsResult))[0]
+        return (await self._embed([text], params))[0]
 
     async def embeddings_many(
         self, texts: Sequence[str], /, **params: Unpack[EmbeddingsParams]
@@ -982,7 +1022,7 @@ class AsyncClient(_BaseClient):
         list[EmbeddingsResult]
             One result for each text, in order.
         """
-        return await self._run("embeddings", texts, params, EmbeddingsResult)
+        return await self._embed(texts, params)
 
     async def ner(self, text: str, /, **params: Unpack[NerParams]) -> NerResult:
         """Find the entities of one text.
@@ -1229,6 +1269,41 @@ class AsyncClient(_BaseClient):
             Name and task of each model.
         """
         return parse_models(await self._request("GET", _MODELS_PATH))
+
+    async def _embed(self, texts: Sequence[str], params: Mapping[str, object]) -> list[EmbeddingsResult]:
+        """Get vectors as base64, or as numbers from a model that has only those.
+
+        Base64 is several times shorter than numbers in JSON and holds the
+        same 32-bit floats.
+
+        Parameters
+        ----------
+        texts : Sequence[str]
+            The texts.
+        params : Mapping[str, object]
+            Parameters of the model.
+
+        Returns
+        -------
+        list[EmbeddingsResult]
+            One result for each text, in order.
+
+        Raises
+        ------
+        BadRequestError
+            If the server refused the request for another reason.
+        """
+        if not self._asks_compact_vectors or _VECTOR_FORMAT in params:
+            return await self._run("embeddings", texts, params, EmbeddingsResult)
+        try:
+            return await self._run("embeddings", texts, {**params, **_COMPACT_VECTORS}, EmbeddingsResult)
+        except BadRequestError as exc:
+            # A model of the user's own need not have the parameter.
+            if _VECTOR_FORMAT not in exc.message:
+                raise
+        results = await self._run("embeddings", texts, params, EmbeddingsResult)
+        self._asks_compact_vectors = False
+        return results
 
     async def _run[ResultT: Result](
         self, task: str, inputs: Sequence[object], params: Mapping[str, object], result_type: type[ResultT]
