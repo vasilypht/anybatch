@@ -62,6 +62,7 @@ PRESETS = {
     for preset in (
         Preset("yolo", "anybatch.presets.yolo"),
         Preset("easyocr", "anybatch.presets.easyocr"),
+        Preset("paddleocr", "anybatch.presets.paddleocr"),
         Preset("timm", "anybatch.presets.timm"),
         Preset("sklearn", "anybatch.presets.sklearn"),
         Preset("onnx", "anybatch.presets.onnx"),

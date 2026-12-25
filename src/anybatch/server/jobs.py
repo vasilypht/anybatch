@@ -27,6 +27,7 @@ from pydantic_core import to_json
 from anybatch.engine import Engine
 from anybatch.errors import EngineStoppedError, InvalidInputError
 from anybatch.model import InputT, ParamsT
+from anybatch.server.logs import exception_field
 from anybatch.server.metrics import ServerMetrics
 
 MAX_ATTEMPTS = 3
@@ -545,7 +546,7 @@ class JobRunner(Generic[InputT, ParamsT]):
             except InvalidInputError as exc:
                 entry = self._encode_error(item.index, 400, str(exc))
             except Exception as exc:
-                _logger.error("job_input_failed", request_id=item.job_id, index=item.index, exc_info=exc)
+                _logger.error("job_input_failed", request_id=item.job_id, index=item.index, **exception_field(exc))
                 entry = self._encode_error(item.index, 500, f"The model failed; request id {item.job_id}.")
         job = await _persist(lambda: self._store.finish(item.job_id, item.index, entry, is_error=is_error))
         if job is None:
@@ -615,5 +616,5 @@ async def _persist[T](operation: Callable[[], Awaitable[T]]) -> T:
         try:
             return await operation()
         except Exception as exc:
-            _logger.error("job_store_failed", retry_seconds=_RETRY_SECONDS, exc_info=exc)
+            _logger.error("job_store_failed", retry_seconds=_RETRY_SECONDS, **exception_field(exc))
             await asyncio.sleep(_RETRY_SECONDS)

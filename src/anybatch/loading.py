@@ -9,18 +9,20 @@ module or weights runs their code, so the name must come from the operator, neve
 import importlib
 import importlib.util
 import inspect
+import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType, UnionType
-from typing import Union, cast, get_args, get_origin, get_type_hints
+from typing import TypeGuard, Union, cast, get_args, get_origin, get_type_hints
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from anybatch.config import OPTION_PREFIX, Config, Given, explain
 from anybatch.errors import AnyBatchError
 from anybatch.inputs import describe_problems
-from anybatch.model import Model
+from anybatch.model import InputT, Model, ParamsT
 from anybatch.presets import PRESET_BY_SUFFIX, PRESETS
 
 
@@ -110,19 +112,25 @@ def find_model(spec: str) -> type[Model[object]]:
     return models[0]
 
 
-def create_model(factory: Callable[..., Model[object]], options: Mapping[str, str]) -> Model[object]:
-    """Create a model, converting text options by its type annotations.
+def create_model(
+    factory: Callable[..., Model[InputT, ParamsT]], options: Mapping[str, Given]
+) -> Model[InputT, ParamsT]:
+    """Create a model, checking its options by its type annotations.
+
+    An argument whose type is a :class:`anybatch.Config` stands for its
+    fields: each of them is an option.
 
     Parameters
     ----------
-    factory : Callable[..., Model[object]]
+    factory : Callable[..., Model[InputT, ParamsT]]
         Model class or function that creates the model.
-    options : Mapping[str, str]
-        Text by argument name. ``"ru,en"`` becomes two items for a ``list``.
+    options : Mapping[str, Given]
+        Values by name. Text is converted: ``"ru,en"`` becomes two items for a
+        ``list``, and JSON becomes a nested value.
 
     Returns
     -------
-    Model[object]
+    Model[InputT, ParamsT]
         New model, not loaded.
 
     Raises
@@ -130,25 +138,91 @@ def create_model(factory: Callable[..., Model[object]], options: Mapping[str, st
     ModelLoadError
         If an option is unknown, missing, or does not fit its type.
     """
-    accepted = {
+    parameters = {
         name: parameter
         for name, parameter in inspect.signature(factory).parameters.items()
         if parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
     }
-    known = ", ".join(_flag(name) for name in accepted) or "none"
-    unknown = [_flag(name) for name in options if name not in accepted]
+    annotated = factory.__init__ if isinstance(factory, type) else factory
+    hints = get_type_hints(annotated) if parameters else {}
+    configs = {name: hint for name, hint in hints.items() if name in parameters and _is_config(hint)}
+    # Which options exist, and whether each must be given.
+    required: dict[str, bool] = {}
+    for name, parameter in parameters.items():
+        has_default = parameter.default is not parameter.empty
+        fields = {name: not has_default}
+        if name in configs:
+            fields = {key: item.is_required() and not has_default for key, item in configs[name].model_fields.items()}
+        clash = required.keys() & fields.keys()
+        if clash:
+            raise ModelLoadError(f"Two arguments of the model have the option {', '.join(map(_flag, clash))}.")
+        required |= fields
+    known = ", ".join(_flag(name) for name in required) or "none"
+    unknown = [
+        given.label if given.label.startswith(OPTION_PREFIX) else _flag(name)
+        for name, given in options.items()
+        if name not in required
+    ]
     if unknown:
         raise ModelLoadError(f"Unknown option {', '.join(unknown)}. Options of the model: {known}.")
-    missing = [
-        _flag(name)
-        for name, parameter in accepted.items()
-        if parameter.default is parameter.empty and name not in options
-    ]
+    missing = [_flag(name) for name, is_required in required.items() if is_required and name not in options]
     if missing:
         raise ModelLoadError(f"The model needs {', '.join(missing)}.")
-    annotated = factory.__init__ if isinstance(factory, type) else factory
-    hints = get_type_hints(annotated) if accepted else {}
-    return factory(**{name: _convert(name, text, hints.get(name, str)) for name, text in options.items()})
+    arguments: dict[str, object] = {}
+    for name, parameter in parameters.items():
+        if name in configs:
+            arguments[name] = _create_config(configs[name], options, parameter.default)
+        elif name in options:
+            arguments[name] = _convert(options[name], hints.get(name, str))
+    return factory(**arguments)
+
+
+def _is_config(hint: object) -> TypeGuard[type[Config]]:
+    """Tell whether an argument takes a class of options.
+
+    Parameters
+    ----------
+    hint : object
+        Annotation of the argument.
+
+    Returns
+    -------
+    TypeGuard[type[Config]]
+        Whether it is a subclass of :class:`anybatch.Config`.
+    """
+    return isinstance(hint, type) and issubclass(hint, Config)
+
+
+def _create_config(cls: type[Config], options: Mapping[str, Given], default: object) -> Config:
+    """Fill a class of options.
+
+    Parameters
+    ----------
+    cls : type[Config]
+        The class.
+    options : Mapping[str, Given]
+        All options of the model.
+    default : object
+        Default of the argument. If it is an instance, its fields apply where
+        no option is given.
+
+    Returns
+    -------
+    Config
+        Checked options.
+
+    Raises
+    ------
+    ModelLoadError
+        If they do not fit.
+    """
+    own = {name: options[name] for name in cls.model_fields if name in options}
+    base = {name: getattr(default, name) for name in cls.model_fields} if isinstance(default, cls) else {}
+    values = {name: _from_text(given.value, cls.model_fields[name].annotation) for name, given in own.items()}
+    try:
+        return cls.model_validate({**base, **values}, by_name=True)
+    except ValidationError as exc:
+        raise ModelLoadError(explain(exc, own)) from exc
 
 
 def parse_options(arguments: Sequence[str]) -> dict[str, str]:
@@ -287,15 +361,13 @@ def _flag(name: str) -> str:
     return f"--{name.replace('_', '-')}"
 
 
-def _convert(name: str, text: str, hint: object) -> object:
-    """Convert the text of an option to the type of its argument.
+def _convert(given: Given, hint: object) -> object:
+    """Convert an option to the type of its argument.
 
     Parameters
     ----------
-    name : str
-        Argument name, for the error message.
-    text : str
-        Text from the command line.
+    given : Given
+        The option.
     hint : object
         Annotation of the argument.
 
@@ -307,12 +379,41 @@ def _convert(name: str, text: str, hint: object) -> object:
     Raises
     ------
     ModelLoadError
-        If the text does not fit.
+        If it does not fit.
     """
-    variants = get_args(hint) if get_origin(hint) in (Union, UnionType) else (hint,)
-    is_list = any((get_origin(variant) or variant) in (list, tuple, set, Sequence) for variant in variants)
-    value = [part.strip() for part in text.split(",")] if is_list else text
     try:
-        return TypeAdapter(cast(type[object], hint)).validate_python(value)
+        return TypeAdapter(cast(type[object], hint)).validate_python(_from_text(given.value, hint))
     except ValidationError as exc:
-        raise ModelLoadError(f"{_flag(name)} {text}: {describe_problems(exc)}") from exc
+        raise ModelLoadError(f"{given.label}: {describe_problems(exc)}") from exc
+
+
+def _from_text(value: object, hint: object) -> object:
+    """Read text from a command line or a variable as the structure it stands for.
+
+    Parameters
+    ----------
+    value : object
+        Text, or a typed value from YAML, which stays as it is.
+    hint : object
+        Type it has to fit.
+
+    Returns
+    -------
+    object
+        Parsed JSON for a nested type, the parts between commas for a list,
+        otherwise `value`.
+    """
+    if not isinstance(value, str):
+        return value
+    variants = get_args(hint) if get_origin(hint) in (Union, UnionType) else (hint,)
+    kinds = [get_origin(variant) or variant for variant in variants]
+    is_list = any(kind in (list, tuple, set, Sequence) for kind in kinds)
+    is_nested = any(
+        kind in (dict, Mapping) or (isinstance(kind, type) and issubclass(kind, BaseModel)) for kind in kinds
+    )
+    if (is_list and value.lstrip().startswith("[")) or is_nested:
+        try:
+            return cast(object, json.loads(value))
+        except ValueError:
+            return value
+    return [part.strip() for part in value.split(",")] if is_list else value

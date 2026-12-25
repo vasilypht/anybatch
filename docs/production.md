@@ -18,11 +18,12 @@ Before opening a server to a network:
 
 | Option | Default | |
 |---|---|---|
+| `--config` | none | [YAML file](#configuration) with these settings |
 | `--host` | `127.0.0.1` | Address to listen on; `0.0.0.0` for all |
 | `--port` | 8000 | Port to listen on |
 | `--served-model-name` | from the model | Name in the API |
-| `--api-key` | none | One key for all clients; also `ANYBATCH_API_KEY` |
-| `--api-keys-file` | none | A key for each client; also `ANYBATCH_API_KEYS_FILE` |
+| `--api-key` | none | One key for all clients |
+| `--api-keys-file` | none | A key for each client |
 | `--max-batch-size` | from the model | `N` for all stages, or `STAGE=N` for one; repeatable |
 | `--max-wait-ms` | from the model | The same for the wait of an idle model |
 | `--max-pending` | 256 | Unfinished inputs before the server answers 429 |
@@ -40,6 +41,52 @@ The options `--jobs-…` are described in [Background jobs](background-jobs.md#o
 option goes to the model: `--weights best.pt` is the argument `weights` of a
 [preset](presets.md) or of [your class](writing-models.md#options). How to choose the limits is
 described in [Batching and tuning](batching.md#tuning).
+
+## Configuration
+
+An option has the same name everywhere:
+
+| | Server | Model |
+|---|---|---|
+| Command line | `--max-pending 512` | `--weights best.pt` |
+| Variable | `ANYBATCH_MAX_PENDING=512` | `ANYBATCH_MODEL_WEIGHTS=best.pt` |
+| YAML | `max_pending: 512` | `weights: best.pt` under `options` |
+| [Python](writing-models.md#serve-it-from-python) | `ab.serve(Ocr, max_pending=512)` | the default in the class |
+
+If an option is given in several places, the command line wins over variables, variables over YAML, and
+YAML over Python. So an image can carry a file with its settings, and a variable changes one of them:
+
+```bash
+docker run -e ANYBATCH_CONFIG=/app/config.yaml -e ANYBATCH_HOST=0.0.0.0 -e ANYBATCH_MAX_PENDING=1024 my-image
+```
+
+```yaml
+# config.yaml
+model: my_model.py:Ocr
+max_pending: 512
+stages:
+  detect: {max_batch_size: 4}
+  recognize: {max_batch_size: 64, max_wait_ms: 5}
+options:
+  weights: /models/best.pt
+  langs: [ru, en]
+```
+
+- **The model** is `ANYBATCH_MODEL`, or `model` in YAML. `ab.serve(Ocr)` ignores both: its model is in
+  the code.
+- **Limits of stages** in a variable: `ANYBATCH_MAX_BATCH_SIZE="detect=4 recognize=64"`, or one number for
+  all stages.
+- **Lists** in a variable are separated by commas; nested values are JSON.
+- **Relative paths** start at the working directory, not at the YAML file.
+- **An empty variable** counts as not set, except for API keys, where it is an error.
+- **Mistakes** stop the start: an unknown key in YAML, an unknown option of the model, or a wrong value.
+  An unknown `ANYBATCH_*` variable is only logged, as `unknown_environment_variables`.
+- **API keys** are not accepted in YAML. Use `ANYBATCH_API_KEY` or a [key file](#api-keys).
+- **In Kubernetes** a service named `anybatch` puts variables such as `ANYBATCH_PORT=tcp://10.0.0.1:80` into
+  every pod. They are ignored.
+
+At the start, `settings_from_environment` in the log lists the variables that were used, without their
+values.
 
 ## API keys
 
@@ -74,6 +121,9 @@ Logs go to stdout, one JSON object per line:
 
 | `event` | |
 |---|---|
+| `settings_from_environment` | The `ANYBATCH_*` variables in use, by name |
+| `unknown_environment_variables` | Variables that look like settings but are none, such as typos |
+| `model_options_ignored` | `ab.serve` got a ready model, so its options from variables and YAML have no effect |
 | `model_loaded` | The server is about to accept requests; has the stages and the loading time |
 | `request_finished` | A finished request. Failed and slow ones are always logged, others are sampled |
 | `request_failed` | The model failed (500); `exception` has the stack |

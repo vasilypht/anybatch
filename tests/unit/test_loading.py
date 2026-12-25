@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from anybatch import Model
+from anybatch.config import Given
 from anybatch.loading import ModelLoadError, create_model, find_model, resolve_model
 from anybatch.presets import PresetError
 
@@ -19,6 +20,10 @@ class First(ab.Model):
     def forward(self, batch: list[object]) -> list[object]:
         return batch
 """
+
+
+def given(options: dict[str, str]) -> dict[str, Given]:
+    return {name: Given(value, f"--{name} {value}") for name, value in options.items()}
 
 
 @pytest.fixture
@@ -49,7 +54,7 @@ def test_missing_module_is_reported(spec: str) -> None:
 
 def test_options_are_converted_by_annotation(model_file: Path) -> None:
     text = {"weights": "a.pt", "langs": "ru, en", "half": "true", "size": "320"}
-    model = create_model(find_model(str(model_file)), text)
+    model = create_model(find_model(str(model_file)), given(text))
     assert vars(model)["options"] == ("a.pt", ["ru", "en"], True, 320)
 
 
@@ -63,7 +68,7 @@ def test_options_are_converted_by_annotation(model_file: Path) -> None:
 )
 def test_wrong_options_are_explained(model_file: Path, options: dict[str, str], message: str) -> None:
     with pytest.raises(ModelLoadError, match=message):
-        _ = create_model(find_model(str(model_file)), options)
+        _ = create_model(find_model(str(model_file)), given(options))
 
 
 def test_model_without_init_takes_no_options() -> None:
@@ -72,7 +77,7 @@ def test_model_without_init_takes_no_options() -> None:
 
     assert isinstance(create_model(Plain, {}), Plain)
     with pytest.raises(ModelLoadError, match="Options of the model: none"):
-        _ = create_model(Plain, {"weights": "a"})
+        _ = create_model(Plain, given({"weights": "a"}))
 
 
 def test_yolo_weights_are_served_under_their_own_name(monkeypatch: pytest.MonkeyPatch) -> None:

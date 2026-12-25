@@ -76,6 +76,7 @@ uv sync --all-extras
 uv run anybatch serve yolo11n.pt                  # POST /v1/detect
 uv run anybatch serve yolo11n-seg.pt              # POST /v1/segment
 uv run anybatch serve easyocr --langs ru,en       # POST /v1/ocr
+uv run anybatch serve paddleocr --lang ru         # POST /v1/ocr
 uv run anybatch serve model.joblib                # POST /v1/classify or /v1/predict
 uv run anybatch serve model.onnx                  # YOLO as above, others POST /v1/predict
 ```
@@ -113,6 +114,7 @@ curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
 |---|---|---|---|
 | `yolo` | `yolo11n.pt`, `yolo11n-seg.pt`, `yolo11n-cls.pt`, or your `best.pt` | `/v1/detect`, `/v1/segment`, or `/v1/classify`, by the weights | `conf`, `iou`, `max_det`, `classes`, `mask_format`; `top_k` for classification |
 | `easyocr` | `easyocr --langs ru,en` | `/v1/ocr` | `min_score`, `text_threshold`, `low_text`, `link_threshold` |
+| `paddleocr` | `paddleocr --lang ru` | `/v1/ocr` | `min_score`, `box_thresh`, `unclip_ratio` |
 | `timm` | `timm --weights resnet50.a1_in1k` | `/v1/classify` | `top_k` |
 | `sklearn` | `model.joblib` | `/v1/classify` or `/v1/predict`, by the model | `top_k` for classification |
 | `onnx` | `model.onnx` | those of `yolo` for YOLO, else `/v1/predict` | those of `yolo` for YOLO, else none |
@@ -122,6 +124,7 @@ those of `anybatch serve`:
 
 - `yolo`: `--weights`, `--device`, `--imgsz`, `--half`
 - `easyocr`: `--langs`, `--device`, `--model-dir`, `--canvas-size`
+- `paddleocr`: `--lang`, `--size` (`tiny`, `small`, `medium`), `--device`, `--model-dir`
 - `timm`: `--weights`, `--checkpoint`, `--labels`, `--device`, `--half`
 - `sklearn`: `--weights`, `--labels`
 - `onnx`: `--weights`, `--device`, and `--imgsz` for YOLO with dynamic sizes
@@ -131,11 +134,20 @@ JPEG files are decoded with OpenCV, which comes with `yolo` and `easyocr`. Witho
 `pip install opencv-python-headless` helps.
 
 Results are compared with the original libraries in [the tests](tests/integration): requests that
-share a batch get what `ultralytics`, `easyocr`, `timm`, `scikit-learn`, and ONNX Runtime return for
-them alone.
+share a batch get what `ultralytics`, `easyocr`, `rapidocr`, `timm`, `scikit-learn`, and ONNX Runtime
+return for them alone.
 
 **Masks** come as polygons, one per visible part of an object, or as exact COCO RLE with
 `mask_format=rle`.
+
+**PaddleOCR** runs on ONNX Runtime through [RapidOCR](https://github.com/RapidAI/RapidOCR), without
+PaddlePaddle. One model reads a group of languages: `--lang ru` knows Russian, Ukrainian, Belarusian,
+and English. The small model for English, Chinese, and most European languages with the Latin alphabet
+comes with the package; others are downloaded from ModelScope on the first start.
+
+RapidOCR pads each line to the widest of its neighbors; anybatch pads to a width that does not depend on
+them. So scores can differ from RapidOCR's by a few hundredths, and an unclear line can get another
+character or space, as it does in RapidOCR itself when its batch size changes.
 
 **Fine-tuned timm models** need the names of their classes:
 
@@ -172,7 +184,7 @@ curl localhost:8000/v1/predict -H "Content-Type: application/json" \
 ```
 
 The first axis of every input and output must be the batch. Only items of equal shapes share a batch.
-To run on a GPU, replace the package `onnxruntime` with `onnxruntime-gpu`.
+To run ONNX or PaddleOCR models on a GPU, replace the package `onnxruntime` with `onnxruntime-gpu`.
 
 > [!IMPORTANT]
 > The `yolo` preset uses [ultralytics](https://github.com/ultralytics/ultralytics), which is
@@ -277,7 +289,43 @@ The types can also go in brackets, `class Ocr(ab.Model[ab.Image, OcrParams])`. T
 you call `engine.infer(...)` from your own code and want a type checker to check the input. If the
 brackets and the signatures contradict each other, the model does not start.
 
-**From Python**, without a server:
+### Running it
+
+Say the class `Iris` from above is in `my_model.py`. Add two lines and run the file:
+
+```python
+if __name__ == "__main__":
+    ab.serve(Iris, port=8000)  # python my_model.py
+```
+
+You get the whole server: `POST /v1/classify`, batching, metrics, `/docs`, and the
+[playground](#playground). The command line does the same without those lines:
+`anybatch serve my_model.py:Iris`.
+
+**As a FastAPI app**, to run it with any ASGI server or to add routes of your own:
+
+```python
+app = ab.create_app(Iris)  # uvicorn my_model:app
+
+
+@app.get("/version")
+def version() -> str:
+    return "2026-12"
+```
+
+**Inside an application you already have**, mount it. Pass the lifespan on, because it is what
+loads the model; without it requests get 503:
+
+```python
+iris = ab.create_app(Iris)
+site = FastAPI(lifespan=iris.router.lifespan_context)
+site.mount("/iris", iris)  # POST /iris/v1/classify
+```
+
+With `create_app`, logging is up to your application. Keep one worker process per GPU: each worker
+loads its own copy of the model.
+
+**Without a server**, call the engine:
 
 ```python
 async with ab.Engine(Ocr(), max_pending=256, timeout_seconds=30) as engine:
@@ -298,6 +346,44 @@ anybatch serve my_model.py:Ocr --port 8000 \
 
 Options the server does not know go to the `__init__` of your model, converted by its type
 annotations. `anybatch serve --help` lists the server's own.
+
+### Configuration
+
+Every setting can be changed without touching the code or the image. The stronger place wins:
+
+```
+arguments of ab.serve  <  YAML file  <  ANYBATCH_* variables  <  command line
+```
+
+```bash
+ANYBATCH_PORT=9000 ANYBATCH_MODEL_WEIGHTS=/models/best.pt python my_model.py
+```
+
+```yaml
+# anybatch serve --config config.yaml, or ANYBATCH_CONFIG=config.yaml
+model: my_model.py:Ocr
+max_pending: 512
+stages:
+  recognize: {max_batch_size: 64, max_wait_ms: 5}
+options: # of the model
+  weights: /models/best.pt
+```
+
+Give your model settings of its own with a pydantic class. They are checked before it loads:
+
+```python
+class OcrConfig(ab.Config):
+    weights: Path
+    min_score: float = Field(default=0.3, ge=0, le=1)  # ANYBATCH_MODEL_MIN_SCORE, --min-score
+
+
+class Ocr(ab.Model):
+    def __init__(self, config: OcrConfig) -> None: ...
+```
+
+Names and rules are in [Running in production](docs/production.md#configuration).
+
+### Endpoints
 
 | Endpoint | |
 |---|---|
@@ -449,16 +535,16 @@ key, one request after another, and hands them over.
 |---|---|
 | ✅ | Batching engine and the model API |
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
-| ✅ | Presets: YOLO, EasyOCR, image classifiers from timm, scikit-learn and boosting |
+| ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, scikit-learn and boosting |
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
-| ✅ | Background jobs that survive a restart, stored in SQLite |
+| ✅ | Background jobs that survive a restart, stored in SQLite; `submit` in the Python client |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
 | ✅ | Playground: try the served model by hand in the browser |
-| ⏳ | Background jobs in the Python client, and in Redis for several servers |
+| ⏳ | Background jobs in Redis, shared by several servers |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
-| ⏳ | More OCR models, BERT, several GPUs |
+| ⏳ | BERT, several GPUs |
 | ⏳ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ⏳ | Docker images for CPU and GPU |
 
@@ -470,7 +556,9 @@ src/anybatch/
   batcher.py    queues, grouping, fairness, splitting of failed batches
   engine.py     threads, admission, timeouts, shutdown
   inputs.py     decoding and checking of inputs, ab.Image
-  presets/      YOLO, EasyOCR, timm, scikit-learn, ONNX
+  presets/      YOLO, EasyOCR, PaddleOCR, timm, scikit-learn, ONNX
+  serving.py    ab.serve and ab.create_app
+  config.py     settings from code, YAML, variables, and the command line
   loading.py    model class and options from the command line
   bench.py      load generator
   cli.py        anybatch serve, anybatch bench
