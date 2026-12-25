@@ -302,7 +302,7 @@ class _Yolo[P: DetectParams](Model[Image, P]):
         blank = np.zeros((3, *size), dtype=np.uint8)
         _ = self.forward.direct([_Prepared(blank, conf=0.99)])
 
-    @batched(max_batch_size=16, max_wait_ms=5, key=_shape)
+    @batched(max_batch_size=16, max_wait_ms=0, key=_shape)
     def forward(self, batch: list[_Prepared]) -> list[_Raw]:
         """Run the network on images of one shape.
 
@@ -571,7 +571,7 @@ class YoloClassifier(Model[Image, ClassifyParams]):
         )
         _ = self.forward.direct([torch.zeros(3, self._imgsz, self._imgsz)])
 
-    @batched(max_batch_size=32, max_wait_ms=5)
+    @batched(max_batch_size=32, max_wait_ms=0)
     def forward(self, images: list[torch.Tensor]) -> list[npt.NDArray[np.float32]]:
         """Classify a batch.
 
