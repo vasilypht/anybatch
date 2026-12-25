@@ -125,7 +125,7 @@ anybatch serve easyocr --max-batch-size recognize=128 --max-batch-size detect=2 
 | `easyocr` | `detect` 4, `recognize` 64 | 5 |
 | `paddleocr` | `detect`, `orient`, `recognize` 1: [batches were slower](#on-a-gpu) | 0 |
 | `timm` | `forward` 32 | 0 |
-| `embeddings`, `transformers` | `forward` 32 texts of similar length | 0 |
+| `embeddings`, `transformers` | `forward` 32 texts of similar length; for `embeddings` on a GPU, all under 64 tokens count as similar | 0 |
 | `sklearn` | `forward` 1024 | 0 |
 | `onnx` | `forward` 32, or that of `yolo`; 1 if the file allows no more | 5; 0 if one at a time, or for YOLO |
 
@@ -170,7 +170,7 @@ wait by default. Median latency of a single client, and requests per second of 3
 With 4 and 8 clients no wait was as fast or faster, up to run-to-run differences of about 10%. The
 texts differ from those of the first table, so the two tables cannot be compared.
 
-**16-bit floats** (`--half`) answered 1.3 times more requests with 32 clients for YOLO, 1.4 times more for
+**16-bit floats** (`--half`) answered 1.3 times more requests with 32 clients for YOLO, 1.6 times more for
 the embeddings, 2 times more for DistilBERT, and 1.15 times more for `resnet50`. The results hardly changed:
 
 | Model | Inputs | With 16-bit floats, against the library |
@@ -198,8 +198,13 @@ pages:
 So the preset does not batch by default; `--max-batch-size` turns batches on. The text of 12 such pages was
 the same on the GPU, with and without batches, as on a CPU. Russian has not been compared on a GPU.
 
+**Embeddings** got faster after the first table was measured. With 100 sentences of SST-2, `multilingual-e5-small`
+answers 1984 requests per second with 32 clients and 2352 with 64, against 1600 and 1788 before; with
+`--half`, 3108 and 3947 against 1871 and 2232.
+
 **A process of its own for the engine** brought 12% to 16% for the texts with two API servers and 32 or 64
-clients, and nothing beyond noise for YOLO with 32.
+clients, and nothing beyond noise for YOLO with 32. For the faster embeddings it was 11% with 32 clients
+and 30% with 64.
 
 **EasyOCR** needs memory: the server took up to 6.6 GB with batches of 4 pages. With 64 clients it was
 slower than with 32.

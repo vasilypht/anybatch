@@ -87,7 +87,7 @@ async def test_batch_matches_single_texts(weights: str) -> None:
         assert result.tokens == len(reference.tokenizer(f"{prompt}{text}")["input_ids"])
 
 
-@pytest.mark.parametrize("group", [1, 32])
+@pytest.mark.parametrize("group", [1, 64])
 async def test_tokens_equal_those_of_the_library(weights: str, group: int) -> None:
     model = create(weights, device="cpu")
     model.load()

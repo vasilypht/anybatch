@@ -31,9 +31,10 @@ from anybatch.presets.texts import check_length, length_group, pad
 
 type Vector = npt.NDArray[np.float32]
 
-# On a GPU a batch of short texts takes about as long as a single one, so all
-# texts under this many tokens share batches. On a CPU padding costs more.
-_SHORT_ON_GPU = 32
+# All texts under this many tokens share batches on a GPU. With sentences on an
+# RTX 5060 Ti, 64 gave 16% more texts per second than 32 with 16-bit floats, and
+# as many with 32-bit ones. On a CPU padding costs more, so there is no such group.
+_SHORT_ON_GPU = 64
 # Tokenizing a text up to this long takes less time than a trip to another thread.
 _SHORT_CHARACTERS = 500
 # What tokenizers return for most models, and where to read it from an encoding.
