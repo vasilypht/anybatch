@@ -1,5 +1,6 @@
 """The real command in a real process: startup, a request, logs, shutdown."""
 
+import inspect
 import json
 import re
 import signal
@@ -10,6 +11,9 @@ from pathlib import Path
 
 import httpx
 import pytest
+
+from anybatch.cli import serve
+from anybatch.config import ServerConfig
 
 EXAMPLE = Path(__file__).parents[2] / "examples" / "two_stages.py"
 COMMAND = [sys.executable, "-m", "anybatch.cli", "serve", str(EXAMPLE)]
@@ -64,3 +68,15 @@ def test_wrong_arguments_end_with_a_short_message(arguments: list[str], message:
     assert result.returncode == 2
     assert message in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_help_shows_the_defaults_that_apply() -> None:
+    defaults = {name: field.default for name, field in ServerConfig.model_fields.items()}
+    parameters = inspect.signature(serve).parameters
+    assert {name: parameters[name].default for name in defaults} == defaults
+
+
+def test_model_must_be_named() -> None:
+    result = subprocess.run([*COMMAND[:-1], "--port", "0"], capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 2
+    assert "ANYBATCH_MODEL" in result.stderr

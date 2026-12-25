@@ -58,13 +58,13 @@ async def test_app_loads_the_model_on_start_and_accepts_own_routes() -> None:
 
 
 async def test_app_mounted_in_another_application_keeps_its_api() -> None:
-    inner = ab.create_app(Upper(), name="upper", api_key="k", max_body_bytes=100)
+    inner = ab.create_app(Upper(), served_model_name="upper", api_key="k", max_body_mb=1)
     outer = FastAPI(lifespan=inner.router.lifespan_context)
     outer.mount("/ml", inner)
     headers = {"Authorization": "Bearer k"}
     async with outer.router.lifespan_context(outer), client_of(outer) as client:
         answer = await client.post("/ml/v1/echo", json={"input": "a"}, headers=headers)
-        too_large = await client.post("/ml/v1/echo", json={"input": "a" * 200}, headers=headers)
+        too_large = await client.post("/ml/v1/echo", json={"input": "a" * 1024**2}, headers=headers)
         no_key = await client.post("/ml/v1/echo", json={"input": "a"})
         schema = (await client.get("/ml/openapi.json")).json()
         page = await client.get("/ml/playground")
@@ -140,7 +140,7 @@ async def test_failure_is_logged_without_inputs_when_logging_is_not_configured(
 
 
 async def test_batch_configs_replace_the_limits_of_the_model() -> None:
-    app = ab.create_app(Upper(), batch_configs={"forward": ab.BatchConfig(1, 0)})
+    app = ab.create_app(Upper(), max_batch_size={"forward": 1})
     async with app.router.lifespan_context(app), client_of(app) as client:
         _ = await client.post("/v1/echo", json={"input": ["a", "b", "c"]})
         metrics = (await client.get("/metrics")).text
@@ -148,8 +148,8 @@ async def test_batch_configs_replace_the_limits_of_the_model() -> None:
 
 
 def test_wrong_arguments_are_explained(tmp_path: Path) -> None:
-    with pytest.raises(TypeError, match=r"Upper\(\), not the class"):
-        _ = ab.create_app(Upper)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(TypeError, match="does not take port"):
+        _ = ab.create_app(Upper(), port=9000)  # pyright: ignore[reportCallIssue]
     with pytest.raises(ValueError, match="exclude each other"):
         _ = ab.create_app(Upper(), api_key="k", api_keys_file=tmp_path / "clients.keys")
     with pytest.raises(ValueError, match="is empty"):
@@ -176,7 +176,7 @@ class Doubler(ab.Model):
         return [2 * item for item in batch]
 
 if __name__ == "__main__":
-    ab.serve(Doubler(), port=0, name="doubler")
+    ab.serve(Doubler(), port=0, served_model_name="doubler")
 """
     )
     with subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, text=True) as process:

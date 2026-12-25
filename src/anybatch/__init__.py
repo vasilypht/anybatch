@@ -5,6 +5,7 @@ available at the top level.
 """
 
 from anybatch.batcher import BatchConfig
+from anybatch.config import Config
 from anybatch.context import StageTiming
 from anybatch.engine import Engine, InferenceResult
 from anybatch.errors import (
@@ -22,6 +23,7 @@ from anybatch.serving import create_app, serve
 __all__ = [
     "AnyBatchError",
     "BatchConfig",
+    "Config",
     "Engine",
     "EngineStoppedError",
     "Image",

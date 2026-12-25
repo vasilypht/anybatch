@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
@@ -11,13 +12,12 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from anybatch.batcher import BatchConfig
 from anybatch.bench import LevelResult, Payload, file_payload, find_endpoint, json_payload, run_level
+from anybatch.config import ConfigError, load_settings
 from anybatch.errors import AnyBatchError
-from anybatch.loading import ModelLoadError, create_model, parse_options, resolve_model
-from anybatch.model import Model
-from anybatch.server.logs import LogFormat, LogLevel
-from anybatch.serving import create_app, run_app
+from anybatch.loading import parse_options, resolve_model
+from anybatch.server.logs import LogFormat, LogLevel, configure_logging
+from anybatch.serving import build_app, run_app
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False)
 
@@ -37,23 +37,20 @@ def show_version() -> None:
 def serve(
     context: typer.Context,
     model: Annotated[
-        str,
+        str | None,
         typer.Argument(
             help="Preset (yolo, easyocr, paddleocr, timm, sklearn, onnx), file (yolo11n.pt, model.onnx), or file.py:Class."
         ),
-    ],
+    ] = None,
+    config: Annotated[Path | None, typer.Option(help="YAML file with these settings.")] = None,
     host: Annotated[str, typer.Option(help="Address to listen on; 0.0.0.0 for all.")] = "127.0.0.1",
     port: Annotated[int, typer.Option(help="Port to listen on.")] = 8000,
     served_model_name: Annotated[str | None, typer.Option(help="Name in the API. Default: from the model.")] = None,
-    api_key: Annotated[
-        str | None, typer.Option(envvar="ANYBATCH_API_KEY", help="Require this key for /v1.", show_envvar=True)
-    ] = None,
+    api_key: Annotated[str | None, typer.Option(help="Require this key for /v1.")] = None,
     api_keys_file: Annotated[
         Path | None,
         typer.Option(
-            envvar="ANYBATCH_API_KEYS_FILE",
-            help="Instead of --api-key: a key for each client, one 'name: key' per line. Edits apply at once.",
-            show_envvar=True,
+            help="Instead of --api-key: a key for each client, one 'name: key' per line. Edits apply at once."
         ),
     ] = None,
     max_batch_size: Annotated[
@@ -88,38 +85,37 @@ def serve(
 
     Options that are not listed here go to the model: `--weights best.pt`
     becomes the `weights` argument of the model.
+
+    Everything can also be set by variables, `ANYBATCH_MAX_PENDING` for
+    `--max-pending` and `ANYBATCH_MODEL_WEIGHTS` for `--weights`, or in the
+    file of `--config`. Options win over variables, variables over the file.
     """  # noqa: DOC101, DOC103
     # The rules are off because Typer prints the docstring as the command's
     # help, and each option already documents itself.
+    # By name, because new versions of Typer carry their own copy of Click.
+    given: dict[str, object] = {}
+    for name, value in context.params.items():
+        source = context.get_parameter_source(name)
+        if source is not None and source.name == "COMMANDLINE":
+            given[name] = value
+    extra = list(context.args)
+    if model is not None and model.startswith("--"):
+        # Without a model, the first option of the model lands in its place.
+        del given["model"]
+        extra.insert(0, model)
     try:
-        target = resolve_model(model)
-        instance = create_model(target.factory, {**target.options, **parse_options(context.args)})
-        server = create_app(
-            instance,
-            name=served_model_name or target.name,
-            api_key=api_key,
-            api_keys_file=api_keys_file,
-            batch_configs=_batch_configs(instance, max_batch_size or [], max_wait_ms or []),
-            max_pending=max_pending,
-            timeout_seconds=timeout,
-            max_decoded=max_decoded,
-            cpu_workers=cpu_workers,
-            max_body_bytes=max_body_mb * 1024 * 1024,
-            access_log_sample=access_log_sample,
-            slow_request_seconds=slow_request_ms / 1000,
-            jobs_dir=jobs_dir,
-            jobs_ttl_seconds=jobs_ttl_hours * 3600,
-            jobs_max_bytes=jobs_max_mb * 1024 * 1024,
-            jobs_concurrency=jobs_concurrency,
-            jobs_per_minute=jobs_rpm,
-            playground=playground,
-        )
+        settings = load_settings({}, os.environ, given, parse_options(extra))
+        if settings.server.model is None:
+            raise ConfigError("Name a model: anybatch serve yolo11n.pt, ANYBATCH_MODEL, or model in the config.")
+        target = resolve_model(settings.server.model)
+        configure_logging(settings.server.log_level, settings.server.log_format)
+        server = build_app(target.factory, settings, name=target.name, implied=target.options)
     except (AnyBatchError, OSError, TypeError, ValueError) as exc:
         if log_level is LogLevel.DEBUG:
             raise
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(2) from exc
-    run_app(server, host=host, port=port, log_level=log_level, log_format=log_format)
+    run_app(server, settings.server)
 
 
 @app.command()
@@ -257,48 +253,6 @@ def _split_param(value: str) -> tuple[str, str]:
     if not separator:
         raise ValueError(f"--param {value}: expected name=value.")
     return name, text
-
-
-def _batch_configs(model: Model[object], sizes: list[str], waits: list[str]) -> dict[str, BatchConfig]:
-    """Combine the limits from the command line with those of the model.
-
-    Parameters
-    ----------
-    model : Model[object]
-        Model whose stages to configure.
-    sizes : list[str]
-        Values of ``--max-batch-size``.
-    waits : list[str]
-        Values of ``--max-wait-ms``.
-
-    Returns
-    -------
-    dict[str, BatchConfig]
-        Limits of every stage.
-
-    Raises
-    ------
-    ModelLoadError
-        If a value is malformed or names a stage the model does not have.
-    """
-    stages = model.stages()
-    size_by_stage = {name: float(stage.config.max_batch_size) for name, stage in stages.items()}
-    wait_by_stage = {name: stage.config.max_wait_ms for name, stage in stages.items()}
-    for option, values, limits in (
-        ("--max-batch-size", sizes, size_by_stage),
-        ("--max-wait-ms", waits, wait_by_stage),
-    ):
-        # General values first, so that their order on the command line does not matter.
-        for value in sorted(values, key=lambda text: "=" in text):
-            stage, _, number = value.rpartition("=")
-            if stage and stage not in stages:
-                raise ModelLoadError(f"{option} {value}: the model has stages {', '.join(stages)}.")
-            try:
-                limit = float(int(number)) if option == "--max-batch-size" else float(number)
-            except ValueError as exc:
-                raise ModelLoadError(f"{option} {value}: expected a number or STAGE=number.") from exc
-            limits.update(dict.fromkeys([stage] if stage else stages, limit))
-    return {name: BatchConfig(int(size_by_stage[name]), wait_by_stage[name]) for name in stages}
 
 
 if __name__ == "__main__":
