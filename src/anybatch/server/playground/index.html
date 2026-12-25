@@ -12,7 +12,10 @@
     <header>
       <h1 id="model">anybatch</h1>
       <code id="endpoint"></code>
-      <nav><a href="docs">API docs</a></nav>
+      <nav>
+        <button id="link" type="button" class="quiet" title="Copy a link to this page with the current parameters">Copy link</button>
+        <a href="docs">API docs</a>
+      </nav>
     </header>
     <main>
       <form id="form">
@@ -31,10 +34,21 @@
           <textarea id="value" rows="7" spellcheck="false"></textarea>
           <small id="value-hint"></small>
         </label>
+        <div id="examples" role="group" aria-labelledby="examples-title" hidden>
+          <h2 id="examples-title">Examples</h2>
+          <div id="example-list"></div>
+        </div>
         <fieldset id="params" hidden>
           <legend>Parameters</legend>
+          <div id="sides" role="group" aria-label="Settings to edit" hidden>
+            <button type="button" aria-pressed="true">A</button>
+            <button type="button" aria-pressed="false">B</button>
+          </div>
           <div id="fields"></div>
-          <button id="reset" type="button" class="quiet">Reset to defaults</button>
+          <div class="links">
+            <button id="reset" type="button" class="quiet">Reset to defaults</button>
+            <button id="compare" type="button" class="quiet" aria-pressed="false">Compare two settings</button>
+          </div>
         </fieldset>
         <div id="actions">
           <button id="run" type="submit">Run</button>
@@ -45,15 +59,24 @@
         <p id="status" role="status">Loading the description of the model…</p>
         <div id="result" hidden>
           <div id="thumbs"></div>
-          <dl id="timings"></dl>
-          <div id="tabs" role="tablist">
-            <button type="button" role="tab" id="tab-view" aria-controls="view" aria-selected="true">Result</button>
-            <button type="button" role="tab" id="tab-json" aria-controls="json" aria-selected="false">JSON</button>
-            <button type="button" role="tab" id="tab-curl" aria-controls="curl" aria-selected="false">curl</button>
+          <div id="bar">
+            <div id="tabs" role="tablist">
+              <button type="button" role="tab" data-tab="view" aria-controls="columns" aria-selected="true">Result</button>
+              <button type="button" role="tab" data-tab="json" aria-controls="columns" aria-selected="false">JSON</button>
+              <button type="button" role="tab" data-tab="curl" aria-controls="columns" aria-selected="false">curl</button>
+              <button type="button" role="tab" data-tab="python" aria-controls="columns" aria-selected="false">Python</button>
+            </div>
+            <div id="tools" role="group" aria-label="Image" hidden>
+              <label class="check"><input id="labels" type="checkbox" checked /> Labels</label>
+              <label class="check" id="opacity-field">Masks <input id="opacity" type="range" min="0" max="100" value="35" /></label>
+              <span class="zoom">
+                <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+                <button id="zoom-reset" type="button" title="Fit the image">100%</button>
+                <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+              </span>
+            </div>
           </div>
-          <div id="view" role="tabpanel" aria-labelledby="tab-view"></div>
-          <pre id="json" role="tabpanel" aria-labelledby="tab-json" tabindex="0" hidden></pre>
-          <pre id="curl" role="tabpanel" aria-labelledby="tab-curl" tabindex="0" hidden></pre>
+          <div id="columns" role="tabpanel" aria-label="Result"></div>
         </div>
       </section>
     </main>

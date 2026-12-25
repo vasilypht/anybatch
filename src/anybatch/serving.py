@@ -127,6 +127,7 @@ def build_app(
     from anybatch.server.app import ServerSettings
     from anybatch.server.app import create_app as create_http_app
     from anybatch.server.metrics import ServerMetrics
+    from anybatch.server.playground import find_examples
     from anybatch.server.sqlite_jobs import SqliteJobStore
 
     if settings.environment:
@@ -166,6 +167,7 @@ def build_app(
         slow_request_seconds=config.slow_request_ms / 1000,
         jobs_per_minute=config.jobs_rpm,
         playground=config.playground,
+        playground_examples=find_examples(config.playground_examples),
     )
     job_store = None
     if config.jobs_dir is not None:
