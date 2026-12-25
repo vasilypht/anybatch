@@ -87,7 +87,11 @@ class Engine(Generic[InputT, ParamsT]):
     max_decoded : int | None
         Most decoded inputs in memory; the rest wait encoded. A 12-megapixel
         photo takes 36 MB decoded. By default 64, or two full batches if that
-        is more.
+        is more. Background requests may hold up to `background_limit` more.
+    background_limit : int | None
+        Most background inputs to compute at a time, and so in one batch. By
+        default two full batches, which is the fastest for them; fewer make
+        other requests wait less. Never more than `max_decoded`.
     on_batch : Callable[[BatchReport], None] | None
         Called on the event loop after every batch, for metrics.
 
@@ -125,6 +129,7 @@ class Engine(Generic[InputT, ParamsT]):
         drain_seconds: float = 30.0,
         cpu_workers: int | None = None,
         max_decoded: int | None = None,
+        background_limit: int | None = None,
         on_batch: Callable[[BatchReport], None] | None = None,
     ) -> None:
         check_runnable(model)
@@ -132,6 +137,8 @@ class Engine(Generic[InputT, ParamsT]):
             raise ValueError(f"max_pending must be at least 1, got {max_pending}.")
         if timeout_seconds <= 0:
             raise ValueError(f"timeout_seconds must be positive, got {timeout_seconds}.")
+        if background_limit is not None and background_limit < 1:
+            raise ValueError(f"background_limit must be at least 1, got {background_limit}.")
         overrides = dict(batch_configs or {})
         unknown = overrides.keys() - model.stages().keys()
         if unknown:
@@ -145,7 +152,14 @@ class Engine(Generic[InputT, ParamsT]):
         self._on_batch: Callable[[BatchReport], None] | None = on_batch
         self._parser = build_parser(model.input_type)
         largest_batch = max((self._config(name).max_batch_size for name in model.stages()), default=1)
-        self._decode_slots: asyncio.Semaphore = asyncio.Semaphore(max_decoded or max(64, 2 * largest_batch))
+        decoded_limit = max_decoded or max(64, 2 * largest_batch)
+        self._background_limit: int = min(decoded_limit, background_limit or 2 * largest_batch)
+        self._decode_slots: asyncio.Semaphore = asyncio.Semaphore(decoded_limit)
+        # Background requests wait long for the model and would keep the slots
+        # of the others, so they have slots of their own, and leave a CPU
+        # thread free.
+        self._background_decode_slots: asyncio.Semaphore = asyncio.Semaphore(self._background_limit)
+        self._background_cpu_slots: asyncio.Semaphore = asyncio.Semaphore(max(1, self._cpu_workers - 1))
         self._state: _State = _State.NEW
         self._pending: int = 0
         self._requests: set[RequestContext] = set()
@@ -158,6 +172,11 @@ class Engine(Generic[InputT, ParamsT]):
     def pending(self) -> int:
         """Number of admitted inputs that have not finished."""
         return self._pending
+
+    @property
+    def background_limit(self) -> int:
+        """Most background inputs computed at a time; more would only wait."""
+        return self._background_limit
 
     @property
     def model(self) -> Model[InputT, ParamsT]:
@@ -176,7 +195,11 @@ class Engine(Generic[InputT, ParamsT]):
 
     @property
     def waiting_requests(self) -> int:
-        """Number of admitted requests none of whose items has reached the model."""
+        """Number of admitted requests none of whose items has reached the model.
+
+        Background requests are not counted, here and in
+        :attr:`running_requests`.
+        """
         return sum(not request.has_reached_model for request in self._requests)
 
     @property
@@ -312,13 +335,17 @@ class Engine(Generic[InputT, ParamsT]):
         (output,) = await self.infer_many([item], params, request=request)
         return InferenceResult(output=output, request_id=request.request_id, stages=request.stages)
 
-    def new_request(self, request_id: str | None = None) -> RequestContext:
+    def new_request(self, request_id: str | None = None, *, is_background: bool = False) -> RequestContext:
         """Create the record that collects a request's timings.
 
         Parameters
         ----------
         request_id : str | None
             Id for logs; generated when missing.
+        is_background : bool
+            Whether other requests go first. ``max_pending`` and
+            ``timeout_seconds`` do not apply to such a request, so the caller
+            has to limit how many it submits; see :attr:`background_limit`.
 
         Returns
         -------
@@ -326,7 +353,7 @@ class Engine(Generic[InputT, ParamsT]):
             Pass it to :meth:`infer_many` and read it afterwards, even when
             the request failed.
         """
-        return RequestContext(request_id or f"{self._model.task}-{uuid.uuid4().hex}")
+        return RequestContext(request_id or f"{self._model.task}-{uuid.uuid4().hex}", is_background=is_background)
 
     async def infer_many(
         self,
@@ -373,11 +400,13 @@ class Engine(Generic[InputT, ParamsT]):
         validated = self._validate(params)
         if not inputs:
             return []
+        request = request or self.new_request()
+        if request.is_background:
+            return await self._run_in_background(inputs, validated, request)
         if len(inputs) > self._max_pending:
             raise InvalidInputError(f"A request may have at most {self._max_pending} inputs, got {len(inputs)}.")
         if self._pending + len(inputs) > self._max_pending:
             raise OverloadedError(f"{self._pending} inputs are already in progress; retry later.")
-        request = request or self.new_request()
         self._pending += len(inputs)
         self._requests.add(request)
         token = current_request.set(request)
@@ -436,7 +465,14 @@ class Engine(Generic[InputT, ParamsT]):
         if self._cpu_pool is None:
             raise EngineStoppedError("The engine is stopped.")
         context = copy_context()
-        return await asyncio.get_running_loop().run_in_executor(self._cpu_pool, lambda: context.run(func))
+        loop = asyncio.get_running_loop()
+        request = current_request.get()
+        if request is None or not request.is_background:
+            return await loop.run_in_executor(self._cpu_pool, lambda: context.run(func))
+        async with self._background_cpu_slots:
+            if self._cpu_pool is None:
+                raise EngineStoppedError("The engine is stopped.")
+            return await loop.run_in_executor(self._cpu_pool, lambda: context.run(func))
 
     # --- internals ---
 
@@ -454,6 +490,31 @@ class Engine(Generic[InputT, ParamsT]):
             The override passed to the engine, or the method's own limits.
         """
         return self._batch_configs.get(stage) or self._model.stages()[stage].config
+
+    async def _run_in_background(
+        self, inputs: Sequence[object], params: ParamsT, request: RequestContext
+    ) -> list[object]:
+        """Run a request outside the limits meant for clients that wait.
+
+        Parameters
+        ----------
+        inputs : Sequence[object]
+            Raw inputs.
+        params : ParamsT
+            Validated parameters.
+        request : RequestContext
+            Record of the request.
+
+        Returns
+        -------
+        list[object]
+            Outputs in the order of `inputs`.
+        """
+        token = current_request.set(request)
+        try:
+            return await self._run_all(inputs, params, request)
+        finally:
+            current_request.reset(token)
 
     async def _run_all(self, inputs: Sequence[object], params: ParamsT, request: RequestContext) -> list[object]:
         """Run every input of a request concurrently.
@@ -512,7 +573,7 @@ class Engine(Generic[InputT, ParamsT]):
             return await self._model.run(cast(InputT, self._parser.parse(raw)), params)
         # The slot is held until the model is done, because that is how long
         # the decoded input stays in memory.
-        async with self._decode_slots:
+        async with self._background_decode_slots if request.is_background else self._decode_slots:
             loop = asyncio.get_running_loop()
             started_at = loop.time()
             item = await self.offload(lambda: self._parser.parse(raw))

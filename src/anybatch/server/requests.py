@@ -1,8 +1,8 @@
 """Read a request body: JSON, or files uploaded as multipart/form-data.
 
-Both forms carry the same things. In JSON, ``model`` and ``input`` sit next to
-the model's own parameters; in a form, the inputs are the files named
-``file`` and every other field is a parameter.
+Both forms carry the same things. In JSON, ``model``, ``input``, and
+``background`` sit next to the model's own parameters; in a form, the inputs
+are the files named ``file`` and every other field is a parameter.
 """
 
 import json
@@ -18,7 +18,9 @@ from anybatch.errors import InvalidInputError
 from anybatch.inputs import InputParser
 
 # Names the server reads itself; a model cannot use them for parameters.
-RESERVED_FIELDS = frozenset({"model", "input", "file"})
+RESERVED_FIELDS = frozenset({"model", "input", "file", "background"})
+# A form can only carry text.
+_FLAGS: Mapping[object, bool] = {True: True, False: False, "true": True, "false": False}
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,11 +35,14 @@ class InferenceRequest:
         Raw inputs; at least one.
     params : Mapping[str, object]
         Everything else in the body.
+    is_background : bool
+        Whether the client wants an id now and the result later.
     """
 
     model: str | None
     inputs: list[object]
     params: Mapping[str, object]
+    is_background: bool = False
 
 
 async def read_request(request: Request, parser: InputParser) -> InferenceRequest:
@@ -68,7 +73,12 @@ async def read_request(request: Request, parser: InputParser) -> InferenceReques
         raise InvalidInputError("model must be a string.")
     if not inputs:
         raise InvalidInputError("The request has no input.")
-    return InferenceRequest(model=model, inputs=inputs, params=params)
+    background = params.pop("background", False)
+    # The type check keeps out 1 and 0, which are equal to True and False, and
+    # lists, which cannot be looked up.
+    if not isinstance(background, bool | str) or background not in _FLAGS:
+        raise InvalidInputError("background must be true or false.")
+    return InferenceRequest(model=model, inputs=inputs, params=params, is_background=_FLAGS[background])
 
 
 async def _read_json(request: Request, parser: InputParser) -> tuple[object, list[object], dict[str, object]]:
