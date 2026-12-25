@@ -234,7 +234,7 @@ uv run anybatch bench photos/*.jpg --concurrency 1,8,32
 | CPU cores | What decoding and postprocessing cost the server |
 
 To let it find the fastest options for your model, machine, and inputs, use
-[`anybatch tune`](docs/batching.md#tuning):
+[`anybatch tune`](https://github.com/vasilypht/anybatch/blob/main/docs/batching.md#tuning):
 
 ```bash
 uv run anybatch tune yolo11n.pt photos/*.jpg --clients 32
