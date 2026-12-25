@@ -6,10 +6,12 @@ replacement for it.
 | Endpoint | |
 |---|---|
 | `POST /v1/<task>` | Runs the model. The task comes from the model: `detect`, `ocr`, `classify`, … |
+| `GET /v1/jobs/<id>`, `POST /v1/jobs/<id>/cancel` | [Background jobs](background-jobs.md), if the server accepts them |
 | `GET /v1/models` | The served model, with its `task` |
 | `GET /health` | 200 while requests are accepted, 503 while the server stops |
 | `GET /metrics` | [Prometheus metrics](production.md#metrics) |
 | `GET /docs`, `GET /openapi.json` | Documentation generated from the types of the model |
+| `GET /playground` | A page for trying the model in a browser |
 
 ## Request
 
@@ -42,7 +44,8 @@ coordinates refer to the image as people see it.
 curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg
 ```
 
-They share the parameters and succeed or fail together. If one row is itself a list, `[1, 2]` is one
+They share the parameters and succeed or fail together, except in a
+[background job](background-jobs.md). If one row is itself a list, `[1, 2]` is one
 input and `[[1, 2], [3, 4]]` are two.
 
 **API keys**, if the server has them, are sent as `Authorization: Bearer <key>`.
@@ -92,9 +95,9 @@ the same time, so the parts do not add up to `total_ms`.
 |---|---|---|---|
 | 400 | `invalid_request_error` | Unreadable input, wrong parameter, or more inputs than `--max-pending` | Fix the request |
 | 401 | `invalid_request_error` | Missing or wrong API key | Send a valid key |
-| 404 | `invalid_request_error` | Another `model`, or an endpoint this model does not have | Check `GET /v1/models` |
+| 404 | `invalid_request_error` | Another `model`, an endpoint this model does not have, or an unknown job | Check `GET /v1/models` |
 | 413 | `invalid_request_error` | The body is larger than `--max-body-mb` | Send less at once |
-| 429 | `rate_limit_error` | The queue is full | Retry after the seconds in `Retry-After` |
+| 429 | `rate_limit_error` | The queue is full, or there is no room for a new background job | Retry after the seconds in `Retry-After` |
 | 500 | `server_error` | The model failed | Look up the request id from the message in the log |
 | 503 | `server_error` | The server is stopping | Retry |
 | 504 | `timeout_error` | The request took longer than `--timeout` | Retry, or raise the limit |

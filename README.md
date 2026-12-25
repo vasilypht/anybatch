@@ -42,6 +42,7 @@ served one request; the engine batches the calls of all requests in flight.
 | [Presets](docs/presets.md) | look up options, parameters, and responses of the ready-made models |
 | [Writing a model](docs/writing-models.md) | serve a model of your own |
 | [HTTP API](docs/http-api.md) | look up requests, responses, and errors |
+| [Background jobs](docs/background-jobs.md) | process many inputs without waiting for the answer |
 | [Running in production](docs/production.md) | set up API keys, logs, metrics, and scaling |
 | [Batching and tuning](docs/batching.md) | understand batches, measure a server, and tune it |
 
