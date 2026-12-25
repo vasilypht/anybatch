@@ -5,7 +5,7 @@ one model and batches the requests that are in flight.
 
 | Page | Read it to |
 |---|---|
-| [Getting started](getting-started.md) | install anybatch, serve a model, and send the first request |
+| [Getting started](getting-started.md) | install anybatch, try a model in the terminal, serve it, and send the first request |
 | [Presets](presets.md) | serve YOLO, EasyOCR, PaddleOCR, timm, sentence-transformers, scikit-learn, or ONNX models without writing code |
 | [Writing a model](writing-models.md) | serve a model of your own |
 | [HTTP API](http-api.md) | look up requests, responses, and errors |
