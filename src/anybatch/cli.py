@@ -39,7 +39,12 @@ def show_version() -> None:
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def serve(
     context: typer.Context,
-    model: Annotated[str, typer.Argument(help="Preset (yolo, easyocr), YOLO weights (yolo11n.pt), or file.py:Class.")],
+    model: Annotated[
+        str,
+        typer.Argument(
+            help="Preset (yolo, easyocr, timm, sklearn), file (yolo11n.pt, model.joblib), or file.py:Class."
+        ),
+    ],
     host: Annotated[str, typer.Option(help="Address to listen on; 0.0.0.0 for all.")] = "127.0.0.1",
     port: Annotated[int, typer.Option(help="Port to listen on.")] = 8000,
     served_model_name: Annotated[str | None, typer.Option(help="Name in the API. Default: from the model.")] = None,
@@ -90,7 +95,7 @@ def serve(
             slow_request_seconds=slow_request_ms / 1000,
         )
         server = create_app(engine, settings, metrics)
-    except (AnyBatchError, TypeError, ValueError) as exc:
+    except (AnyBatchError, OSError, TypeError, ValueError) as exc:
         if log_level is LogLevel.DEBUG:
             raise
         typer.echo(f"Error: {exc}", err=True)

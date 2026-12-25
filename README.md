@@ -29,7 +29,7 @@ input at a time while the GPU sits mostly idle.
 served one request; the engine batches the calls of all requests in flight.
 
 > [!NOTE]
-> Early development. The engine, the HTTP server, and the presets for YOLO and EasyOCR work, but
+> Early development. The engine, the HTTP server, and the presets work, but
 > nothing has been measured on a GPU yet. What comes next is in the [roadmap](#roadmap).
 
 ## Features
@@ -60,6 +60,7 @@ uv sync --all-extras
 uv run anybatch serve yolo11n.pt                  # POST /v1/detect
 uv run anybatch serve yolo11n-seg.pt              # POST /v1/segment
 uv run anybatch serve easyocr --langs ru,en       # POST /v1/ocr
+uv run anybatch serve model.joblib                # POST /v1/classify or /v1/predict
 ```
 
 ```bash
@@ -91,20 +92,41 @@ curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
 
 ## Presets
 
-| | `yolo` | `easyocr` |
-|---|---|---|
-| Serve | `yolo11n.pt`, or `yolo --weights best.pt` | `easyocr` |
-| Endpoint | `/v1/detect` or `/v1/segment`, by the weights | `/v1/ocr` |
-| Request parameters | `conf`, `iou`, `max_det`, `classes`, `mask_format` | `min_score`, `text_threshold`, `low_text`, `link_threshold` |
-| Options | `--device`, `--imgsz`, `--half` | `--langs`, `--device`, `--model-dir`, `--canvas-size` |
-| Batched stages | `forward` | `detect`, `recognize` |
-| Extra | `yolo` | `easyocr` |
+| Preset | Serve | Endpoint | Request parameters |
+|---|---|---|---|
+| `yolo` | `yolo11n.pt`, `yolo11n-seg.pt`, `yolo11n-cls.pt`, or your `best.pt` | `/v1/detect`, `/v1/segment`, or `/v1/classify`, by the weights | `conf`, `iou`, `max_det`, `classes`, `mask_format`; `top_k` for classification |
+| `easyocr` | `easyocr --langs ru,en` | `/v1/ocr` | `min_score`, `text_threshold`, `low_text`, `link_threshold` |
+| `timm` | `timm --weights resnet50.a1_in1k` | `/v1/classify` | `top_k` |
+| `sklearn` | `model.joblib` | `/v1/classify` or `/v1/predict`, by the model | `top_k` for classification |
 
-Results are compared with the original libraries in [the tests](tests/integration/test_presets.py):
-batched detections and texts match `ultralytics` and `readtext()` on the same images.
+The packages of a preset are an extra with its name, such as `anybatch[yolo]`. Options, next to
+those of `anybatch serve`:
 
-Masks come as polygons, one per visible part of an object, or as exact COCO RLE with
+- `yolo`: `--weights`, `--device`, `--imgsz`, `--half`
+- `easyocr`: `--langs`, `--device`, `--model-dir`, `--canvas-size`
+- `timm`: `--weights`, `--checkpoint`, `--labels`, `--device`, `--half`
+- `sklearn`: `--weights`, `--labels`
+
+Results are compared with the original libraries in [the tests](tests/integration): requests that
+share a batch get what `ultralytics`, `easyocr`, `timm`, and `scikit-learn` return for them alone.
+
+**Masks** come as polygons, one per visible part of an object, or as exact COCO RLE with
 `mask_format=rle`.
+
+**Fine-tuned timm models** need the names of their classes:
+
+```bash
+anybatch serve timm --weights resnet50 --checkpoint best.pth --labels cat,dog    # or names.txt
+```
+
+**Tables** are sent as lists of values, or as objects if the model was trained on a data frame.
+Pipelines work, and so do the scikit-learn classes of XGBoost, LightGBM, and CatBoost, once those
+packages are installed:
+
+```bash
+curl localhost:8000/v1/classify -H "Content-Type: application/json" \
+  -d '{"input": [{"age": 31, "city": "Kazan"}, {"age": 19, "city": "Moscow"}]}'
+```
 
 > [!IMPORTANT]
 > The `yolo` preset uses [ultralytics](https://github.com/ultralytics/ultralytics), which is
@@ -272,11 +294,11 @@ key, one request after another, and hands them over.
 |---|---|
 | ✅ | Batching engine and the model API |
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
-| ✅ | Presets: YOLO detection and masks, EasyOCR |
+| ✅ | Presets: YOLO, EasyOCR, image classifiers from timm, scikit-learn and boosting |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ⏳ | Python client library: typed results and async calls instead of raw HTTP |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
-| ⏳ | Image classifiers, scikit-learn and boosting, ONNX |
+| ⏳ | ONNX |
 | ⏳ | More OCR models, BERT, several GPUs |
 
 ## Project layout
@@ -287,7 +309,7 @@ src/anybatch/
   batcher.py    queues, grouping, fairness, splitting of failed batches
   engine.py     threads, admission, timeouts, shutdown
   inputs.py     decoding and checking of inputs, ab.Image
-  presets/      YOLO, EasyOCR
+  presets/      YOLO, EasyOCR, timm, scikit-learn
   loading.py    model class and options from the command line
   bench.py      load generator
   cli.py        anybatch serve, anybatch bench
