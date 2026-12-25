@@ -440,10 +440,10 @@ key, one request after another, and hands them over.
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
-| ✅ | Background jobs that survive a restart, stored in SQLite |
+| ✅ | Background jobs that survive a restart, stored in SQLite; `submit` in the Python client |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
 | ✅ | Playground: try the served model by hand in the browser |
-| ⏳ | Background jobs in the Python client, and in Redis for several servers |
+| ⏳ | Background jobs in Redis, shared by several servers |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
 | ⏳ | More OCR models, BERT, several GPUs |
 | ⏳ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
