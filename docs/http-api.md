@@ -78,7 +78,7 @@ input and `[[1, 2], [3, 4]]` are two.
 | `created` | Unix time in seconds |
 | `data` | One entry per input, in order. `index` and `object` are always there, the rest depends on the model: see [presets](presets.md) |
 | `usage.inputs` | Number of inputs processed: images, texts, or rows |
-| `usage.prompt_tokens`, `usage.total_tokens` | Tokens the model read. Only for models that count them, such as [embeddings](presets.md#embeddings) |
+| `usage.prompt_tokens`, `usage.total_tokens` | Tokens the model read. Only for models that count them, such as [embeddings](presets.md#embeddings) and [BERT](presets.md#transformers) |
 | `timings` | Where the time went, in milliseconds |
 
 In `timings`, `decode_ms` is the decoding of the inputs, `queue_ms` the wait for a batch, and

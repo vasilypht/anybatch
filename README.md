@@ -78,6 +78,7 @@ uv run anybatch serve yolo11n-seg.pt              # POST /v1/segment
 uv run anybatch serve easyocr --langs ru,en       # POST /v1/ocr
 uv run anybatch serve paddleocr --lang ru         # POST /v1/ocr
 uv run anybatch serve embeddings --weights intfloat/multilingual-e5-small   # POST /v1/embeddings
+uv run anybatch serve transformers --weights my-bert   # POST /v1/classify or /v1/ner
 uv run anybatch serve model.joblib                # POST /v1/classify or /v1/predict
 uv run anybatch serve model.onnx                  # YOLO as above, others POST /v1/predict
 ```
@@ -118,6 +119,7 @@ curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
 | `paddleocr` | `paddleocr --lang ru` | `/v1/ocr` | `min_score`, `box_thresh`, `unclip_ratio` |
 | `timm` | `timm --weights resnet50.a1_in1k` | `/v1/classify` | `top_k` |
 | `embeddings` | `embeddings --weights intfloat/multilingual-e5-small` | `/v1/embeddings` | `dimensions`, `encoding_format`, `prompt_name`, `truncate` |
+| `transformers` | `transformers --weights dslim/bert-base-NER` | `/v1/classify` or `/v1/ner`, by the weights | `top_k` or `aggregation`; `truncate` |
 | `sklearn` | `model.joblib` | `/v1/classify` or `/v1/predict`, by the model | `top_k` for classification |
 | `onnx` | `model.onnx` | those of `yolo` for YOLO, else `/v1/predict` | those of `yolo` for YOLO, else none |
 
@@ -129,6 +131,7 @@ those of `anybatch serve`:
 - `paddleocr`: `--lang`, `--size` (`tiny`, `small`, `medium`), `--device`, `--model-dir`
 - `timm`: `--weights`, `--checkpoint`, `--labels`, `--device`, `--half`
 - `embeddings`: `--weights`, `--device`, `--half`
+- `transformers`: `--weights`, `--device`, `--half`
 - `sklearn`: `--weights`, `--labels`
 - `onnx`: `--weights`, `--device`, and `--imgsz` for YOLO with dynamic sizes
 
@@ -138,7 +141,7 @@ JPEG files are decoded with OpenCV, which comes with `yolo` and `easyocr`. Witho
 
 Results are compared with the original libraries in [the tests](tests/integration): requests that
 share a batch get what `ultralytics`, `easyocr`, `rapidocr`, `timm`, `sentence-transformers`,
-`scikit-learn`, and ONNX Runtime return for them alone.
+`transformers`, `scikit-learn`, and ONNX Runtime return for them alone.
 
 **Masks** come as polygons, one per visible part of an object, or as exact COCO RLE with
 `mask_format=rle`.
@@ -170,6 +173,15 @@ client.embeddings.create(model="embeddings", input=["first text", "second text"]
 A text over the limit of the model gets a 400 with both numbers; `truncate=true` cuts it instead. Some
 models expect a prompt before the text, and `prompt_name` adds one that comes with the weights. E5
 expects `query: ` or `passage: ` but does not declare them, so write them into the text yourself.
+
+**BERT** and other models of [transformers](https://github.com/huggingface/transformers) trained to
+classify texts or to find entities in them are served by the preset `transformers`. The weights decide
+which of the two it is:
+
+```bash
+anybatch serve transformers --weights dslim/bert-base-NER
+curl localhost:8000/v1/ner -H "Content-Type: application/json" -d '{"input": "Anna lives in Berlin"}'
+```
 
 **Tables** are sent as lists of values, or as objects if the model was trained on a data frame.
 Pipelines work, and so do the scikit-learn classes of XGBoost, LightGBM, and CatBoost, once those
@@ -229,6 +241,7 @@ uv run --all-extras python benchmarks/compare.py yolo
 uv run --all-extras python benchmarks/compare.py easyocr
 uv run --all-extras python benchmarks/compare.py paddleocr
 uv run --all-extras python benchmarks/compare.py embeddings
+uv run --all-extras python benchmarks/compare.py transformers
 ```
 
 A server handles HTTP on one CPU core. With a light model, such as gradient boosting, that core
@@ -243,7 +256,8 @@ gained nothing on 4 cores either.
 Embeddings do gain on a CPU. With `multilingual-e5-small` on 4 cores and texts of 1 to 200 words, 32
 clients got 135 requests per second, and 51 when the library was called for each request. A single
 client got 44 instead of 55, because each text waits up to 5 ms for others to join its batch;
-`--max-wait-ms 0` avoids that.
+`--max-wait-ms 0` avoids that. A DistilBERT classifier behaved the same: 90 against 47
+with 32 clients.
 
 ## Writing a model
 
@@ -563,7 +577,7 @@ key, one request after another, and hands them over.
 |---|---|
 | ✅ | Batching engine and the model API |
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
-| ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, text embeddings, scikit-learn and boosting |
+| ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, text embeddings, BERT for classification and NER, scikit-learn and boosting |
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
@@ -572,7 +586,7 @@ key, one request after another, and hands them over.
 | ✅ | Playground: try the served model by hand in the browser |
 | ⏳ | Background jobs in Redis, shared by several servers |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
-| ⏳ | BERT for classification and NER, several GPUs |
+| ⏳ | Several GPUs |
 | ⏳ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ⏳ | Docker images for CPU and GPU |
 

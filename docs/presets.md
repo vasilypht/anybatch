@@ -10,6 +10,7 @@ A preset is a ready-made model. It returns what the library it is built on retur
 | [`paddleocr`](#paddleocr) | `anybatch serve paddleocr --lang ru` | `/v1/ocr` |
 | [`timm`](#timm) | `anybatch serve timm --weights resnet50.a1_in1k` | `/v1/classify` |
 | [`embeddings`](#embeddings) | `anybatch serve embeddings --weights intfloat/multilingual-e5-small` | `/v1/embeddings` |
+| [`transformers`](#transformers) | `anybatch serve transformers --weights dslim/bert-base-NER` | `/v1/classify` or `/v1/ner` |
 | [`sklearn`](#scikit-learn) | `anybatch serve model.joblib` | `/v1/classify` or `/v1/predict` |
 | [`onnx`](#onnx) | `anybatch serve model.onnx` | those of `yolo` for YOLO, else `/v1/predict` |
 
@@ -205,6 +206,49 @@ client.embeddings.create(model="embeddings", input=["first text", "second text"]
 
 E5 expects `query: ` or `passage: ` before the text but does not declare them as prompts, so write them
 into the text yourself.
+
+## transformers
+
+BERT and other models of [transformers](https://github.com/huggingface/transformers) trained to classify
+texts, at `/v1/classify`, or to find entities in them, at `/v1/ner`. The weights decide which of the two
+it is. Weights for other tasks are refused at startup.
+
+| Option | Default | |
+|---|---|---|
+| `--weights` | required | A name on Hugging Face, or a folder |
+| `--device` | `auto` | PyTorch device |
+| `--half` | off | 16-bit floats, meant for GPUs |
+
+Both tasks take one text per input. A text over the limit of the model, often 512 tokens, is answered
+with 400; `truncate=true` cuts it instead.
+
+### Text classification
+
+Takes `top_k` and answers as in [YOLO classification](#classification). As in the pipeline of
+transformers, the scores add up to 1, unless the weights say that a text can have several labels; then
+each score stands alone. For a regression model, `score` is its output.
+
+### Entities
+
+`aggregation` chooses how tokens are joined into entities. The strategies are those of transformers:
+
+| `aggregation` | |
+|---|---|
+| `simple` (default) | Joins neighbors with the same label. May split a word if its parts got different ones |
+| `first`, `average`, `max` | Give each word one label: that of its first token, of the average, or of its surest token |
+
+```json
+{
+  "index": 0, "object": "ner",
+  "entities": [
+    {"label": "PER", "score": 0.9945, "text": "Anna", "start": 0, "end": 4},
+    {"label": "LOC", "score": 0.9992, "text": "Berlin", "start": 14, "end": 20}
+  ]
+}
+```
+
+`start` and `end` count characters of the input, so that `text` is `input[start:end]` in Python. In
+languages whose strings are UTF-16, such as JavaScript, emoji before the entity shift these positions.
 
 ## scikit-learn
 

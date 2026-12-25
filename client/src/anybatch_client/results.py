@@ -300,6 +300,42 @@ class EmbeddingsResult(Result):
     embedding: list[float]
 
 
+class Entity(Record):
+    """A name, a place, or another entity in a text.
+
+    Attributes
+    ----------
+    label : str
+        Kind of the entity, as the model names it.
+    score : float
+        Confidence, from 0 to 1.
+    text : str
+        The entity as it is written in the text.
+    start : int
+        Position of its first character.
+    end : int
+        Position after its last character: ``text == source[start:end]``.
+    """
+
+    label: str
+    score: float
+    text: str
+    start: int
+    end: int
+
+
+class NerResult(Result):
+    """Entities of one text.
+
+    Attributes
+    ----------
+    entities : list[Entity]
+        The entities in the order of the text; empty if there are none.
+    """
+
+    entities: list[Entity]
+
+
 class PredictResult(Result):
     """Prediction for one input.
 

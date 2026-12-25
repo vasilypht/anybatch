@@ -42,6 +42,10 @@ paddleocr = [
     "onnxruntime>=1.21",
     "rapidocr>=3.10",
 ]
+transformers = [
+    "torch>=2.6",
+    "transformers>=5.27",
+]
 embeddings = [
     "sentence-transformers>=6.3",
 ]

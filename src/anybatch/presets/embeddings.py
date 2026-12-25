@@ -25,6 +25,7 @@ from anybatch.errors import InvalidInputError
 from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.devices import resolve_device
+from anybatch.presets.texts import check_length, length_group
 
 type Vector = npt.NDArray[np.float32]
 
@@ -83,10 +84,6 @@ class _Tokens:
 def _batch_key(text: _Tokens) -> tuple[int | None, int]:
     """Group texts of similar length whose prompts are equally long.
 
-    A batch is padded to its longest text. On 4 CPU cores, with texts of 1 to
-    256 tokens and 64 concurrent requests, grouping lengths by powers of two
-    gave 3 times more texts per second, although batches got half as large.
-
     Parameters
     ----------
     text : _Tokens
@@ -96,9 +93,9 @@ def _batch_key(text: _Tokens) -> tuple[int | None, int]:
     -------
     tuple[int | None, int]
         Length of the prompt, which the network takes once for a whole batch,
-        and the power of two that the length of the text reaches.
+        and the group of the length of the text.
     """
-    return text.prompt_length, len(text).bit_length()
+    return text.prompt_length, length_group(len(text))
 
 
 class TextEmbedder(Model[str, EmbeddingsParams]):
@@ -212,11 +209,6 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
         -------
         _Tokens
             The tokens.
-
-        Raises
-        ------
-        InvalidInputError
-            If the text is over the limit and must not be cut.
         """
         name = prompt_name or self._network.default_prompt_name
         prompt = self._prompts.get(name) if name else None
@@ -230,11 +222,7 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
             if isinstance(value, torch.Tensor)
         }
         tokens = _Tokens(fields, cast(int | None, features.get("prompt_length")))
-        if self._limit is not None and len(tokens) > self._limit:
-            raise InvalidInputError(
-                f"The text has {len(tokens)} tokens, but the model reads at most {self._limit}. "
-                + "Split it, or pass truncate=true to drop the end."
-            )
+        check_length(len(tokens), self._limit)
         return tokens
 
 

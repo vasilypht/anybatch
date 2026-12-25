@@ -27,6 +27,7 @@ pip install "anybatch-client @ git+https://github.com/vasilypht/anybatch#subdire
 | `ocr` | image | `text`, and `lines` with `score` and `polygon` |
 | `classify` | row, text, or file | `label`, `score`, `top` |
 | `embeddings` | text | `embedding` |
+| `ner` | text | `entities` with `label`, `score`, `text`, `start`, `end` |
 | `predict` | row, text, or file | `output` |
 | `infer(task, ...)` | row, text, or file | whatever your model returns |
 

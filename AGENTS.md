@@ -51,7 +51,7 @@ service, one model per process.
 | Docstring check | `uv run pydoclint src client/src examples tools benchmarks` |
 | Tests and doctests | `uv run pytest` |
 | Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
-| Benchmark on a GPU | `uv run --all-extras python benchmarks/compare.py yolo` (or `easyocr`, `paddleocr`, `embeddings`) |
+| Benchmark on a GPU | `uv run --all-extras python benchmarks/compare.py yolo` (or `easyocr`, `paddleocr`, `embeddings`, `transformers`) |
 | Redraw the banner | `uv run --with pillow python tools/readme_banner.py` |
 
 ## Project decisions
