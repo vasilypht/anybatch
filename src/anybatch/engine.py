@@ -233,6 +233,7 @@ class Engine(Generic[InputT, ParamsT]):
         loop = asyncio.get_running_loop()
         started_at = loop.time()
         try:
+            await loop.run_in_executor(self._model_thread, self._parser.prepare)
             await loop.run_in_executor(self._model_thread, self._model.load)
         except BaseException:
             self._shut_down(wait=False)

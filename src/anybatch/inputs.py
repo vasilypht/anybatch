@@ -14,15 +14,18 @@ A type of your own works like :data:`Image`: annotate it with an
 
 import base64
 import binascii
+import functools
+import importlib
 import io
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, is_dataclass
-from types import UnionType
+from types import ModuleType, UnionType
 from typing import Annotated, TypeAliasType, Union, cast, get_args, get_origin, is_typeddict, override
 
 import numpy as np
 import numpy.typing as npt
+import structlog
 from PIL import Image as PilImage
 from PIL import ImageOps
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
@@ -33,6 +36,10 @@ from anybatch.errors import InvalidInputError
 # Pillow can open dozens of formats, some through external programs such as
 # Ghostscript. Clients are not trusted, so only common raster formats are read.
 _IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "BMP", "TIFF", "GIF")
+_JPEG_END = b"\xff\xd9"
+_EXIF_ORIENTATION = 0x0112
+
+_logger = structlog.get_logger(__name__)
 
 
 class InputDecoder(ABC):
@@ -41,6 +48,12 @@ class InputDecoder(ABC):
     Runs in the CPU pool, and the engine bounds how many decoded inputs exist
     at a time, so encoded inputs may queue without filling the memory.
     """
+
+    def prepare(self) -> None:  # noqa: B027 - overriding it is optional
+        """Get ready before the first input: import a library, warn about a missing one.
+
+        Called once when the engine starts. Does nothing by default.
+        """
 
     @abstractmethod
     def decode(self, raw: object) -> object:
@@ -81,6 +94,11 @@ class ImageDecoder(InputDecoder):
     The EXIF orientation is applied, so boxes refer to the image as people see
     it. Transparency is dropped.
 
+    JPEG files are decoded by OpenCV if it is installed, and by Pillow
+    otherwise. The pixels are the same, but Pillow takes longer. OpenCV is not
+    a dependency, because its packages overwrite each other's files:
+    ultralytics and easyocr install different ones.
+
     Attributes
     ----------
     max_pixels : int
@@ -89,6 +107,17 @@ class ImageDecoder(InputDecoder):
     """
 
     max_pixels: int = 50_000_000
+
+    @override
+    def prepare(self) -> None:
+        """Import OpenCV, or warn that decoding will be slower without it."""
+        _, problem = _find_opencv()
+        if problem is not None:
+            _logger.warning(
+                "opencv_not_available",
+                reason=problem,
+                hint="JPEG files are decoded with Pillow, which is slower; install opencv-python-headless",
+            )
 
     @override
     def decode(self, raw: object) -> object:
@@ -117,17 +146,71 @@ class ImageDecoder(InputDecoder):
                 pixels = image.width * image.height
                 if pixels > self.max_pixels:
                     raise InvalidInputError(f"The image has {pixels} pixels; the limit is {self.max_pixels}.")
-                upright = ImageOps.exif_transpose(image)
+                if image.format == "JPEG" and image.mode in ("RGB", "L") and data.endswith(_JPEG_END):
+                    # Without the end marker the file is cut off, and some
+                    # versions of OpenCV would fill the rest with gray.
+                    decoded = _decode_with_opencv(data)
+                    if decoded is not None:
+                        return decoded
+                # exif_transpose() and convert() copy the image even when
+                # there is nothing to change.
+                is_turned = image.getexif().get(_EXIF_ORIENTATION, 1) != 1
+                upright = ImageOps.exif_transpose(image) if is_turned else image
                 if upright.mode.startswith("I"):
                     # 16-bit grayscale: convert("RGB") would clip instead of scaling.
                     gray = (np.asarray(upright).astype(np.uint32) >> 8).astype(np.uint8)
                     return np.repeat(gray[:, :, None], 3, axis=2)
-                return np.array(upright.convert("RGB"))
+                return np.array(upright if upright.mode == "RGB" else upright.convert("RGB"))
         except InvalidInputError:
             raise
         except Exception as exc:
             # Pillow raises many unrelated types on damaged files.
             raise InvalidInputError("The input is not a readable image.") from exc
+
+
+@functools.cache
+def _find_opencv() -> tuple[ModuleType | None, str | None]:
+    """Import OpenCV if possible.
+
+    Returns
+    -------
+    tuple[ModuleType | None, str | None]
+        The module, or ``None`` and the reason. OpenCV can be installed and
+        still fail to import: the package with a GUI needs libGL, which small
+        container images do not have.
+    """
+    try:
+        return importlib.import_module("cv2"), None
+    except ImportError as exc:
+        return None, str(exc)
+
+
+def _decode_with_opencv(data: bytes) -> npt.NDArray[np.uint8] | None:
+    """Decode a JPEG file with OpenCV.
+
+    Parameters
+    ----------
+    data : bytes
+        Content of the file.
+
+    Returns
+    -------
+    npt.NDArray[np.uint8] | None
+        RGB pixels with the EXIF orientation applied, or ``None`` if OpenCV is
+        missing or cannot read the file; Pillow then has the last word.
+    """
+    cv2, _ = _find_opencv()
+    if cv2 is None:
+        return None
+    encoded = np.frombuffer(data, dtype=np.uint8)
+    try:
+        # Old versions have only BGR.
+        if hasattr(cv2, "IMREAD_COLOR_RGB"):
+            return cv2.imdecode(encoded, cv2.IMREAD_COLOR_RGB)
+        pixels = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+        return None if pixels is None else cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB)
+    except cv2.error:
+        return None
 
 
 # An RGB image: arrays inside the model, files or base64 on the wire.
@@ -151,6 +234,8 @@ class InputParser:
         also be written as an object, it is 0 while `list_depth` is 1.
     json_schema : Mapping[str, object]
         Schema of one input.
+    prepare : Callable[[], None]
+        Called once, before the first input.
     """
 
     parse: Callable[[object], object]
@@ -158,6 +243,7 @@ class InputParser:
     list_depth: int
     object_depth: int
     json_schema: Mapping[str, object]
+    prepare: Callable[[], None] = lambda: None
 
     def split(self, value: object) -> list[object]:
         """Separate the ``input`` field of a request into single inputs.
@@ -200,7 +286,12 @@ def build_parser(input_type: object) -> InputParser:
         for mark in get_args(input_type)[1:]:
             if isinstance(mark, InputDecoder):
                 return InputParser(
-                    mark.decode, is_heavy=True, list_depth=0, object_depth=0, json_schema=mark.json_schema()
+                    mark.decode,
+                    is_heavy=True,
+                    list_depth=0,
+                    object_depth=0,
+                    json_schema=mark.json_schema(),
+                    prepare=mark.prepare,
                 )
     if input_type is object:
         return InputParser(lambda raw: raw, is_heavy=False, list_depth=0, object_depth=0, json_schema={})
