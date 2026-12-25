@@ -232,6 +232,9 @@ the embeddings.
 | `sklearn` | `anybatch serve model.joblib` | Predictions for rows of a table; XGBoost, LightGBM, and CatBoost too |
 | `onnx` | `anybatch serve model.onnx` | Whatever the model returns; an exported YOLO answers like its `.pt` file |
 
+For a file or a folder of your own, `anybatch serve best.pt` or `anybatch serve ./my-bert`,
+[the contents choose the preset](https://github.com/vasilypht/anybatch/blob/main/docs/presets.md#which-preset-serves-a-file).
+
 Install the extra of the model you need, such as `pip install "anybatch[yolo]"`. Missing weights are
 downloaded on the first start. [Tests](https://github.com/vasilypht/anybatch/tree/main/tests/integration)
 compare the results with the original libraries, with several requests in a batch. Options, parameters,

@@ -71,7 +71,8 @@ PRESETS = {
     )
 }
 
-# Files that can be served without naming the preset.
+# Presets of files that do not exist yet or do not tell what they hold; see
+# anybatch.detection.
 PRESET_BY_SUFFIX = {
     ".pt": "yolo",
     ".onnx": "onnx",

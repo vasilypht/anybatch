@@ -129,7 +129,7 @@ requires-dist = [
     { name = "scikit-learn", marker = "extra == 'sklearn'", specifier = ">=1.6" },
     { name = "sentence-transformers", marker = "extra == 'embeddings'", specifier = ">=6.3" },
     { name = "structlog", specifier = ">=24.4" },
-    { name = "timm", marker = "extra == 'timm'", specifier = ">=1.0.12" },
+    { name = "timm", marker = "extra == 'timm'", specifier = ">=1.0.16" },
     { name = "torch", marker = "extra == 'transformers'", specifier = ">=2.6" },
     { name = "transformers", marker = "extra == 'transformers'", specifier = ">=5.27" },
     { name = "typer", specifier = ">=0.15" },
