@@ -331,6 +331,9 @@ class SqliteJobStore(JobStore):
             "auto_vacuum = INCREMENTAL",
             "journal_mode = WAL",
             "foreign_keys = ON",
+            # Overwrite deleted inputs, which are client data. SQLite of Debian and
+            # Ubuntu does it by default, but not that of Python installed by uv.
+            "secure_delete = ON",
         ):
             _ = database.execute(f"PRAGMA {pragma}").fetchall()
         self._sync_commits(False)

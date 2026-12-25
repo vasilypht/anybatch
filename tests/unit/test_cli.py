@@ -67,8 +67,10 @@ def test_serve_answers_logs_json_and_stops_cleanly() -> None:
 def test_wrong_arguments_end_with_a_short_message(arguments: list[str], message: str) -> None:
     result = subprocess.run([*COMMAND, *arguments], capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 2
-    assert message in result.stderr
-    assert "Traceback" not in result.stderr
+    # Typer forces colors on GitHub Actions, and they split the name of an option.
+    stderr = re.sub(r"\x1b\[[\d;]*m", "", result.stderr)
+    assert message in stderr
+    assert "Traceback" not in stderr
 
 
 def test_help_shows_the_defaults_that_apply() -> None:
