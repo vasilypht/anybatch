@@ -251,8 +251,13 @@ There is a method for each task and `infer` for your own. See
 
 ## How fast is it
 
-Batching pays off when the hardware runs 16 inputs together in much less time than one by one. So far it
-was measured on a CPU only; GPU results are next.
+Batching pays off when the hardware runs 16 inputs together in much less time than one by one.
+
+| 32 clients, RTX 5060 Ti | Library called for each request | anybatch |
+|---|---:|---:|
+| Embeddings, `multilingual-e5-small` | 289 requests/s | **1308 requests/s** |
+| Text classifier, DistilBERT | 484 requests/s | **1421 requests/s** |
+| Detection, `yolo11n.pt` | 176 requests/s | **579 requests/s** |
 
 | 32 clients, 4 CPU cores | Library called for each request | anybatch |
 |---|---:|---:|

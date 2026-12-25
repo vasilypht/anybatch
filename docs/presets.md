@@ -26,8 +26,9 @@ not exist, such as `cuda:1`, is an error.
 
 > [!NOTE]
 > On a GPU, all presets for images and texts have been [measured](batching.md#on-a-gpu). The results of
-> `embeddings`, `transformers`, and `timm` have been compared with the libraries there, those of the
-> others only on a CPU.
+> `embeddings`, `transformers`, `timm`, and `yolo`, also as an ONNX file, have been compared with the
+> libraries there. `paddleocr` has been compared with its own results on a CPU, for English only.
+> `easyocr` has been checked only on a CPU.
 
 JPEG files are decoded with OpenCV, which comes with `yolo`, `easyocr`, and `paddleocr`.
 Without it, Pillow decodes the same pixels more slowly, and the server logs `opencv_not_available` at
