@@ -397,10 +397,9 @@ key, one request after another, and hands them over.
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
-| ✅ | Playground: try the served model in a browser |
+| ✅ | Playground: try the served model by hand in the browser |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
 | ⏳ | More OCR models, BERT, several GPUs |
-| ⏳ | Web playground: try the served model by hand in the browser |
 | ⏳ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ⏳ | Docker images for CPU and GPU |
 
