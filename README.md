@@ -214,14 +214,17 @@ import numpy as np
 import anybatch as ab
 
 
-class Iris(ab.Model[list[float]]):
+type Row = list[float]
+
+
+class Iris(ab.Model):
     task = "classify"
 
     def load(self) -> None:
         self.model = joblib.load("iris.joblib")
 
     @ab.batched(max_batch_size=256, max_wait_ms=0)
-    def forward(self, rows: list[list[float]]) -> list[int]:
+    def forward(self, rows: list[Row]) -> list[int]:
         return self.model.predict(np.asarray(rows)).tolist()
 ```
 
@@ -234,7 +237,7 @@ class OcrParams(ab.Params):
     min_score: float = 0.3
 
 
-class Ocr(ab.Model[ab.Image, OcrParams]):  # files and base64 arrive as RGB arrays
+class Ocr(ab.Model):
     task = "ocr"
 
     @ab.batched(max_batch_size=8, key=image_shape)  # only equal shapes share a batch
@@ -243,15 +246,20 @@ class Ocr(ab.Model[ab.Image, OcrParams]):  # files and base64 arrive as RGB arra
     @ab.batched(max_batch_size=64, key=width_bucket)
     def recognize(self, crops: list[ab.Image]) -> list[Line]: ...
 
-    async def run(self, item: ab.Image, params: OcrParams) -> list[Line]:
-        boxes = await self.detect(item)
-        crops = await self.offload(cut_out, item, boxes)
+    async def run(self, page: ab.Image, params: OcrParams) -> list[Line]:
+        boxes = await self.detect(page)  # files and base64 arrive as RGB arrays
+        crops = await self.offload(cut_out, page, boxes)
         lines = await self.recognize.map(crops)
         return [line for line in lines if line.score >= params.min_score]
 ```
 
-The type in brackets says what one input is. `ab.Image` is decoded for you; `str`,
-`list[float]`, or a pydantic model is checked, and a wrong input gets a clear 400.
+The signatures say what the model takes: the first argument of `run` is one input and the second
+its parameters; without `run`, one input is an item of the list in `forward`. `ab.Image` is decoded
+for you; `str`, `list[float]`, or a pydantic model is checked, and a wrong input gets a clear 400.
+
+The types can also go in brackets, `class Ocr(ab.Model[ab.Image, OcrParams])`. That is worth it if
+you call `engine.infer(...)` from your own code and want a type checker to check the input. If the
+brackets and the signatures contradict each other, the model does not start.
 
 **From Python**, without a server:
 

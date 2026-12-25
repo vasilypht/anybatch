@@ -1,12 +1,12 @@
 """Turn what a client sent into what a model takes.
 
-The first type argument of a model says what one input is, and everything here
-follows from it::
+The signatures of a model, or the first type argument of its base class, say
+what one input is, and everything here follows from it::
 
-    Model[Image]         JPEG, PNG, ... as bytes or base64 -> RGB array
-    Model[list[float]]   JSON checked by pydantic
-    Model[str]           the same
-    Model                anything, unchecked
+    Image           JPEG, PNG, ... as bytes or base64 -> RGB array
+    list[float]     JSON checked by pydantic
+    str             the same
+    not annotated   anything, unchecked
 
 A type of your own works like :data:`Image`: annotate it with an
 :class:`InputDecoder`, ``Audio = Annotated[Waveform, AudioDecoder()]``.
@@ -21,7 +21,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, is_dataclass
 from types import ModuleType, UnionType
-from typing import Annotated, TypeAliasType, Union, cast, get_args, get_origin, is_typeddict, override
+from typing import Annotated, Union, cast, get_args, get_origin, is_typeddict, override
 
 import numpy as np
 import numpy.typing as npt
@@ -31,6 +31,7 @@ from PIL import ImageOps
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from pydantic.errors import PydanticSchemaGenerationError
 
+from anybatch.annotations import resolve_alias
 from anybatch.errors import InvalidInputError
 
 # Pillow can open dozens of formats, some through external programs such as
@@ -275,15 +276,16 @@ def build_parser(input_type: object) -> InputParser:
     Parameters
     ----------
     input_type : object
-        First type argument of the model.
+        ``Model.input_type``; may be an alias made with ``type``.
 
     Returns
     -------
     InputParser
         Parser for that type.
     """
-    if get_origin(input_type) is Annotated:
-        for mark in get_args(input_type)[1:]:
+    resolved = resolve_alias(input_type)
+    if get_origin(resolved) is Annotated:
+        for mark in get_args(resolved)[1:]:
             if isinstance(mark, InputDecoder):
                 return InputParser(
                     mark.decode,
@@ -293,7 +295,7 @@ def build_parser(input_type: object) -> InputParser:
                     json_schema=mark.json_schema(),
                     prepare=mark.prepare,
                 )
-    if input_type is object:
+    if resolved is object:
         return InputParser(lambda raw: raw, is_heavy=False, list_depth=0, object_depth=0, json_schema={})
     # TypeAdapter takes any type form; `type` is the closest a checker knows.
     type_form = cast(type[object], input_type)
@@ -403,8 +405,7 @@ def _list_depth(input_type: object, *, of_objects: bool = False) -> int:
     int
         ``2`` for the example, ``0`` for anything that is not a list.
     """
-    while isinstance(input_type, TypeAliasType):
-        input_type = input_type.__value__
+    input_type = resolve_alias(input_type)
     origin, arguments = get_origin(input_type) or input_type, get_args(input_type)
     if origin in (Union, UnionType):
         wanted = [variant for variant in arguments if _holds_objects(variant) == of_objects]
@@ -427,8 +428,7 @@ def _holds_objects(input_type: object) -> bool:
     bool
         Whether its innermost element is an object.
     """
-    while isinstance(input_type, TypeAliasType):
-        input_type = input_type.__value__
+    input_type = resolve_alias(input_type)
     origin, arguments = get_origin(input_type) or input_type, get_args(input_type)
     if origin in (list, tuple, Sequence):
         return bool(arguments) and _holds_objects(arguments[0])
