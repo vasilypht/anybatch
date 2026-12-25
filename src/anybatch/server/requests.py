@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from pydantic_core import from_json
 from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException
 from starlette.requests import Request
 
 from anybatch.errors import InvalidInputError
@@ -118,18 +119,21 @@ async def _read_form(request: Request) -> tuple[object, list[object], dict[str, 
     Raises
     ------
     InvalidInputError
-        If a file is not in the field ``file``.
+        If the form is malformed or a file is not in the field ``file``.
     """
     inputs: list[object] = []
     fields: dict[str, list[object]] = {}
-    async with request.form() as form:
-        for name, value in form.multi_items():
-            if isinstance(value, UploadFile):
-                if name != "file":
-                    raise InvalidInputError(f"Upload files in the field 'file', not {name!r}.")
-                inputs.append(await value.read())
-            else:
-                fields.setdefault(name, []).append(value if name == "model" else _parse_field(value))
+    try:
+        async with request.form() as form:
+            for name, value in form.multi_items():
+                if isinstance(value, UploadFile):
+                    if name != "file":
+                        raise InvalidInputError(f"Upload files in the field 'file', not {name!r}.")
+                    inputs.append(await value.read())
+                else:
+                    fields.setdefault(name, []).append(value if name == "model" else _parse_field(value))
+    except MultiPartException as exc:
+        raise InvalidInputError(f"The form is malformed: {exc.message}") from exc
     params = {name: values[0] if len(values) == 1 else values for name, values in fields.items()}
     return params.pop("model", None), inputs, params
 

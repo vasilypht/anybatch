@@ -471,13 +471,15 @@ class Engine(Generic[InputT, ParamsT]):
         list[object]
             Outputs in the order of `inputs`.
         """
+        if len(inputs) == 1:
+            return [await self._run_one(inputs[0], params, request)]
         tasks = [asyncio.create_task(self._run_one(item, params, request)) for item in inputs]
         try:
             _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
             for index, task in enumerate(tasks):
                 if not task.done() or not (error := task.exception()):
                     continue
-                if isinstance(error, InvalidInputError) and len(tasks) > 1:
+                if isinstance(error, InvalidInputError):
                     raise InvalidInputError(f"input[{index}]: {error}") from error
                 raise error
             return [task.result() for task in tasks]

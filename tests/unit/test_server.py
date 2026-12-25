@@ -258,6 +258,29 @@ async def test_disconnected_client_does_not_reach_the_model() -> None:
     assert 'anybatch:requests_total{status="499"} 1.0' in metrics.render().decode()
 
 
+async def test_client_that_leaves_during_the_upload_is_not_a_model_failure() -> None:
+    metrics = ServerMetrics()
+    app = create_app(Engine(Echo()), SETTINGS, metrics)
+    messages = [
+        {"type": "http.request", "body": b'{"input": ', "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+
+    async def receive() -> dict[str, object]:
+        return messages.pop(0)
+
+    async def send(message: object) -> None:
+        pass
+
+    scope = {"type": "http", "method": "POST", "path": "/v1/echo", "query_string": b"",
+             "headers": [(b"content-type", b"application/json")]}  # fmt: skip
+    with capture_logs() as logs:
+        async with app.router.lifespan_context(app):
+            await app(scope, receive, send)
+    assert 'anybatch:requests_total{status="499"} 1.0' in metrics.render().decode()
+    assert not [entry for entry in logs if entry["event"] == "request_failed"]
+
+
 async def test_only_a_sample_of_routine_requests_is_logged() -> None:
     quiet = replace(SETTINGS, access_log_sample=0.0)
     with capture_logs() as logs:
