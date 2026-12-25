@@ -1,6 +1,6 @@
 [project]
 name = "anybatch"
-version = "0.0.1"
+version = "0.0.2"
 description = "vLLM-style serving for non-LLM models: OCR, YOLO, classifiers and classic ML with async dynamic batching"
 readme = "README.md"
 license = "Apache-2.0"
