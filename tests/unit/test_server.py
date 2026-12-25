@@ -5,8 +5,8 @@ import base64
 import io
 import re
 import threading
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from pathlib import Path
 from typing import override
@@ -16,11 +16,13 @@ import numpy as np
 import pytest
 from PIL import Image as PilImage
 from pydantic import Field
+from server_modes import ServeHttp
 from structlog.testing import capture_logs
 
 from anybatch import BatchConfig, Engine, Image, Model, Params, batched
 from anybatch.server.app import ServerSettings, create_app
 from anybatch.server.auth import KeyFile, SharedKey
+from anybatch.server.backend import LocalBackend
 from anybatch.server.metrics import ServerMetrics
 
 pytestmark = pytest.mark.anyio
@@ -74,18 +76,19 @@ class Blocked(Model[str]):
         return texts
 
 
-@asynccontextmanager
-async def client_for[InputT, ParamsT: Params](
-    model: Model[InputT, ParamsT], settings: ServerSettings = SETTINGS, **options: object
-) -> AsyncGenerator[httpx.AsyncClient, None]:
-    metrics = ServerMetrics()
-    engine = Engine(model, on_batch=metrics.record_batch, **options)  # pyright: ignore[reportArgumentType]
-    app = create_app(engine, settings, metrics)
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client,
-    ):
-        yield client
+type ClientFor = Callable[..., AbstractAsyncContextManager[httpx.AsyncClient]]
+
+
+@pytest.fixture
+def client_for(serve_http: ServeHttp) -> ClientFor:
+    def build[InputT, ParamsT: Params](
+        model: Model[InputT, ParamsT], settings: ServerSettings = SETTINGS, **options: object
+    ) -> AbstractAsyncContextManager[httpx.AsyncClient]:
+        metrics = ServerMetrics()
+        engine = Engine(model, on_batch=metrics.record_batch, **options)  # pyright: ignore[reportArgumentType]
+        return serve_http(LocalBackend(engine, metrics), settings)
+
+    return build
 
 
 def png(red: int = 255, size: tuple[int, int] = (4, 2)) -> bytes:
@@ -94,7 +97,7 @@ def png(red: int = 255, size: tuple[int, int] = (4, 2)) -> bytes:
     return buffer.getvalue()
 
 
-async def test_json_request_returns_openai_style_list() -> None:
+async def test_json_request_returns_openai_style_list(client_for: ClientFor) -> None:
     images = [base64.b64encode(png(red)).decode() for red in (255, 0)]
     async with client_for(Detector()) as client:
         response = await client.post("/v1/detect", json={"model": "toy", "input": images, "conf": 0.9})
@@ -111,7 +114,7 @@ async def test_json_request_returns_openai_style_list() -> None:
     assert body["timings"].keys() == {"decode_ms", "queue_ms", "infer_ms", "total_ms"}
 
 
-async def test_tokens_are_summed_in_usage() -> None:
+async def test_tokens_are_summed_in_usage(client_for: ClientFor) -> None:
     class Counting(Echo):
         @override
         async def run(self, item: str, params: Params) -> str:
@@ -125,7 +128,7 @@ async def test_tokens_are_summed_in_usage() -> None:
     assert "anybatch:prompt_tokens_total 3.0" in metrics
 
 
-async def test_file_upload_is_equivalent_to_json() -> None:
+async def test_file_upload_is_equivalent_to_json(client_for: ClientFor) -> None:
     async with client_for(Detector()) as client:
         response = await client.post(
             "/v1/detect",
@@ -138,7 +141,7 @@ async def test_file_upload_is_equivalent_to_json() -> None:
     assert body["data"][0]["classes"] == [1, 2]
 
 
-async def test_concurrent_requests_share_a_batch() -> None:
+async def test_concurrent_requests_share_a_batch(client_for: ClientFor) -> None:
     async with client_for(Detector()) as client:
         responses = await asyncio.gather(
             *(client.post("/v1/detect", files={"file": png()}) for _ in range(8)),
@@ -166,7 +169,7 @@ async def test_concurrent_requests_share_a_batch() -> None:
         ([1], 400, '"input" field'),
     ],
 )
-async def test_wrong_request_gets_a_clear_error(body: object, status: int, message: str) -> None:
+async def test_wrong_request_gets_a_clear_error(client_for: ClientFor, body: object, status: int, message: str) -> None:
     async with client_for(Echo()) as client:
         response = await client.post("/v1/echo", json=body)
     error = response.json()["error"]
@@ -175,7 +178,7 @@ async def test_wrong_request_gets_a_clear_error(body: object, status: int, messa
     assert message in error["message"]
 
 
-async def test_malformed_bodies_and_paths_use_the_same_error_shape() -> None:
+async def test_malformed_bodies_and_paths_use_the_same_error_shape(client_for: ClientFor) -> None:
     async with client_for(Echo()) as client:
         responses = [
             await client.post("/v1/echo", content=b"{", headers={"content-type": "application/json"}),
@@ -188,7 +191,7 @@ async def test_malformed_bodies_and_paths_use_the_same_error_shape() -> None:
     assert all(response.json()["error"]["message"] for response in responses)
 
 
-async def test_large_body_is_rejected() -> None:
+async def test_large_body_is_rejected(client_for: ClientFor) -> None:
     async with client_for(Echo(), replace(SETTINGS, max_body_bytes=100)) as client:
         as_json = await client.post("/v1/echo", json={"input": "a" * 200})
         as_file = await client.post("/v1/echo", files={"file": b"a" * 200})
@@ -197,7 +200,7 @@ async def test_large_body_is_rejected() -> None:
         assert response.json()["error"]["type"] == "invalid_request_error"
 
 
-async def test_model_failure_hides_details_and_spares_others() -> None:
+async def test_model_failure_hides_details_and_spares_others(client_for: ClientFor) -> None:
     with capture_logs() as logs:
         async with client_for(Echo(), batch_configs={"forward": BatchConfig(8, 20)}) as client:
             crashed, fine = await asyncio.gather(
@@ -211,7 +214,7 @@ async def test_model_failure_hides_details_and_spares_others() -> None:
     assert failure["request_id"] in crashed.json()["error"]["message"]
 
 
-async def test_api_key_protects_v1_only() -> None:
+async def test_api_key_protects_v1_only(client_for: ClientFor) -> None:
     async with client_for(Echo(), replace(SETTINGS, authenticator=SharedKey("key"))) as client:
         assert (await client.post("/v1/echo", json={"input": "a"})).status_code == 401
         assert (await client.get("/v1/models", headers={"authorization": "Bearer wrong"})).status_code == 401
@@ -223,7 +226,7 @@ async def test_api_key_protects_v1_only() -> None:
         assert (await client.get("/metrics")).status_code == 200
 
 
-async def test_log_names_the_client_but_never_the_key(tmp_path: Path) -> None:
+async def test_log_names_the_client_but_never_the_key(client_for: ClientFor, tmp_path: Path) -> None:
     path = tmp_path / "clients.keys"
     _ = path.write_text("mobile-app: secret-1\nbilling: secret-2\n")
     with capture_logs() as logs:
@@ -239,7 +242,7 @@ async def test_log_names_the_client_but_never_the_key(tmp_path: Path) -> None:
     assert "secret" not in str(logs)
 
 
-async def test_documentation_asks_for_a_key_only_when_one_is_required() -> None:
+async def test_documentation_asks_for_a_key_only_when_one_is_required(client_for: ClientFor) -> None:
     async with client_for(Echo(), replace(SETTINGS, authenticator=SharedKey("key"))) as client:
         protected = (await client.get("/openapi.json")).json()
     async with client_for(Echo()) as client:
@@ -251,7 +254,7 @@ async def test_documentation_asks_for_a_key_only_when_one_is_required() -> None:
     assert "securitySchemes" not in public["components"]
 
 
-async def test_full_queue_answers_429_and_slow_model_504() -> None:
+async def test_full_queue_answers_429_and_slow_model_504(client_for: ClientFor) -> None:
     model = Blocked()
     async with client_for(model, max_pending=1, timeout_seconds=0.2) as client:
         slow = asyncio.create_task(client.post("/v1/echo", json={"input": "a"}))
@@ -326,7 +329,7 @@ async def test_client_that_leaves_during_the_upload_is_not_a_model_failure() -> 
     assert not [entry for entry in logs if entry["event"] == "request_failed"]
 
 
-async def test_only_a_sample_of_routine_requests_is_logged() -> None:
+async def test_only_a_sample_of_routine_requests_is_logged(client_for: ClientFor) -> None:
     quiet = replace(SETTINGS, access_log_sample=0.0)
     with capture_logs() as logs:
         async with client_for(Echo(), quiet) as client:
@@ -338,7 +341,7 @@ async def test_only_a_sample_of_routine_requests_is_logged() -> None:
     assert statuses == [400, 200]
 
 
-async def test_documentation_shows_the_parameters_of_the_model() -> None:
+async def test_documentation_shows_the_parameters_of_the_model(client_for: ClientFor) -> None:
     async with client_for(Detector()) as client:
         schema = (await client.get("/openapi.json")).json()
     content = schema["paths"]["/v1/detect"]["post"]["requestBody"]["content"]
@@ -349,7 +352,7 @@ async def test_documentation_shows_the_parameters_of_the_model() -> None:
     assert "file" in content["multipart/form-data"]["schema"]["properties"]
 
 
-async def test_playground_is_served_without_a_key_and_loads_only_its_own_files() -> None:
+async def test_playground_is_served_without_a_key_and_loads_only_its_own_files(client_for: ClientFor) -> None:
     settings = replace(SETTINGS, authenticator=SharedKey("key"))
     async with client_for(Echo(), settings) as client:
         page = await client.get("/playground")
@@ -368,7 +371,7 @@ async def test_playground_is_served_without_a_key_and_loads_only_its_own_files()
     assert not [path for path in schema["paths"] if "playground" in path]
 
 
-async def test_playground_can_be_turned_off() -> None:
+async def test_playground_can_be_turned_off(client_for: ClientFor) -> None:
     async with client_for(Echo(), replace(SETTINGS, playground=False)) as client:
         responses = [await client.get(path) for path in ("/playground", "/playground/app.js")]
     assert [response.status_code for response in responses] == [404, 404]

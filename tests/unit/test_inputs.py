@@ -94,7 +94,7 @@ def test_image_with_too_many_pixels_is_rejected() -> None:
     ],
 )
 def test_input_field_holds_one_input_or_several(input_type: object, value: object, expected: list[object]) -> None:
-    assert build_parser(input_type).split(value) == expected
+    assert build_parser(input_type).format.split(value) == expected
 
 
 def test_wrong_type_is_explained_without_quoting_the_value() -> None:

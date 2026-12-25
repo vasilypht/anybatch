@@ -6,13 +6,23 @@ are imported inside the functions.
 """
 
 import os
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Unpack
 
 import structlog
 
-from anybatch.config import AppOptions, ConfigError, ServeOptions, ServerConfig, Settings, batch_configs, load_settings
+from anybatch.config import (
+    AppOptions,
+    ConfigError,
+    EngineMode,
+    ServeOptions,
+    ServerConfig,
+    Settings,
+    batch_configs,
+    load_settings,
+)
 from anybatch.engine import Engine
 from anybatch.loading import create_model
 from anybatch.model import InputT, Model, ParamsT
@@ -21,6 +31,9 @@ from anybatch.server.logs import configure_logging
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+    from anybatch.server.app import ServerSettings
+    from anybatch.server.backend import LocalBackend
 
 _logger = structlog.get_logger("anybatch.server")
 
@@ -51,7 +64,7 @@ def serve(
     """
     settings = load_settings(options, os.environ)
     configure_logging(settings.server.log_level, settings.server.log_format)
-    run_app(build_app(model, settings), settings.server)
+    prepare_server(model, settings)()
 
 
 def create_app(
@@ -95,17 +108,21 @@ def create_app(
     foreign = options.keys() - AppOptions.__annotations__.keys()
     if foreign:
         raise TypeError(f"create_app does not take {', '.join(sorted(foreign))}.")
-    return build_app(model, load_settings(options, os.environ))
+    from anybatch.server.app import create_backend_app
+
+    settings = load_settings(options, os.environ)
+    backend, model_name = _build_backend(model, settings)
+    return create_backend_app(backend, http_settings(settings.server, model_name))
 
 
-def build_app(
+def prepare_server(
     model: Model[InputT, ParamsT] | Callable[..., Model[InputT, ParamsT]],
     settings: Settings,
     *,
     name: str | None = None,
     implied: Mapping[str, str] | None = None,
-) -> "FastAPI":
-    """Put the model, the engine, and the HTTP API together.
+) -> Callable[[], None]:
+    """Create the model and check everything that can be wrong with the settings.
 
     Parameters
     ----------
@@ -121,13 +138,99 @@ def build_app(
 
     Returns
     -------
-    FastAPI
-        Application for an ASGI server.
+    Callable[[], None]
+        Loads the model and serves it until the process is told to stop.
+
+    Raises
+    ------
+    ConfigError
+        If the engine cannot run as the settings say.
+    """
+    from anybatch.server.app import create_backend_app
+    from anybatch.server.backend import ApiSetup
+
+    config = settings.server
+    count = config.api_server_count
+    if count > 1 and config.engine is EngineMode.THREAD:
+        raise ConfigError(
+            "api_server_count (--api-server-count) above 1 needs engine: process (--engine process); "
+            + "the servers cannot share a thread."
+        )
+    has_own_process = count > 1 or config.engine is EngineMode.PROCESS
+    if has_own_process and sys.platform == "win32":
+        raise ConfigError(
+            "engine: process (--engine process) and several API servers do not work on Windows; use WSL or one process."
+        )
+    backend, model_name = _build_backend(model, settings, name=name, implied=implied)
+    # Also checks the keys, which the API servers would find out too late.
+    http = http_settings(config, model_name)
+    if not has_own_process:
+        app = create_backend_app(backend, http)
+        return lambda: _run_app(app, config)
+
+    from anybatch.server.processes import run_processes
+
+    setup = ApiSetup.of(backend, config, model_name)
+    return lambda: run_processes(backend, setup, count)
+
+
+def http_settings(config: ServerConfig, model_name: str) -> "ServerSettings":
+    """Choose the settings of the HTTP layer.
+
+    Parameters
+    ----------
+    config : ServerConfig
+        Settings of the server.
+    model_name : str
+        Name clients use for the model.
+
+    Returns
+    -------
+    ServerSettings
+        Settings of the HTTP layer. Reads the file with the API keys.
     """
     from anybatch.server.app import ServerSettings
-    from anybatch.server.app import create_app as create_http_app
-    from anybatch.server.metrics import ServerMetrics
     from anybatch.server.playground import find_examples
+
+    return ServerSettings(
+        model_name=model_name,
+        authenticator=_authenticator(config.api_key, config.api_keys_file),
+        max_body_bytes=config.max_body_mb * 1024 * 1024,
+        access_log_sample=config.access_log_sample,
+        slow_request_seconds=config.slow_request_ms / 1000,
+        jobs_per_minute=config.jobs_rpm,
+        playground=config.playground,
+        playground_examples=find_examples(config.playground_examples),
+    )
+
+
+def _build_backend(
+    model: Model[InputT, ParamsT] | Callable[..., Model[InputT, ParamsT]],
+    settings: Settings,
+    *,
+    name: str | None = None,
+    implied: Mapping[str, str] | None = None,
+) -> "tuple[LocalBackend[InputT, ParamsT], str]":
+    """Put the model, the engine, and the job store together.
+
+    Parameters
+    ----------
+    model : Model[InputT, ParamsT] | Callable[..., Model[InputT, ParamsT]]
+        The model or what creates it.
+    settings : Settings
+        Settings of all sources.
+    name : str | None
+        Name in the API unless the settings have one.
+    implied : Mapping[str, str] | None
+        Options that follow from the name of the model.
+
+    Returns
+    -------
+    tuple[LocalBackend[InputT, ParamsT], str]
+        Backend that is not started, and the name of the model in the API.
+    """
+    from anybatch.server.backend import LocalBackend
+    from anybatch.server.metrics import ServerMetrics
     from anybatch.server.sqlite_jobs import SqliteJobStore
 
     if settings.environment:
@@ -159,16 +262,6 @@ def build_app(
         background_limit=config.jobs_concurrency,
         on_batch=metrics.record_batch,
     )
-    http = ServerSettings(
-        model_name=model_name,
-        authenticator=_authenticator(config.api_key, config.api_keys_file),
-        max_body_bytes=config.max_body_mb * 1024 * 1024,
-        access_log_sample=config.access_log_sample,
-        slow_request_seconds=config.slow_request_ms / 1000,
-        jobs_per_minute=config.jobs_rpm,
-        playground=config.playground,
-        playground_examples=find_examples(config.playground_examples),
-    )
     job_store = None
     if config.jobs_dir is not None:
         job_store = SqliteJobStore(
@@ -177,16 +270,16 @@ def build_app(
             ttl_seconds=config.jobs_ttl_hours * 3600,
             max_input_bytes=config.jobs_max_mb * 1024 * 1024,
         )
-    return create_http_app(engine, http, metrics, job_store)
+    return LocalBackend(engine, metrics, job_store, jobs_per_minute=config.jobs_rpm), model_name
 
 
-def run_app(app: "FastAPI", config: ServerConfig) -> None:
+def _run_app(app: "FastAPI", config: ServerConfig) -> None:
     """Run an application until the process is told to stop.
 
     Parameters
     ----------
     app : FastAPI
-        Application from :func:`build_app`.
+        Application from :func:`anybatch.server.app.create_backend_app`.
     config : ServerConfig
         Has the address to listen on.
     """
