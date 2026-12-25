@@ -59,7 +59,7 @@ RUN useradd --uid 1000 --home-dir /data --no-create-home anybatch && install --d
 USER anybatch
 WORKDIR /data
 VOLUME /data
-ENV HOME=/data PATH=/opt/anybatch/bin:$PATH PYTHONUNBUFFERED=1 ANYBATCH_HOST=0.0.0.0
+ENV HOME=/data PATH=/opt/anybatch/bin:$PATH PYTHONUNBUFFERED=1 ANYBATCH_HOST=0.0.0.0 ANYBATCH_LOG_FORMAT=json
 EXPOSE 8000
 # The port opens once the model is loaded, which may take minutes.
 HEALTHCHECK --start-period=10m --start-interval=2s --interval=30s --timeout=5s CMD \

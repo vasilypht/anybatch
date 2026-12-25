@@ -37,6 +37,8 @@ docker run -p 127.0.0.1:8000:8000 -v anybatch:/data --gpus all anybatch:yolo-gpu
   downloaded once.
 - **Settings** can be given as [variables](production.md#configuration) too, such as
   `-e ANYBATCH_API_KEYS_FILE=/run/secrets/keys`.
+- **Logs** in the container are JSON, one object per line. `-e ANYBATCH_LOG_FORMAT=console` makes them
+  readable for people.
 - **Background jobs** need a directory on the volume: `--jobs-dir /data/jobs`.
 - **The user** in the container is not root and has the id 1000. If `/data` is a directory of yours
   instead of a volume, add `--user "$(id -u)"`, so that the server can write there.
