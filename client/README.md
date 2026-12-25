@@ -12,10 +12,8 @@ with Client("http://localhost:8000") as client:
         print(detection.label, detection.score, detection.box)
 ```
 
-Not on PyPI yet:
-
 ```bash
-pip install "anybatch-client @ git+https://github.com/vasilypht/anybatch#subdirectory=client"
+pip install anybatch-client
 ```
 
 ## Methods

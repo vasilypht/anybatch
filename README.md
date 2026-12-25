@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/images/banner.png" alt="anybatch: async dynamic batching for models that are not LLMs; the lines of three OCR requests are recognized in one batch" width="100%">
+  <img src="https://raw.githubusercontent.com/vasilypht/anybatch/main/docs/images/banner.png" alt="anybatch: async dynamic batching for models that are not LLMs; the lines of three OCR requests are recognized in one batch" width="100%">
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.12%2B-1f4ed8" alt="Python 3.12+">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1f4ed8" alt="Apache-2.0 license"></a>
+  <a href="https://github.com/vasilypht/anybatch/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1f4ed8" alt="Apache-2.0 license"></a>
   <img src="https://img.shields.io/badge/typing-Pyright-1f4ed8" alt="Typed, checked with Pyright">
   <img src="https://img.shields.io/badge/status-early%20development-eb6834" alt="Status: early development">
 </p>
@@ -17,7 +17,7 @@
   <a href="#serving">Serving</a> ·
   <a href="#python-client">Python client</a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="docs/README.md">Documentation</a> ·
+  <a href="https://github.com/vasilypht/anybatch/blob/main/docs/README.md">Documentation</a> ·
   <a href="#roadmap">Roadmap</a> ·
   <a href="#development">Development</a>
 </p>
@@ -38,13 +38,13 @@ served one request; the engine batches the calls of all requests in flight.
 
 | Page | Read it to |
 |---|---|
-| [Getting started](docs/getting-started.md) | install anybatch and send the first request |
-| [Presets](docs/presets.md) | look up options, parameters, and responses of the ready-made models |
-| [Writing a model](docs/writing-models.md) | serve a model of your own |
-| [HTTP API](docs/http-api.md) | look up requests, responses, and errors |
-| [Background jobs](docs/background-jobs.md) | process many inputs without waiting for the answer |
-| [Running in production](docs/production.md) | set up API keys, logs, metrics, and scaling |
-| [Batching and tuning](docs/batching.md) | understand batches, measure a server, and tune it |
+| [Getting started](https://github.com/vasilypht/anybatch/blob/main/docs/getting-started.md) | install anybatch and send the first request |
+| [Presets](https://github.com/vasilypht/anybatch/blob/main/docs/presets.md) | look up options, parameters, and responses of the ready-made models |
+| [Writing a model](https://github.com/vasilypht/anybatch/blob/main/docs/writing-models.md) | serve a model of your own |
+| [HTTP API](https://github.com/vasilypht/anybatch/blob/main/docs/http-api.md) | look up requests, responses, and errors |
+| [Background jobs](https://github.com/vasilypht/anybatch/blob/main/docs/background-jobs.md) | process many inputs without waiting for the answer |
+| [Running in production](https://github.com/vasilypht/anybatch/blob/main/docs/production.md) | set up API keys, logs, metrics, and scaling |
+| [Batching and tuning](https://github.com/vasilypht/anybatch/blob/main/docs/batching.md) | understand batches, measure a server, and tune it |
 
 ## Features
 
@@ -70,17 +70,16 @@ served one request; the engine batches the calls of all requests in flight.
 ## Quick start
 
 ```bash
-git clone https://github.com/vasilypht/anybatch && cd anybatch
-uv sync --all-extras
+pip install "anybatch[yolo]"    # the extra is the name of the preset
 
-uv run anybatch serve yolo11n.pt                  # POST /v1/detect
-uv run anybatch serve yolo11n-seg.pt              # POST /v1/segment
-uv run anybatch serve easyocr --langs ru,en       # POST /v1/ocr
-uv run anybatch serve paddleocr --lang ru         # POST /v1/ocr
-uv run anybatch serve embeddings --weights intfloat/multilingual-e5-small   # POST /v1/embeddings
-uv run anybatch serve transformers --weights my-bert   # POST /v1/classify or /v1/ner
-uv run anybatch serve model.joblib                # POST /v1/classify or /v1/predict
-uv run anybatch serve model.onnx                  # YOLO as above, others POST /v1/predict
+anybatch serve yolo11n.pt                  # POST /v1/detect
+anybatch serve yolo11n-seg.pt              # POST /v1/segment
+anybatch serve easyocr --langs ru,en       # POST /v1/ocr
+anybatch serve paddleocr --lang ru         # POST /v1/ocr
+anybatch serve embeddings --weights intfloat/multilingual-e5-small   # POST /v1/embeddings
+anybatch serve transformers --weights my-bert   # POST /v1/classify or /v1/ner
+anybatch serve model.joblib                # POST /v1/classify or /v1/predict
+anybatch serve model.onnx                  # YOLO as above, others POST /v1/predict
 ```
 
 ```bash
@@ -93,6 +92,7 @@ See [presets](#presets) for their options.
 To look around without any weights, serve the toy OCR model from the examples:
 
 ```bash
+git clone https://github.com/vasilypht/anybatch && cd anybatch
 uv sync && uv run anybatch serve examples/two_stages.py
 ```
 
@@ -139,8 +139,8 @@ JPEG files are decoded with OpenCV, which comes with `yolo` and `easyocr`. Witho
 `timm` alone, Pillow reads the same pixels more slowly, and the server says so when it starts;
 `pip install opencv-python-headless` helps.
 
-Results are compared with the original libraries in [the tests](tests/integration): requests that
-share a batch get what `ultralytics`, `easyocr`, `rapidocr`, `timm`, `sentence-transformers`,
+Results are compared with the original libraries in [the tests](https://github.com/vasilypht/anybatch/tree/main/tests/integration):
+requests that share a batch get what `ultralytics`, `easyocr`, `rapidocr`, `timm`, `sentence-transformers`,
 `transformers`, `scikit-learn`, and ONNX Runtime return for them alone.
 
 **Masks** come as polygons, one per visible part of an object, or as exact COCO RLE with
@@ -375,7 +375,8 @@ async with ab.Engine(Ocr(), max_pending=256, timeout_seconds=30) as engine:
     result.stages["recognize"].largest_batch  # did batching work?
 ```
 
-Complete versions that run without weights are in [examples](examples).
+Complete versions that run without weights are in
+[examples](https://github.com/vasilypht/anybatch/tree/main/examples).
 
 ## Serving
 
@@ -422,7 +423,8 @@ class Ocr(ab.Model):
     def __init__(self, config: OcrConfig) -> None: ...
 ```
 
-Names and rules are in [Running in production](docs/production.md#configuration).
+Names and rules are in
+[Running in production](https://github.com/vasilypht/anybatch/blob/main/docs/production.md#configuration).
 
 ### Endpoints
 
@@ -539,7 +541,7 @@ Logged requests have the name of the client in `client`, never the key.
 `anybatch-client` is a small separate package: applications that call a server do not install it.
 
 ```bash
-pip install "anybatch-client @ git+https://github.com/vasilypht/anybatch#subdirectory=client"
+pip install anybatch-client
 ```
 
 ```python
@@ -551,7 +553,8 @@ with Client("http://localhost:8000") as client:
 ```
 
 There is a method for each task, `infer` for your own ones, and `AsyncClient` with the same
-methods. See [its README](client/README.md).
+methods. See
+[its README](https://github.com/vasilypht/anybatch/blob/main/client/README.md).
 
 ## How it works
 
@@ -627,8 +630,8 @@ uv run pytest -m integration    # real weights, about 100 MB on the first run
 ```
 
 Conventions, commands, and design decisions for people and coding agents are in
-[AGENTS.md](AGENTS.md).
+[AGENTS.md](https://github.com/vasilypht/anybatch/blob/main/AGENTS.md).
 
 ## License
 
-[Apache-2.0](LICENSE). Models and their weights come with licenses of their own.
+[Apache-2.0](https://github.com/vasilypht/anybatch/blob/main/LICENSE). Models and their weights come with licenses of their own.

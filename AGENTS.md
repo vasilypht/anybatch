@@ -39,6 +39,8 @@ service, one model per process.
 | `tests/integration/` | Presets on real weights, compared with the original libraries. |
 | `tests/unit/` | Unit tests. Batcher tests use the virtual clock from `conftest.py`. |
 | `tools/readme_banner.py` | Draws `docs/images/banner.png`. |
+| `tools/check_wheels.py` | Checks built wheels in a clean environment; run by the release workflow. |
+| `.github/workflows/release.yml` | Publishes both packages to PyPI when a GitHub release is published. |
 
 ## Commands
 
@@ -52,6 +54,7 @@ service, one model per process.
 | Tests and doctests | `uv run pytest` |
 | Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
 | Benchmark on a GPU | `uv run --all-extras python benchmarks/compare.py yolo` (or `easyocr`, `paddleocr`, `embeddings`, `transformers`) |
+| Release | Set the same version in both `pyproject.toml` files, run `uv lock`, merge, and publish a GitHub release with the tag `v<version>` |
 | Redraw the banner | `uv run --with pillow python tools/readme_banner.py` |
 
 ## Project decisions

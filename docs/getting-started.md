@@ -2,17 +2,17 @@
 
 ## Install
 
-anybatch needs Python 3.12 or newer. It is not on PyPI yet, so install it from GitHub:
+anybatch needs Python 3.12 or newer. Install it from PyPI:
 
 ```bash
-pip install "anybatch @ git+https://github.com/vasilypht/anybatch"
+pip install anybatch
 ```
 
 This is the core, which is enough for [your own models](writing-models.md). Each
 [preset](presets.md) has an extra with the packages it needs:
 
 ```bash
-pip install "anybatch[yolo] @ git+https://github.com/vasilypht/anybatch"
+pip install "anybatch[yolo]"
 ```
 
 The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `transformers`, `sklearn`,
