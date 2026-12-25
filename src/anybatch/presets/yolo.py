@@ -365,9 +365,14 @@ class _Yolo[P: DetectParams](Model[Image, P]):
             ``(n, 6 + masks)``: corners in the letterboxed image, score,
             class, and mask coefficients; best first.
         """
+        candidates = raw.candidates
+        if candidates.shape[-1] == 6 and not self._end2end:
+            # ultralytics takes a last axis of 6 for the rows of a model
+            # without NMS. An empty candidate changes the size, not the result.
+            candidates = torch.nn.functional.pad(candidates, (0, 1))
         with torch.inference_mode():
             kept = non_max_suppression(
-                raw.candidates,
+                candidates,
                 params.conf,
                 params.iou,
                 classes=params.classes,
