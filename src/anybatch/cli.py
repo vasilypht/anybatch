@@ -13,11 +13,11 @@ from rich.console import Console
 from rich.table import Table
 
 from anybatch.bench import LevelResult, Payload, file_payload, find_endpoint, json_payload, run_level
-from anybatch.config import ConfigError, load_settings
+from anybatch.config import ConfigError, EngineMode, load_settings
 from anybatch.errors import AnyBatchError
 from anybatch.loading import parse_options, resolve_model
 from anybatch.server.logs import LogFormat, LogLevel, configure_logging
-from anybatch.serving import build_app, run_app
+from anybatch.serving import prepare_server
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False)
 
@@ -45,6 +45,13 @@ def serve(
     config: Annotated[Path | None, typer.Option(help="YAML file with these settings.")] = None,
     host: Annotated[str, typer.Option(help="Address to listen on; 0.0.0.0 for all.")] = "127.0.0.1",
     port: Annotated[int, typer.Option(help="Port to listen on.")] = 8000,
+    engine: Annotated[
+        EngineMode | None,
+        typer.Option(help="process: batches and the model in a process of their own. Default: thread."),
+    ] = None,
+    api_server_count: Annotated[
+        int, typer.Option(min=1, help="Processes for HTTP, for one model. More than one implies --engine process.")
+    ] = 1,
     served_model_name: Annotated[str | None, typer.Option(help="Name in the API. Default: from the model.")] = None,
     api_key: Annotated[str | None, typer.Option(help="Require this key for /v1.")] = None,
     api_keys_file: Annotated[
@@ -109,13 +116,13 @@ def serve(
             raise ConfigError("Name a model: anybatch serve yolo11n.pt, ANYBATCH_MODEL, or model in the config.")
         target = resolve_model(settings.server.model)
         configure_logging(settings.server.log_level, settings.server.log_format)
-        server = build_app(target.factory, settings, name=target.name, implied=target.options)
+        run_server = prepare_server(target.factory, settings, name=target.name, implied=target.options)
     except (AnyBatchError, OSError, TypeError, ValueError) as exc:
         if log_level is LogLevel.DEBUG:
             raise
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(2) from exc
-    run_app(server, settings.server)
+    run_server()
 
 
 @app.command()

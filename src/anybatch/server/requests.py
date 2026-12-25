@@ -15,7 +15,7 @@ from starlette.formparsers import MultiPartException
 from starlette.requests import Request
 
 from anybatch.errors import InvalidInputError
-from anybatch.inputs import InputParser
+from anybatch.inputs import InputFormat
 
 # Names the server reads itself; a model cannot use them for parameters.
 RESERVED_FIELDS = frozenset({"model", "input", "file", "background"})
@@ -45,14 +45,14 @@ class InferenceRequest:
     is_background: bool = False
 
 
-async def read_request(request: Request, parser: InputParser) -> InferenceRequest:
+async def read_request(request: Request, input_format: InputFormat) -> InferenceRequest:
     """Read the body in whichever format the client chose.
 
     Parameters
     ----------
     request : Request
         Incoming request.
-    parser : InputParser
+    input_format : InputFormat
         Decides whether a list is one input or several.
 
     Returns
@@ -68,7 +68,7 @@ async def read_request(request: Request, parser: InputParser) -> InferenceReques
     if request.headers.get("content-type", "").startswith("multipart/form-data"):
         model, inputs, params = await _read_form(request)
     else:
-        model, inputs, params = await _read_json(request, parser)
+        model, inputs, params = await _read_json(request, input_format)
     if model is not None and not isinstance(model, str):
         raise InvalidInputError("model must be a string.")
     if not inputs:
@@ -81,14 +81,14 @@ async def read_request(request: Request, parser: InputParser) -> InferenceReques
     return InferenceRequest(model=model, inputs=inputs, params=params, is_background=_FLAGS[background])
 
 
-async def _read_json(request: Request, parser: InputParser) -> tuple[object, list[object], dict[str, object]]:
+async def _read_json(request: Request, input_format: InputFormat) -> tuple[object, list[object], dict[str, object]]:
     """Read a JSON body.
 
     Parameters
     ----------
     request : Request
         Incoming request.
-    parser : InputParser
+    input_format : InputFormat
         Splits the ``input`` field.
 
     Returns
@@ -107,7 +107,7 @@ async def _read_json(request: Request, parser: InputParser) -> tuple[object, lis
         raise InvalidInputError("The body is not valid JSON; for files use multipart/form-data.") from exc
     if not isinstance(body, dict) or "input" not in body:
         raise InvalidInputError('The body must be a JSON object with an "input" field.')
-    inputs = parser.split(body.pop("input"))
+    inputs = input_format.split(body.pop("input"))
     return body.pop("model", None), inputs, body
 
 

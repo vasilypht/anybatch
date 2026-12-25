@@ -219,32 +219,25 @@ Image = Annotated[npt.NDArray[np.uint8], ImageDecoder()]
 
 
 @dataclass(frozen=True, slots=True)
-class InputParser:
-    """How to read the inputs of one model.
+class InputFormat:
+    """How the inputs of a model look in a request.
+
+    Plain data, so that a process without the model can read requests too.
 
     Attributes
     ----------
-    parse : Callable[[object], object]
-        Converts one raw input; raises :class:`InvalidInputError`.
-    is_heavy : bool
-        Whether to run `parse` in the CPU pool and bound its results.
+    json_schema : Mapping[str, object]
+        Schema of one input.
     list_depth : int
         Nesting of lists in one input: 0 for an image, 1 for a table row.
     object_depth : int
         The same for inputs that hold JSON objects. For a table row that may
         also be written as an object, it is 0 while `list_depth` is 1.
-    json_schema : Mapping[str, object]
-        Schema of one input.
-    prepare : Callable[[], None]
-        Called once, before the first input.
     """
 
-    parse: Callable[[object], object]
-    is_heavy: bool
-    list_depth: int
-    object_depth: int
     json_schema: Mapping[str, object]
-    prepare: Callable[[], None] = lambda: None
+    list_depth: int = 0
+    object_depth: int = 0
 
     def split(self, value: object) -> list[object]:
         """Separate the ``input`` field of a request into single inputs.
@@ -270,6 +263,28 @@ class InputParser:
         return list(value) if isinstance(value, list) and depth > own_depth else [value]
 
 
+@dataclass(frozen=True, slots=True)
+class InputParser:
+    """How to read the inputs of one model.
+
+    Attributes
+    ----------
+    parse : Callable[[object], object]
+        Converts one raw input; raises :class:`InvalidInputError`.
+    is_heavy : bool
+        Whether to run `parse` in the CPU pool and bound its results.
+    format : InputFormat
+        How the inputs look before `parse`.
+    prepare : Callable[[], None]
+        Called once, before the first input.
+    """
+
+    parse: Callable[[object], object]
+    is_heavy: bool
+    format: InputFormat
+    prepare: Callable[[], None] = lambda: None
+
+
 def build_parser(input_type: object) -> InputParser:
     """Choose how to read inputs of a type.
 
@@ -290,13 +305,11 @@ def build_parser(input_type: object) -> InputParser:
                 return InputParser(
                     mark.decode,
                     is_heavy=True,
-                    list_depth=0,
-                    object_depth=0,
-                    json_schema=mark.json_schema(),
+                    format=InputFormat(mark.json_schema()),
                     prepare=mark.prepare,
                 )
     if resolved is object:
-        return InputParser(lambda raw: raw, is_heavy=False, list_depth=0, object_depth=0, json_schema={})
+        return InputParser(lambda raw: raw, is_heavy=False, format=InputFormat({}))
     # TypeAdapter takes any type form; `type` is the closest a checker knows.
     type_form = cast(type[object], input_type)
     try:
@@ -334,9 +347,9 @@ def build_parser(input_type: object) -> InputParser:
     return InputParser(
         parse,
         is_heavy=False,
-        list_depth=_list_depth(input_type),
-        object_depth=_list_depth(input_type, of_objects=True),
-        json_schema=schema,
+        format=InputFormat(
+            schema, list_depth=_list_depth(input_type), object_depth=_list_depth(input_type, of_objects=True)
+        ),
     )
 
 

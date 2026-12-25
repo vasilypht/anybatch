@@ -244,10 +244,11 @@ uv run --all-extras python benchmarks/compare.py embeddings
 uv run --all-extras python benchmarks/compare.py transformers
 ```
 
-A server handles HTTP on one CPU core. With a light model, such as gradient boosting, that core
-is the limit, not the model: start several copies on different ports behind a load balancer. On 2
-cores, two copies answered twice as many requests as one. Sending several rows in one request
-helps even more.
+By default a server handles HTTP on one CPU core. With a light model, such as gradient boosting,
+that core is the limit, not the model. `--api-server-count 2` gives HTTP processes of its own in
+front of one shared model: LightGBM went from 3950 to 6627 requests per second with 128 clients on 3
+cores. [Scaling](docs/production.md#scaling) compares this with several copies of the server. Sending
+several rows in one request helps even more.
 
 There are no GPU results yet. On 2 CPU cores batching brings next to nothing for YOLO and EasyOCR,
 because the cores are busy either way. PaddleOCR
@@ -584,8 +585,8 @@ key, one request after another, and hands them over.
 | ✅ | Background jobs that survive a restart, stored in SQLite; `submit` in the Python client |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
 | ✅ | Playground: try the served model by hand in the browser |
+| ✅ | An engine in a process of its own, with one or several API servers: `--engine process`, `--api-server-count` |
 | ⏳ | Background jobs in Redis, shared by several servers |
-| ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
 | ⏳ | Several GPUs |
 | ⏳ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ⏳ | Docker images for CPU and GPU |
@@ -604,7 +605,7 @@ src/anybatch/
   loading.py    model class and options from the command line
   bench.py      load generator
   cli.py        anybatch serve, anybatch bench
-  server/       HTTP API, background jobs, API keys, logs, metrics, the playground
+  server/       HTTP API, its processes, background jobs, API keys, logs, metrics, the playground
   context.py    per-request timings
   errors.py     errors a caller can handle
 client/         the anybatch-client package

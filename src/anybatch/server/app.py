@@ -9,16 +9,15 @@ generated from the model's types.
 import asyncio
 import random
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+import uuid
+from collections.abc import AsyncGenerator, Awaitable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, is_dataclass
+from dataclasses import dataclass
 from typing import override
 
 import structlog
 from fastapi import FastAPI, Request, Response
 from fastapi.openapi.utils import get_openapi
-from pydantic import BaseModel
-from pydantic_core import to_json
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -34,20 +33,14 @@ from anybatch.errors import (
 )
 from anybatch.model import InputT, ParamsT
 from anybatch.server.auth import Authenticator
-from anybatch.server.jobs import Job, JobRunner, JobStore, JobStoreFullError, Pace, error_entry
+from anybatch.server.backend import Backend, JobService, LocalBackend
+from anybatch.server.entries import encode_json
+from anybatch.server.jobs import Job, JobStore, JobStoreFullError
 from anybatch.server.logs import exception_field
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.playground import add_playground
-from anybatch.server.requests import RESERVED_FIELDS, read_request
+from anybatch.server.requests import read_request
 
-# "object" of each entry in "data"; a task that is not here uses its own name.
-_OBJECT_NAMES = {
-    "detect": "detection",
-    "segment": "segmentation",
-    "classify": "classification",
-    "predict": "prediction",
-    "embeddings": "embedding",
-}
 _ERROR_STATUS: Mapping[type[AnyBatchError], int] = {
     InvalidInputError: 400,
     OverloadedError: 429,
@@ -187,7 +180,7 @@ def create_app(
     metrics: ServerMetrics,
     job_store: JobStore | None = None,
 ) -> FastAPI:
-    """Build the application; it starts and stops the engine with itself.
+    """Build the application for an engine; it starts and stops the engine with itself.
 
     Parameters
     ----------
@@ -211,29 +204,35 @@ def create_app(
     ------
     TypeError
         If the model has a parameter that the API reserves, such as ``input``.
+    """  # noqa: DOC502  (raised by the backend)
+    backend = LocalBackend(engine, metrics, job_store, jobs_per_minute=settings.jobs_per_minute)
+    return create_backend_app(backend, settings)
+
+
+def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
+    """Build the application; it starts and stops the backend with itself.
+
+    Parameters
+    ----------
+    backend : Backend
+        Backend that is not started yet.
+    settings : ServerSettings
+        HTTP settings.
+
+    Returns
+    -------
+    FastAPI
+        Application for an ASGI server.
     """
-    model = engine.model
-    clash = RESERVED_FIELDS & model.params_type.model_fields.keys()
-    if clash:
-        raise TypeError(f"{model.params_type.__name__} uses names reserved by the API: {sorted(clash)}.")
-    metrics.running.set_function(lambda: engine.running_requests)
-    metrics.waiting.set_function(lambda: engine.waiting_requests)
+    task = backend.task
+    metrics = backend.metrics
+    jobs = backend.jobs
     started_at = int(time.time())
-    path = f"/v1/{model.task}"
-    jobs: JobRunner[InputT, ParamsT] | None = None
-    if job_store is not None:
-        jobs = JobRunner(
-            engine,
-            job_store,
-            metrics,
-            encode=lambda index, output: _to_json(_data_entry(index, model.task, output)),
-            encode_error=lambda index, status, message: error_entry(_entry_head(index, model.task), status, message),
-            pace=None if settings.jobs_per_minute is None else Pace(settings.jobs_per_minute),
-        )
+    path = f"/v1/{task}"
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-        """Keep the engine running while the server is.
+        """Keep the backend running while the server is.
 
         Parameters
         ----------
@@ -245,15 +244,11 @@ def create_app(
         None
             Nothing.
         """
-        async with engine:
-            if jobs is None:
-                yield
-                return
-            await jobs.start()
-            try:
-                yield
-            finally:
-                await jobs.stop()
+        await backend.start()
+        try:
+            yield
+        finally:
+            await backend.stop()
 
     app = _InferenceFirst(title=f"anybatch: {settings.model_name}", lifespan=lifespan)
     app.add_middleware(_BodyLimit, max_bytes=settings.max_body_bytes)
@@ -285,7 +280,9 @@ def create_app(
         Response
             Status 200, or 503 while the server stops.
         """
-        return _json_response({"status": "ok"} if engine.is_running else {"status": "stopping"}, _health_status(engine))
+        return _json_response(
+            {"status": "ok"} if backend.is_running else {"status": "stopping"}, _health_status(backend)
+        )
 
     @app.get("/metrics", tags=["service"])
     async def prometheus() -> Response:
@@ -296,7 +293,7 @@ def create_app(
         Response
             Plain text.
         """
-        return Response(metrics.render(), media_type="text/plain; version=0.0.4")
+        return Response(await backend.render_metrics(), media_type="text/plain; version=0.0.4")
 
     @app.get("/v1/models", tags=["inference"])
     async def models(request: Request) -> Response:
@@ -319,7 +316,7 @@ def create_app(
             "object": "model",
             "created": started_at,
             "owned_by": "anybatch",
-            "task": model.task,
+            "task": task,
         }
         return _json_response({"object": "list", "data": [entry]})
 
@@ -337,7 +334,7 @@ def create_app(
             Results in ``data``, or an error.
         """
         began = time.monotonic()
-        record = engine.new_request()
+        record = RequestContext(f"{task}-{uuid.uuid4().hex}")
         inputs = 0
         client: str | None = None
         failure: Exception | None = None
@@ -346,7 +343,7 @@ def create_app(
                 client = _identify(request, settings.authenticator)
                 if client is None:
                     raise HTTPException(401, "Invalid API key.")
-            parsed = await read_request(request, engine.parser)
+            parsed = await read_request(request, backend.input_format)
             inputs = len(parsed.inputs)
             if parsed.model not in (None, settings.model_name):
                 raise HTTPException(404, f"Model {parsed.model!r} is not served here; use {settings.model_name!r}.")
@@ -357,22 +354,21 @@ def create_app(
                 response = _job_response(job, status=202)
                 _report(record, client, 202, inputs, time.monotonic() - began, None)
                 return response
-            outputs = await _unless_disconnected(
-                request, engine.infer_many(parsed.inputs, parsed.params, request=record)
-            )
-            if outputs is None:
+            entries = await _unless_disconnected(request, backend.infer(parsed.inputs, parsed.params, record))
+            if entries is None:
                 response = Response(status_code=_CLIENT_CLOSED)
             else:
-                body = {
+                head = {
                     "id": record.request_id,
                     "object": "list",
                     "created": int(time.time()),
                     "model": settings.model_name,
-                    "data": [_data_entry(index, model.task, output) for index, output in enumerate(outputs)],
+                }
+                tail = {
                     "usage": _usage(inputs, record.tokens),
                     "timings": _timings(record, time.monotonic() - began),
                 }
-                response = _json_response(body)
+                response = Response(_with_entries(head, entries, tail), media_type="application/json")
                 metrics.inputs.inc(inputs)
                 metrics.tokens.inc(record.tokens or 0)
         except HTTPException as exc:
@@ -463,7 +459,7 @@ def create_app(
     if settings.playground:
         add_playground(app)
 
-    async def find_job(request: Request, job_id: str) -> tuple[JobRunner[InputT, ParamsT], Job]:
+    async def find_job(request: Request, job_id: str) -> tuple[JobService, Job]:
         """Look up the job a client asks about.
 
         Parameters
@@ -475,7 +471,7 @@ def create_app(
 
         Returns
         -------
-        tuple[JobRunner[InputT, ParamsT], Job]
+        tuple[JobService, Job]
             The runner and the job.
 
         Raises
@@ -554,9 +550,8 @@ def create_app(
         """
         if app.openapi_schema is None:
             schema = get_openapi(title=app.title, version="1", routes=app.routes)
-            references = "#/components/schemas/{model}"
-            params = model.params_type.model_json_schema(ref_template=references)
-            one_input = dict(engine.parser.json_schema)
+            params = dict(backend.params_schema())
+            one_input = dict(backend.input_format.json_schema)
             definitions = schema.setdefault("components", {}).setdefault("schemas", {})
             for part in (params, one_input):
                 definitions.update(part.pop("$defs", {}))
@@ -577,20 +572,20 @@ def create_app(
     return app
 
 
-def _health_status(engine: Engine[InputT, ParamsT]) -> int:
+def _health_status(backend: Backend) -> int:
     """Choose the status of the health check.
 
     Parameters
     ----------
-    engine : Engine[InputT, ParamsT]
-        Engine to check.
+    backend : Backend
+        Backend to check.
 
     Returns
     -------
     int
         200 if it accepts requests, otherwise 503.
     """
-    return 200 if engine.is_running else 503
+    return 200 if backend.is_running else 503
 
 
 async def _unless_disconnected[T](request: Request, work: Awaitable[T]) -> T | None:
@@ -645,54 +640,6 @@ def _identify(request: Request, authenticator: Authenticator) -> str | None:
     return authenticator.identify(request.headers.get("authorization", ""))
 
 
-def _data_entry(index: int, task: str, output: object) -> dict[str, object]:
-    """Wrap one output of the model for the ``data`` list.
-
-    Parameters
-    ----------
-    index : int
-        Position of the input in the request.
-    task : str
-        Task of the model.
-    output : object
-        What ``Model.run`` returned.
-
-    Returns
-    -------
-    dict[str, object]
-        Fields of a dict, dataclass, or pydantic model side by side with
-        ``index`` and ``object``; any other value under ``output``.
-    """
-    if isinstance(output, BaseModel):
-        fields: Mapping[str, object] = output.model_dump()
-    elif is_dataclass(output) and not isinstance(output, type):
-        fields = {name: getattr(output, name) for name in output.__dataclass_fields__}
-    elif isinstance(output, Mapping):
-        fields = output
-    else:
-        fields = {"output": output}
-    head = _entry_head(index, task)
-    return {**head, **fields, **head}
-
-
-def _entry_head(index: int, task: str) -> dict[str, object]:
-    """Build the fields every entry of ``data`` has.
-
-    Parameters
-    ----------
-    index : int
-        Position of the input in the request.
-    task : str
-        Task of the model.
-
-    Returns
-    -------
-    dict[str, object]
-        ``index`` and ``object``.
-    """
-    return {"index": index, "object": _OBJECT_NAMES.get(task, task)}
-
-
 def _job_response(job: Job, results: Sequence[bytes] | None = None, status: int = 200) -> Response:
     """Describe a background job.
 
@@ -710,23 +657,42 @@ def _job_response(job: Job, results: Sequence[bytes] | None = None, status: int 
     Response
         JSON response.
     """
-    body = to_json(
-        {
-            "id": job.id,
-            "object": "job",
-            "created": int(job.created_at),
-            "finished": None if job.finished_at is None else int(job.finished_at),
-            "model": job.model,
-            "status": job.status.value,
-            "progress": {"total": job.total, "completed": job.completed, "failed": job.failed},
-        }
-    )
-    if results is not None:
-        # The entries are JSON already; parsing thousands of them only to
-        # write them again would block the event loop.
-        usage = to_json(_usage(job.completed, job.tokens))
-        body = b"".join((body[:-1], b',"data":[', b",".join(results), b'],"usage":', usage, b"}"))
-    return Response(body, status, media_type="application/json")
+    body = {
+        "id": job.id,
+        "object": "job",
+        "created": int(job.created_at),
+        "finished": None if job.finished_at is None else int(job.finished_at),
+        "model": job.model,
+        "status": job.status.value,
+        "progress": {"total": job.total, "completed": job.completed, "failed": job.failed},
+    }
+    if results is None:
+        return _json_response(body, status)
+    tail = {"usage": _usage(job.completed, job.tokens)}
+    return Response(_with_entries(body, results, tail), status, media_type="application/json")
+
+
+def _with_entries(head: Mapping[str, object], entries: Sequence[bytes], tail: Mapping[str, object]) -> bytes:
+    """Write a body around results that are JSON already.
+
+    Parsing them only to write them again would block the event loop: a job
+    may have thousands.
+
+    Parameters
+    ----------
+    head : Mapping[str, object]
+        Fields before ``data``; at least one.
+    entries : Sequence[bytes]
+        JSON entries of ``data``.
+    tail : Mapping[str, object]
+        Fields after it; at least one.
+
+    Returns
+    -------
+    bytes
+        JSON object.
+    """
+    return b"".join((encode_json(head)[:-1], b',"data":[', b",".join(entries), b"],", encode_json(tail)[1:]))
 
 
 def _usage(inputs: int, tokens: int | None) -> dict[str, int]:
@@ -787,47 +753,7 @@ def _json_response(body: object, status: int = 200) -> Response:
     Response
         JSON response; NaN and infinity become ``null``.
     """
-    return Response(_to_json(body), status, media_type="application/json")
-
-
-def _to_json(value: object) -> bytes:
-    """Serialize a value, NumPy arrays and scalars included.
-
-    Parameters
-    ----------
-    value : object
-        Data to send.
-
-    Returns
-    -------
-    bytes
-        JSON; NaN and infinity become ``null``.
-    """
-    return to_json(value, fallback=_to_plain, inf_nan_mode="null")
-
-
-def _to_plain(value: object) -> object:
-    """Convert a value that JSON does not know.
-
-    Parameters
-    ----------
-    value : object
-        NumPy array or scalar, or a tensor of any framework.
-
-    Returns
-    -------
-    object
-        Lists and numbers.
-
-    Raises
-    ------
-    TypeError
-        If the value has no ``tolist`` method.
-    """
-    to_list: Callable[[], object] | None = getattr(value, "tolist", None)
-    if to_list is None:
-        raise TypeError(f"Cannot send a {type(value).__name__} as JSON; return dicts, lists, numbers, or arrays.")
-    return to_list()
+    return Response(encode_json(body), status, media_type="application/json")
 
 
 def _error_response(status: int, message: str) -> Response:
