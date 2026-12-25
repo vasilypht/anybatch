@@ -107,6 +107,10 @@ those of `anybatch serve`:
 - `timm`: `--weights`, `--checkpoint`, `--labels`, `--device`, `--half`
 - `sklearn`: `--weights`, `--labels`
 
+JPEG files are decoded with OpenCV, which comes with `yolo` and `easyocr`. Without it, as with
+`timm` alone, Pillow reads the same pixels more slowly, and the server says so when it starts;
+`pip install opencv-python-headless` helps.
+
 Results are compared with the original libraries in [the tests](tests/integration): requests that
 share a batch get what `ultralytics`, `easyocr`, `timm`, and `scikit-learn` return for them alone.
 
