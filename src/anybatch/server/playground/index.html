@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>anybatch playground</title>
+    <!-- Relative to /playground, so the page also works behind a path prefix. -->
+    <link rel="stylesheet" href="playground/app.css" />
+    <script src="playground/app.js" type="module"></script>
+  </head>
+  <body>
+    <header>
+      <h1 id="model">anybatch</h1>
+      <code id="endpoint"></code>
+      <nav><a href="docs">API docs</a></nav>
+    </header>
+    <main>
+      <form id="form">
+        <label id="key-field" class="field" hidden>
+          <span>API key</span>
+          <input id="key" type="password" autocomplete="off" spellcheck="false" />
+          <small>Kept until you close this tab.</small>
+        </label>
+        <label id="drop" hidden>
+          <input id="files" type="file" multiple />
+          <strong>Choose files</strong>
+          <span>or drop them here, or paste an image</span>
+        </label>
+        <label id="value-field" class="field" hidden>
+          <span id="value-title">Input</span>
+          <textarea id="value" rows="7" spellcheck="false"></textarea>
+          <small id="value-hint"></small>
+        </label>
+        <fieldset id="params" hidden>
+          <legend>Parameters</legend>
+          <div id="fields"></div>
+          <button id="reset" type="button" class="quiet">Reset to defaults</button>
+        </fieldset>
+        <div id="actions">
+          <button id="run" type="submit">Run</button>
+          <label class="check"><input id="auto" type="checkbox" checked /> Run again on every change</label>
+        </div>
+      </form>
+      <section aria-label="Result">
+        <p id="status" role="status">Loading the description of the model…</p>
+        <div id="result" hidden>
+          <div id="thumbs"></div>
+          <dl id="timings"></dl>
+          <div id="tabs" role="tablist">
+            <button type="button" role="tab" id="tab-view" aria-controls="view" aria-selected="true">Result</button>
+            <button type="button" role="tab" id="tab-json" aria-controls="json" aria-selected="false">JSON</button>
+            <button type="button" role="tab" id="tab-curl" aria-controls="curl" aria-selected="false">curl</button>
+          </div>
+          <div id="view" role="tabpanel" aria-labelledby="tab-view"></div>
+          <pre id="json" role="tabpanel" aria-labelledby="tab-json" tabindex="0" hidden></pre>
+          <pre id="curl" role="tabpanel" aria-labelledby="tab-curl" tabindex="0" hidden></pre>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
