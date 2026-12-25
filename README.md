@@ -247,8 +247,8 @@ uv run --all-extras python benchmarks/compare.py transformers
 By default a server handles HTTP on one CPU core. With a light model, such as gradient boosting,
 that core is the limit, not the model. `--api-server-count 2` gives HTTP processes of its own in
 front of one shared model: LightGBM went from 4111 to 6894 requests per second with 128 clients on 3
-cores. [Scaling](docs/production.md#scaling) compares this with several copies of the server. Sending
-several rows in one request helps even more.
+cores. [Scaling](https://github.com/vasilypht/anybatch/blob/main/docs/production.md#scaling)
+compares this with several copies of the server. Sending several rows in one request helps even more.
 
 There are no GPU results yet. On 2 CPU cores batching brings next to nothing for YOLO and EasyOCR,
 because the cores are busy either way. PaddleOCR
