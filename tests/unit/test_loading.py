@@ -81,6 +81,7 @@ def test_yolo_weights_are_served_under_their_own_name(monkeypatch: pytest.Monkey
     assert (target.factory, target.name, target.options) == ("yolo", "best", {"weights": "runs/best.pt"})
     assert resolve_model("easyocr").factory == "easyocr"
     assert resolve_model("churn.joblib").factory == "sklearn"
+    assert resolve_model("net.onnx").factory == "onnx"
 
 
 def test_missing_packages_of_a_preset_name_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
