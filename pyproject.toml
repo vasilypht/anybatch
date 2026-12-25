@@ -7,6 +7,16 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "vasilypht" }]
 requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
 # The core stays free of model runtimes: PyTorch, ONNX Runtime, or ultralytics
 # (AGPL-3.0) come only with the presets that need them.
 dependencies = [
@@ -61,6 +71,8 @@ anybatch = "anybatch.cli:app"
 
 [project.urls]
 Repository = "https://github.com/vasilypht/anybatch"
+Documentation = "https://github.com/vasilypht/anybatch/blob/main/docs/README.md"
+Issues = "https://github.com/vasilypht/anybatch/issues"
 
 [build-system]
 requires = ["uv_build>=0.11.32,<0.12.0"]
