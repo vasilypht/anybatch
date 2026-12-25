@@ -34,6 +34,7 @@ MAX_ATTEMPTS = 3
 
 _RETRY_SECONDS = 5.0
 _CLEANUP_SECONDS = 60.0
+_CATCH_UP_SECONDS = 0.1
 
 _logger = structlog.get_logger("anybatch.server")
 
@@ -261,6 +262,82 @@ class JobStore(Protocol):
         ...
 
 
+class Pace:
+    """Spreads starts evenly over time, at most so many per minute.
+
+    Evenly, because a minute's worth at once would fill large batches, and
+    those are what holds up other requests.
+
+    Parameters
+    ----------
+    per_minute : float
+        Most starts per minute.
+
+    Raises
+    ------
+    ValueError
+        If it is not positive.
+
+    Examples
+    --------
+    >>> pace = Pace(60)
+    >>> pace.due(now=100.0)
+    1
+    >>> pace.start(1)
+    >>> pace.due(now=100.5), pace.seconds_left(now=100.5)
+    (0, 0.5)
+    """
+
+    def __init__(self, per_minute: float) -> None:
+        if per_minute <= 0:
+            raise ValueError(f"The number of inputs per minute must be positive, got {per_minute}.")
+        self._interval: float = 60 / per_minute
+        self._next_at: float = float("-inf")
+
+    def due(self, now: float) -> int:
+        """Count the starts allowed now.
+
+        Parameters
+        ----------
+        now : float
+            Monotonic time.
+
+        Returns
+        -------
+        int
+            More than one only to make up for a short delay: time without
+            work is not saved up.
+        """
+        if now - self._next_at > max(_CATCH_UP_SECONDS, self._interval):
+            self._next_at = now
+        return 0 if now < self._next_at else int((now - self._next_at) / self._interval) + 1
+
+    def start(self, count: int) -> None:
+        """Take note of starts.
+
+        Parameters
+        ----------
+        count : int
+            How many; no more than :meth:`due` allowed.
+        """
+        self._next_at += count * self._interval
+
+    def seconds_left(self, now: float) -> float:
+        """Tell when the next start is due.
+
+        Parameters
+        ----------
+        now : float
+            Monotonic time.
+
+        Returns
+        -------
+        float
+            Seconds from `now`; 0 if it is due.
+        """
+        return max(0.0, self._next_at - now)
+
+
 class JobRunner(Generic[InputT, ParamsT]):
     """Feeds the inputs of stored jobs to the engine.
 
@@ -279,6 +356,9 @@ class JobRunner(Generic[InputT, ParamsT]):
     encode_error : Callable[[int, int, str], bytes]
         The same for an input that failed, from its position, an HTTP status,
         and a message for the client.
+    pace : Pace | None
+        Limits how many inputs start per minute, over all jobs. How many run
+        at a time is up to the engine, see ``Engine.background_limit``.
     """
 
     def __init__(
@@ -289,12 +369,14 @@ class JobRunner(Generic[InputT, ParamsT]):
         *,
         encode: Callable[[int, object], bytes],
         encode_error: Callable[[int, int, str], bytes],
+        pace: Pace | None = None,
     ) -> None:
         self._engine: Engine[InputT, ParamsT] = engine
         self._store: JobStore = store
         self._metrics: ServerMetrics = metrics
         self._encode: Callable[[int, object], bytes] = encode
         self._encode_error: Callable[[int, int, str], bytes] = encode_error
+        self._pace: Pace | None = pace
         self._wakeup: asyncio.Event = asyncio.Event()
         self._running: dict[asyncio.Task[None], str] = {}
         self._loops: list[asyncio.Task[None]] = []
@@ -409,10 +491,18 @@ class JobRunner(Generic[InputT, ParamsT]):
 
     async def _feed(self) -> None:
         """Keep the engine supplied until cancelled."""
+        loop = asyncio.get_running_loop()
         while True:
             self._wakeup.clear()
             free = self._engine.background_limit - len(self._running)
+            if free > 0 and self._pace is not None:
+                free = min(free, self._pace.due(loop.time()))
+                if free == 0:
+                    await asyncio.sleep(self._pace.seconds_left(loop.time()))
+                    continue
             claimed = await _persist(lambda free=free: self._store.claim(free)) if free > 0 else []
+            if self._pace is not None:
+                self._pace.start(len(claimed))
             for item in claimed:
                 task = asyncio.create_task(self._run(item))
                 self._running[task] = item.job_id

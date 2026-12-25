@@ -87,8 +87,11 @@ class Engine(Generic[InputT, ParamsT]):
     max_decoded : int | None
         Most decoded inputs in memory; the rest wait encoded. A 12-megapixel
         photo takes 36 MB decoded. By default 64, or two full batches if that
-        is more. Background requests may hold up to :attr:`background_limit`
-        more.
+        is more. Background requests may hold up to `background_limit` more.
+    background_limit : int | None
+        Most background inputs to compute at a time, and so in one batch. By
+        default two full batches, which is the fastest for them; fewer make
+        other requests wait less. Never more than `max_decoded`.
     on_batch : Callable[[BatchReport], None] | None
         Called on the event loop after every batch, for metrics.
 
@@ -126,6 +129,7 @@ class Engine(Generic[InputT, ParamsT]):
         drain_seconds: float = 30.0,
         cpu_workers: int | None = None,
         max_decoded: int | None = None,
+        background_limit: int | None = None,
         on_batch: Callable[[BatchReport], None] | None = None,
     ) -> None:
         check_runnable(model)
@@ -133,6 +137,8 @@ class Engine(Generic[InputT, ParamsT]):
             raise ValueError(f"max_pending must be at least 1, got {max_pending}.")
         if timeout_seconds <= 0:
             raise ValueError(f"timeout_seconds must be positive, got {timeout_seconds}.")
+        if background_limit is not None and background_limit < 1:
+            raise ValueError(f"background_limit must be at least 1, got {background_limit}.")
         overrides = dict(batch_configs or {})
         unknown = overrides.keys() - model.stages().keys()
         if unknown:
@@ -147,7 +153,7 @@ class Engine(Generic[InputT, ParamsT]):
         self._parser = build_parser(model.input_type)
         largest_batch = max((self._config(name).max_batch_size for name in model.stages()), default=1)
         decoded_limit = max_decoded or max(64, 2 * largest_batch)
-        self._background_limit: int = min(decoded_limit, 2 * largest_batch)
+        self._background_limit: int = min(decoded_limit, background_limit or 2 * largest_batch)
         self._decode_slots: asyncio.Semaphore = asyncio.Semaphore(decoded_limit)
         # Background requests wait long for the model and would keep the slots
         # of the others, so they have slots of their own, and leave a CPU
@@ -169,7 +175,7 @@ class Engine(Generic[InputT, ParamsT]):
 
     @property
     def background_limit(self) -> int:
-        """Most background inputs worth submitting at a time: two full batches."""
+        """Most background inputs computed at a time; more would only wait."""
         return self._background_limit
 
     @property

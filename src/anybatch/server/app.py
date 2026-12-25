@@ -34,7 +34,7 @@ from anybatch.errors import (
 )
 from anybatch.model import InputT, ParamsT
 from anybatch.server.auth import Authenticator
-from anybatch.server.jobs import Job, JobRunner, JobStore, JobStoreFullError, error_entry
+from anybatch.server.jobs import Job, JobRunner, JobStore, JobStoreFullError, Pace, error_entry
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.requests import RESERVED_FIELDS, read_request
 
@@ -75,6 +75,9 @@ class ServerSettings:
         requests are always logged.
     slow_request_seconds : float
         Requests at least this long count as slow.
+    jobs_per_minute : float | None
+        Most inputs of background jobs to start per minute; ``None`` for no
+        limit.
     """
 
     model_name: str
@@ -82,6 +85,7 @@ class ServerSettings:
     max_body_bytes: int = 64 * 1024 * 1024
     access_log_sample: float = 0.01
     slow_request_seconds: float = 1.0
+    jobs_per_minute: float | None = None
 
 
 class _BodyLimit:
@@ -217,6 +221,7 @@ def create_app(
             metrics,
             encode=lambda index, output: _to_json(_data_entry(index, model.task, output)),
             encode_error=lambda index, status, message: error_entry(_entry_head(index, model.task), status, message),
+            pace=None if settings.jobs_per_minute is None else Pace(settings.jobs_per_minute),
         )
 
     @asynccontextmanager

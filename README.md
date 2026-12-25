@@ -309,8 +309,11 @@ A finished job also has `data` and `usage`, as in an ordinary response.
 
 - **Other requests go first.** A job gets the places they leave free in a batch, and all of the model
   while there are none. Under constant full load it waits. An ordinary request may still have to wait
-  for the batch that is running, and shares its own with the job; if large batches take long on your
-  hardware, lower `--max-batch-size`.
+  for the batch that is running, and shares its own with the job. Two options hold jobs back:
+  - `--jobs-concurrency 4` computes at most 4 of their inputs at a time, so batches stay short and
+    other requests wait less. By default it is two full batches.
+  - `--jobs-rpm 300` starts at most 300 inputs per minute over all jobs, evenly, and leaves the
+    hardware idle in between. Use it when something else runs on the same GPU.
 - **A bad input fails alone:** its entry in `data` has an `error` instead of a result.
 - **A restart** continues unfinished jobs and does not repeat finished inputs. An input during which
   the server died three times is given up.

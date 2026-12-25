@@ -18,7 +18,7 @@ from structlog.testing import capture_logs
 from anybatch import Engine, InvalidInputError, Model, Params, batched
 from anybatch.server.app import ServerSettings, create_app
 from anybatch.server.auth import KeyFile
-from anybatch.server.jobs import MAX_ATTEMPTS, JobInput, JobStatus, JobStoreFullError
+from anybatch.server.jobs import MAX_ATTEMPTS, JobInput, JobStatus, JobStoreFullError, Pace
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.sqlite_jobs import SqliteJobStore
 
@@ -200,6 +200,42 @@ async def test_ordinary_request_overtakes_a_job(tmp_path: Path) -> None:
     assert turn == 1
     # The free place in its batch goes to the job.
     assert len(model.batches[turn]) == 2
+
+
+async def test_concurrency_limits_the_share_of_a_job_in_a_batch(tmp_path: Path) -> None:
+    model = Echo()
+    async with client_for(model, tmp_path, background_limit=1) as client:
+        job = await finished(client, await submit(client, [str(index) for index in range(6)]))
+    assert job["progress"]["completed"] == 6
+    assert [len(batch) for batch in model.batches] == [1] * 6
+
+
+async def test_rate_limit_holds_back_jobs_but_not_requests(tmp_path: Path) -> None:
+    model = Echo()
+    # One input per hour: the second one cannot start during the test.
+    settings = replace(SETTINGS, jobs_per_minute=1 / 60)
+    async with client_for(model, tmp_path, settings) as client:
+        job_id = await submit(client, ["a", "b", "c"])
+        _ = await poll(client, job_id, lambda job: job["progress"]["completed"] == 1)
+        assert (await client.post("/v1/echo", json={"input": ["x", "y"]})).status_code == 200
+        job = (await client.post(f"/v1/jobs/{job_id}/cancel")).json()
+    assert job["progress"] == {"total": 3, "completed": 1, "failed": 0}
+    assert not {"b", "c"} & {text for batch in model.batches for text in batch}
+
+
+@pytest.mark.parametrize("per_minute", [30, 600, 60_000])
+def test_pace_keeps_the_rate_and_does_not_save_up_idle_time(per_minute: float) -> None:
+    pace = Pace(per_minute)
+    started, bursts, now = 0, [], 1000.0
+    while now < 1060:
+        due = pace.due(now)
+        pace.start(due)
+        started += due
+        bursts.append(due)
+        now += 0.01
+    assert started == pytest.approx(per_minute, rel=0.04)
+    assert max(bursts) <= max(1, per_minute / 60 * 0.02)
+    assert pace.due(now + 3600) == 1
 
 
 async def test_cancelled_job_keeps_its_results_and_frees_the_model(tmp_path: Path) -> None:
