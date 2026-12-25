@@ -45,7 +45,7 @@ def serve(
     model: Annotated[
         str,
         typer.Argument(
-            help="Preset (yolo, easyocr, timm, sklearn), file (yolo11n.pt, model.joblib), or file.py:Class."
+            help="Preset (yolo, easyocr, timm, sklearn, onnx), file (yolo11n.pt, model.onnx), or file.py:Class."
         ),
     ],
     host: Annotated[str, typer.Option(help="Address to listen on; 0.0.0.0 for all.")] = "127.0.0.1",
@@ -88,6 +88,7 @@ def serve(
     log_format: Annotated[LogFormat, typer.Option(help="json or console.")] = LogFormat.JSON,
     access_log_sample: Annotated[float, typer.Option(min=0, max=1, help="Share of successful requests to log.")] = 0.01,
     slow_request_ms: Annotated[float, typer.Option(min=0, help="Always log requests this slow.")] = 1000,
+    playground: Annotated[bool, typer.Option(help="Serve a page for trying the model at /playground.")] = True,
 ) -> None:
     """Serve one model over HTTP.
 
@@ -118,6 +119,7 @@ def serve(
             access_log_sample=access_log_sample,
             slow_request_seconds=slow_request_ms / 1000,
             jobs_per_minute=jobs_rpm,
+            playground=playground,
         )
         job_store: JobStore | None = None
         if jobs_dir is not None:

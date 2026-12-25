@@ -64,6 +64,7 @@ uv run anybatch serve yolo11n.pt                  # POST /v1/detect
 uv run anybatch serve yolo11n-seg.pt              # POST /v1/segment
 uv run anybatch serve easyocr --langs ru,en       # POST /v1/ocr
 uv run anybatch serve model.joblib                # POST /v1/classify or /v1/predict
+uv run anybatch serve model.onnx                  # YOLO as above, others POST /v1/predict
 ```
 
 ```bash
@@ -101,6 +102,7 @@ curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
 | `easyocr` | `easyocr --langs ru,en` | `/v1/ocr` | `min_score`, `text_threshold`, `low_text`, `link_threshold` |
 | `timm` | `timm --weights resnet50.a1_in1k` | `/v1/classify` | `top_k` |
 | `sklearn` | `model.joblib` | `/v1/classify` or `/v1/predict`, by the model | `top_k` for classification |
+| `onnx` | `model.onnx` | those of `yolo` for YOLO, else `/v1/predict` | those of `yolo` for YOLO, else none |
 
 The packages of a preset are an extra with its name, such as `anybatch[yolo]`. Options, next to
 those of `anybatch serve`:
@@ -109,13 +111,15 @@ those of `anybatch serve`:
 - `easyocr`: `--langs`, `--device`, `--model-dir`, `--canvas-size`
 - `timm`: `--weights`, `--checkpoint`, `--labels`, `--device`, `--half`
 - `sklearn`: `--weights`, `--labels`
+- `onnx`: `--weights`, `--device`, and `--imgsz` for YOLO with dynamic sizes
 
 JPEG files are decoded with OpenCV, which comes with `yolo` and `easyocr`. Without it, as with
 `timm` alone, Pillow reads the same pixels more slowly, and the server says so when it starts;
 `pip install opencv-python-headless` helps.
 
 Results are compared with the original libraries in [the tests](tests/integration): requests that
-share a batch get what `ultralytics`, `easyocr`, `timm`, and `scikit-learn` return for them alone.
+share a batch get what `ultralytics`, `easyocr`, `timm`, `scikit-learn`, and ONNX Runtime return for
+them alone.
 
 **Masks** come as polygons, one per visible part of an object, or as exact COCO RLE with
 `mask_format=rle`.
@@ -134,6 +138,28 @@ packages are installed:
 curl localhost:8000/v1/classify -H "Content-Type: application/json" \
   -d '{"input": [{"age": 31, "city": "Kazan"}, {"age": 19, "city": "Moscow"}]}'
 ```
+
+**ONNX.** A YOLO model exported by ultralytics answers like its `.pt` file. It needs both extras,
+`anybatch[onnx,yolo]`, because boxes and masks are still computed by ultralytics (AGPL-3.0). Export it
+with `dynamic=True`, and with `batch=16` as well if you use `nms=True`:
+
+```bash
+yolo export model=yolo11n.pt format=onnx dynamic=True
+```
+
+Without it, the file takes one image at a time. The server runs such files and warns at startup that
+requests are not batched.
+
+Any other ONNX model takes numbers and returns numbers. One input is one item without the batch axis:
+a nested list, or an object if the model has several inputs. `/docs` shows what your model expects:
+
+```bash
+curl localhost:8000/v1/predict -H "Content-Type: application/json" \
+  -d '{"input": [{"input_ids": [101, 7592, 102], "attention_mask": [1, 1, 1]}]}'
+```
+
+The first axis of every input and output must be the batch. Only items of equal shapes share a batch.
+To run on a GPU, replace the package `onnxruntime` with `onnxruntime-gpu`.
 
 > [!IMPORTANT]
 > The `yolo` preset uses [ultralytics](https://github.com/ultralytics/ultralytics), which is
@@ -268,6 +294,7 @@ annotations. `anybatch serve --help` lists the server's own.
 | `GET /health` | 200 while requests are accepted |
 | `GET /metrics` | Prometheus: requests, durations, queue time and batch size of every stage |
 | `GET /docs` | Interactive documentation |
+| `GET /playground` | A page for trying the model by hand |
 
 ```bash
 curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg -F min_score=0.5
@@ -325,6 +352,16 @@ A finished job also has `data` and `usage`, as in an ordinary response.
 
 With [separate API keys](#api-keys), clients see only their own jobs.
 
+### Playground
+
+Open `http://localhost:8000/playground` to try the model without writing code: choose or paste an
+image, move the thresholds, and see boxes, masks, text, or classes at once, next to the JSON and
+the `curl` command that gives it. The form comes from the types of your model, so models of your own
+have a page too: items with a `box` or a `polygon` are drawn on the image.
+
+The page loads nothing from other hosts and sends requests through the same API, with the same
+keys. `--no-playground` turns it off.
+
 ### API keys
 
 Without a key the API is open. `--api-key` (or `ANYBATCH_API_KEY`) sets one key for everybody. To
@@ -349,7 +386,7 @@ curl localhost:8000/v1/detect -H "Authorization: Bearer <key>" -F file=@photo.jp
 Logged requests have the name of the client in `client`, never the key.
 
 > [!WARNING]
-> Keys protect only `/v1`: `/health`, `/metrics`, and `/docs` stay open. The server listens on
+> Keys protect only `/v1`: `/health`, `/metrics`, `/docs`, and `/playground` stay open. The server listens on
 > `127.0.0.1` by default and speaks plain HTTP, so put a proxy with TLS in front of it before
 > opening it to a network. A model file is code: serve only files you trust.
 
@@ -400,14 +437,17 @@ key, one request after another, and hands them over.
 | ✅ | Batching engine and the model API |
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
 | ✅ | Presets: YOLO, EasyOCR, image classifiers from timm, scikit-learn and boosting |
+| ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
 | ✅ | Background jobs that survive a restart, stored in SQLite |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
+| ✅ | Playground: try the served model by hand in the browser |
 | ⏳ | Background jobs in the Python client, and in Redis for several servers |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
-| ⏳ | ONNX |
 | ⏳ | More OCR models, BERT, several GPUs |
+| ⏳ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
+| ⏳ | Docker images for CPU and GPU |
 
 ## Project layout
 
@@ -417,11 +457,11 @@ src/anybatch/
   batcher.py    queues, grouping, fairness, splitting of failed batches
   engine.py     threads, admission, timeouts, shutdown
   inputs.py     decoding and checking of inputs, ab.Image
-  presets/      YOLO, EasyOCR, timm, scikit-learn
+  presets/      YOLO, EasyOCR, timm, scikit-learn, ONNX
   loading.py    model class and options from the command line
   bench.py      load generator
   cli.py        anybatch serve, anybatch bench
-  server/       HTTP API, background jobs, API keys, logs, metrics
+  server/       HTTP API, background jobs, API keys, logs, metrics, the playground
   context.py    per-request timings
   errors.py     errors a caller can handle
 client/         the anybatch-client package

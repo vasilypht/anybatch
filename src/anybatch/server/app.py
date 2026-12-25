@@ -36,6 +36,7 @@ from anybatch.model import InputT, ParamsT
 from anybatch.server.auth import Authenticator
 from anybatch.server.jobs import Job, JobRunner, JobStore, JobStoreFullError, Pace, error_entry
 from anybatch.server.metrics import ServerMetrics
+from anybatch.server.playground import add_playground
 from anybatch.server.requests import RESERVED_FIELDS, read_request
 
 # "object" of each entry in "data"; a task that is not here uses its own name.
@@ -78,6 +79,8 @@ class ServerSettings:
     jobs_per_minute : float | None
         Most inputs of background jobs to start per minute; ``None`` for no
         limit.
+    playground : bool
+        Whether to serve the page for trying the model at ``/playground``.
     """
 
     model_name: str
@@ -86,6 +89,7 @@ class ServerSettings:
     access_log_sample: float = 0.01
     slow_request_seconds: float = 1.0
     jobs_per_minute: float | None = None
+    playground: bool = True
 
 
 class _BodyLimit:
@@ -452,6 +456,8 @@ def create_app(
     app.inference = (path, _BodyLimit(handle_inference, settings.max_body_bytes))
     # The route documents the endpoint and answers other methods with 405.
     app.add_api_route(path, infer, methods=["POST"], tags=["inference"], response_class=Response)
+    if settings.playground:
+        add_playground(app)
 
     async def find_job(request: Request, job_id: str) -> tuple[JobRunner[InputT, ParamsT], Job]:
         """Look up the job a client asks about.

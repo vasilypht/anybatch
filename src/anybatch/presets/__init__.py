@@ -64,8 +64,15 @@ PRESETS = {
         Preset("easyocr", "anybatch.presets.easyocr"),
         Preset("timm", "anybatch.presets.timm"),
         Preset("sklearn", "anybatch.presets.sklearn"),
+        Preset("onnx", "anybatch.presets.onnx"),
     )
 }
 
 # Files that can be served without naming the preset.
-PRESET_BY_SUFFIX = {".pt": "yolo", ".joblib": "sklearn", ".pkl": "sklearn", ".pickle": "sklearn"}
+PRESET_BY_SUFFIX = {
+    ".pt": "yolo",
+    ".onnx": "onnx",
+    ".joblib": "sklearn",
+    ".pkl": "sklearn",
+    ".pickle": "sklearn",
+}
