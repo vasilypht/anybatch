@@ -97,6 +97,9 @@ def serve(
     playground_examples: Annotated[
         Path | None, typer.Option(help="Directory with inputs to offer on that page; readable without a key.")
     ] = None,
+    otlp_traces_endpoint: Annotated[
+        str | None, typer.Option(help="Send traces to this OpenTelemetry URL: http://localhost:4318/v1/traces.")
+    ] = None,
 ) -> None:
     """Serve one model over HTTP.
 

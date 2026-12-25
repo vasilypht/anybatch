@@ -26,7 +26,7 @@ import structlog
 from pydantic import ValidationError
 
 from anybatch.batcher import BatchConfig, Batcher, BatchReport
-from anybatch.context import RequestContext, StageTiming, current_request
+from anybatch.context import RequestContext, StageTiming, Step, current_request
 from anybatch.errors import EngineStoppedError, InvalidInputError, OverloadedError, RequestTimeoutError
 from anybatch.inputs import InputParser, build_parser, describe_problems
 from anybatch.model import InputT, Model, ParamsT, attach_runtime, check_runnable
@@ -583,7 +583,10 @@ class Engine(Generic[InputT, ParamsT]):
             loop = asyncio.get_running_loop()
             started_at = loop.time()
             item = await self.offload(lambda: self._parser.parse(raw))
-            request.decode_seconds += loop.time() - started_at
+            ended_at = loop.time()
+            request.decode_seconds += ended_at - started_at
+            if request.steps is not None:
+                request.steps.append(Step("decode", started_at, ended_at))
             return await self._model.run(cast(InputT, item), params)
 
     def _validate(self, params: Mapping[str, object] | None) -> ParamsT:

@@ -51,12 +51,15 @@ class ReportedError(Exception):
 
     Attributes
     ----------
+    kind : str
+        Name of the original class.
     report : str
         The same text, for the log.
     """
 
     def __init__(self, kind: str, report: str) -> None:
         super().__init__(kind)
+        self.kind: str = kind
         self.report: str = report
 
 

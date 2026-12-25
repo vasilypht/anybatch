@@ -43,7 +43,7 @@ served one request; the engine batches the calls of all requests in flight.
 | [Writing a model](https://github.com/vasilypht/anybatch/blob/main/docs/writing-models.md) | serve a model of your own |
 | [HTTP API](https://github.com/vasilypht/anybatch/blob/main/docs/http-api.md) | look up requests, responses, and errors |
 | [Background jobs](https://github.com/vasilypht/anybatch/blob/main/docs/background-jobs.md) | process many inputs without waiting for the answer |
-| [Running in production](https://github.com/vasilypht/anybatch/blob/main/docs/production.md) | set up API keys, logs, metrics, and scaling |
+| [Running in production](https://github.com/vasilypht/anybatch/blob/main/docs/production.md) | set up API keys, logs, metrics, tracing, and scaling |
 | [Batching and tuning](https://github.com/vasilypht/anybatch/blob/main/docs/batching.md) | understand batches, measure a server, and tune it |
 
 ## Features
@@ -596,6 +596,7 @@ key, one request after another, and hands them over.
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | `anybatch tune`: the fastest options for a model, found by measuring |
+| ✅ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
 | ✅ | Background jobs that survive a restart, stored in SQLite; `submit` in the Python client |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
@@ -603,7 +604,6 @@ key, one request after another, and hands them over.
 | ✅ | An engine in a process of its own, with one or several API servers: `--engine process`, `--api-server-count` |
 | ⏳ | Background jobs in Redis, shared by several servers |
 | ⏳ | Several GPUs |
-| ⏳ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ⏳ | Docker images for CPU and GPU |
 
 ## Project layout
@@ -621,7 +621,7 @@ src/anybatch/
   bench.py      load generator
   tune.py       search for the fastest options
   cli.py        anybatch serve, bench, and tune
-  server/       HTTP API, its processes, background jobs, API keys, logs, metrics, the playground
+  server/       HTTP API, its processes, background jobs, API keys, logs, metrics, traces, the playground
   context.py    per-request timings
   errors.py     errors a caller can handle
 client/         the anybatch-client package

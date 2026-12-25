@@ -30,7 +30,7 @@ from dataclasses import dataclass
 
 import structlog
 
-from anybatch.context import RequestContext, StageTiming
+from anybatch.context import RequestContext, StageTiming, Step
 from anybatch.errors import EngineStoppedError, InvalidInputError, StageError
 
 # A timer can fire a rounding error before its deadline. Without a tolerance
@@ -573,6 +573,8 @@ class Batcher[In, Out]:
                 timing.batches += 1
                 timing.largest_batch = max(timing.largest_batch, len(batch))
                 timing.infer_seconds += infer_seconds
+                if pending.owner.steps is not None:
+                    self._note_steps(pending.owner, batch, started_at, started_at + infer_seconds)
         if self._on_batch is not None:
             queue_seconds = [started_at - pending.enqueued_at for pending in batch]
             self._on_batch(BatchReport(self._name, len(batch), infer_seconds, queue_seconds))
@@ -582,6 +584,30 @@ class Batcher[In, Out]:
             batch_size=len(batch),
             requests=len(seen),
             infer_ms=round(infer_seconds * 1000, 3),
+        )
+
+    def _note_steps(
+        self, owner: RequestContext, batch: list[_Pending[In, Out]], started_at: float, ended_at: float
+    ) -> None:
+        """Note a batch in the record of a traced request.
+
+        Parameters
+        ----------
+        owner : RequestContext
+            Request with items in the batch.
+        batch : list[_Pending[In, Out]]
+            Items that ran together.
+        started_at : float
+            Event loop time at which the batch started.
+        ended_at : float
+            Event loop time at which it ended.
+        """
+        if owner.steps is None:
+            return
+        waits = [pending.enqueued_at for pending in batch if pending.owner is owner]
+        owner.steps += (
+            Step("queue", min(waits), started_at, self._name, len(waits)),
+            Step("infer", started_at, ended_at, self._name, len(waits), len(batch)),
         )
 
     def _fail_stopped(self, batch: list[_Pending[In, Out]]) -> None:

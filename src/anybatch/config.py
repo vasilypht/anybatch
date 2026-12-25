@@ -124,6 +124,9 @@ class AppOptions(TypedDict, total=False):
         Directory with inputs to offer on that page: images, or ``.txt`` and
         ``.json`` files with one input each. Its files are readable without
         an API key.
+    otlp_traces_endpoint : str
+        Send a trace of each request to this OpenTelemetry collector, for
+        example ``http://localhost:4318/v1/traces``. Needs the extra ``otel``.
     """
 
     config: str | PathLike[str]
@@ -147,6 +150,7 @@ class AppOptions(TypedDict, total=False):
     docs: bool
     playground: bool
     playground_examples: str | PathLike[str]
+    otlp_traces_endpoint: str
 
 
 class ServeOptions(AppOptions, total=False):
@@ -228,6 +232,7 @@ class ServerConfig(BaseModel):
     docs: bool = True
     playground: bool = True
     playground_examples: Path | None = None
+    otlp_traces_endpoint: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

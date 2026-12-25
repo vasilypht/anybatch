@@ -191,6 +191,7 @@ def http_settings(config: ServerConfig, model_name: str) -> "ServerSettings":
     """
     from anybatch.server.app import ServerSettings
     from anybatch.server.playground import find_examples
+    from anybatch.server.tracing import RequestTracer
 
     return ServerSettings(
         model_name=model_name,
@@ -202,6 +203,7 @@ def http_settings(config: ServerConfig, model_name: str) -> "ServerSettings":
         docs=config.docs,
         playground=config.playground,
         playground_examples=find_examples(config.playground_examples),
+        tracer=None if config.otlp_traces_endpoint is None else RequestTracer(config.otlp_traces_endpoint, model_name),
     )
 
 

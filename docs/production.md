@@ -42,6 +42,7 @@ Before opening a server to a network:
 | `--log-format` | `json` | `json`, or `console` for people |
 | `--access-log-sample` | 0.01 | Share of successful requests to log |
 | `--slow-request-ms` | 1000 | Requests at least this slow are always logged |
+| `--otlp-traces-endpoint` | off | Send a [trace](#tracing) of each request to this OpenTelemetry URL |
 
 The options `--jobs-…` are described in [Background jobs](background-jobs.md#options). Every other
 option goes to the model: `--weights best.pt` is the argument `weights` of a
@@ -184,6 +185,55 @@ sum by (instance) (rate(anybatch:infer_seconds_sum[5m]))
 # requests rejected because the queue is full
 sum(rate(anybatch:requests_total{status="429"}[5m]))
 ```
+
+## Tracing
+
+A trace shows where the time of one request went. The server sends traces to any collector that
+speaks OTLP over HTTP, such as the OpenTelemetry Collector, Jaeger, or Grafana Tempo:
+
+```bash
+pip install 'anybatch[otel]'
+anybatch serve model.py --otlp-traces-endpoint http://localhost:4318/v1/traces
+```
+
+```text
+POST /v1/ocr            ├──────────────────────────────────┤
+  decode                 ├───┤
+  queue detect                ├──┤
+  infer detect                   ├─────┤
+  queue recognize                       ├──┤
+  infer recognize                          ├────────┤
+```
+
+A stage has one `queue` and one `infer` for each batch that took items of the request, with the
+number of these items and the size of the whole batch. A `traceparent` header puts the request into
+the trace of the client. The logs of a traced request have its `trace_id`.
+
+The rest is set by the standard variables of OpenTelemetry:
+
+| Variable | |
+|---|---|
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Which requests to trace; all by default |
+| `OTEL_SERVICE_NAME` | Name of the service; the name of the model by default |
+| `OTEL_RESOURCE_ATTRIBUTES` | More attributes, such as `deployment.environment.name=prod` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Headers for the collector, such as a key |
+
+**Trace a share of the requests under heavy load.** Making spans takes time in the API server. With
+a LightGBM model, which is the worst case because it answers in about a millisecond, and 128
+clients, tracing every request took the server from 3768 to 2079 requests per second, and tracing
+1% to 3534:
+
+```bash
+export OTEL_TRACES_SAMPLER=parentbased_traceidratio OTEL_TRACES_SAMPLER_ARG=0.01
+```
+
+`parentbased` follows the decision of the client when it sends a `traceparent`.
+
+- Requests never wait for the collector. When it is down or too slow, spans are dropped; a stopping
+  server may take some seconds longer, because it tries to send the last ones.
+- For a [background job](background-jobs.md), only the request that submits it is traced, not the
+  work on its inputs.
+- Spans have no inputs, results, or keys, and only the type of an exception.
 
 ## Starting and stopping
 

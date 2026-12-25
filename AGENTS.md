@@ -27,7 +27,7 @@ service, one model per process.
 | `src/anybatch/inputs.py` | Decoding and checking of inputs; `ab.Image`. |
 | `src/anybatch/serving.py` | `ab.serve` and `ab.create_app`; the CLI uses them too. |
 | `src/anybatch/config.py` | Settings from code, YAML, `ANYBATCH_*`, and the command line; `ab.Config`. |
-| `src/anybatch/server/` | HTTP API, request parsing, background jobs, API keys, logs, metrics. |
+| `src/anybatch/server/` | HTTP API, request parsing, background jobs, API keys, logs, metrics, traces. |
 | `src/anybatch/server/backend.py` | What the HTTP API needs from a model, in this process or in another one. |
 | `src/anybatch/server/processes.py`, `channel.py` | `--engine process`, `--api-server-count`: the processes and the calls between them. |
 | `src/anybatch/server/playground/` | The page at `/playground`: plain HTML, CSS, and JS, no build step. |
