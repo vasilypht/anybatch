@@ -15,6 +15,7 @@ from transformers import BertConfig, BertModel, BertTokenizer
 
 from anybatch import Engine, InvalidInputError
 from anybatch.presets.embeddings import create
+from anybatch.presets.texts import pad
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 WORDS = [
@@ -84,6 +85,58 @@ async def test_batch_matches_single_texts(weights: str) -> None:
         np.testing.assert_allclose(result.output["embedding"], expected, atol=1e-5)
         prompt = reference.prompts[name] if name else ""
         assert result.tokens == len(reference.tokenizer(f"{prompt}{text}")["input_ids"])
+
+
+@pytest.mark.parametrize("group", [1, 64])
+async def test_tokens_equal_those_of_the_library(weights: str, group: int) -> None:
+    model = create(weights, device="cpu")
+    model.load()
+    model._shortest_group = group  # pyright: ignore[reportPrivateUsage]
+    assert model._backend is not None  # pyright: ignore[reportPrivateUsage]
+    reference = SentenceTransformer(weights, device="cpu")
+    texts = ["", " ", "Invoice, TOTAL: 42", "счёт [SEP] товар [PAD]", "order\nquery\t:", "goods " * 40]
+    for name in (None, "query", "long"):
+        prompt = reference.prompts[name] if name else None
+        found = [model._tokenize(text, name, truncate=False) for text in texts]  # pyright: ignore[reportPrivateUsage]
+        for text, tokens in zip(texts, found, strict=True):
+            expected = reference.preprocess([text], prompt=prompt)
+            assert tokens.fields == {
+                key: value[0].tolist() for key, value in expected.items() if isinstance(value, torch.Tensor)
+            }
+            assert tokens.prompt_length == expected.get("prompt_length")
+        # One batch, so the short texts are padded to the longest one.
+        vectors = model.forward.direct(found)
+        np.testing.assert_allclose(vectors, reference.encode(texts, prompt=prompt), atol=1e-5)
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_padding_equals_that_of_transformers(weights: str, side: str) -> None:
+    tokenizer = SentenceTransformer(weights, device="cpu").tokenizer
+    tokenizer.padding_side = side
+    tokenizer.pad_token = "[MASK]"
+    fields = [dict(tokenizer(text)) for text in ("invoice", "total order goods", "")]
+    expected = tokenizer.pad(fields, return_tensors="pt")
+    found = pad(tokenizer, fields, torch.device("cpu"))
+    assert found.keys() == expected.keys()
+    for name, value in found.items():
+        assert value.tolist() == expected[name].tolist()
+
+
+async def test_model_with_code_around_the_tokenizer_still_works(weights: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    model = create(weights, device="cpu")
+    preprocess = SentenceTransformer.preprocess
+    monkeypatch.setattr(
+        SentenceTransformer,
+        "preprocess",
+        lambda self, inputs, **options: preprocess(self, [f"order {text}" for text in inputs], **options),
+    )
+    async with Engine(model) as engine:
+        assert model._backend is None  # pyright: ignore[reportPrivateUsage]
+        result = await engine.infer("invoice")
+    assert isinstance(result.output, dict)
+    monkeypatch.undo()
+    expected = SentenceTransformer(weights, device="cpu").encode("order invoice")
+    np.testing.assert_allclose(result.output["embedding"], expected, atol=1e-5)
 
 
 async def test_long_text_is_refused_or_cut(weights: str) -> None:
