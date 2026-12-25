@@ -9,6 +9,11 @@ Every request has its own thresholds, so a batch cannot share one NMS call.
 Instead, the batched stage drops the boxes below each request's ``conf`` while
 they are still on the GPU, and the rest is done per image in the CPU pool.
 
+Threads of the CPU pool and the model thread compete for the GIL. So the batch
+leaves the GPU in one copy, and NMS is one call of torchvision per image rather
+than ``non_max_suppression`` of ultralytics, which loops in Python over tiny
+tensors. The integration tests compare the results with those of ultralytics.
+
 The network comes from a ``.pt`` file and runs on PyTorch, or from an ``.onnx``
 file exported by ultralytics and runs on ONNX Runtime. Everything around it is
 the same.
@@ -28,13 +33,13 @@ import numpy.typing as npt
 import torch
 from PIL import Image as PilImage
 from pydantic import Field
+from torchvision.ops import nms
 from torchvision.transforms import Compose
 from ultralytics import YOLO
 from ultralytics.data.augment import LetterBox, classify_transforms
 from ultralytics.nn.autobackend import check_class_names
 from ultralytics.nn.tasks import BaseModel
 from ultralytics.utils import LOGGER, ops
-from ultralytics.utils.nms import non_max_suppression
 
 from anybatch.inputs import Image
 from anybatch.model import Model, Params, batched
@@ -45,6 +50,13 @@ from anybatch.presets.devices import resolve_device
 if TYPE_CHECKING:
     # onnxruntime is not among the packages of this preset.
     from anybatch.presets.onnx_session import OnnxSession
+
+# Both as in ultralytics. Boxes of different classes are moved apart by this
+# many pixels per class, so that one NMS call keeps them from suppressing each
+# other.
+_CLASS_OFFSET = 7680
+# Most boxes given to NMS, whose time grows with the square of their number.
+_MOST_CANDIDATES = 30000
 
 
 class DetectParams(Params):
@@ -105,15 +117,14 @@ class _Raw:
 
     Attributes
     ----------
-    candidates : torch.Tensor
-        Boxes above the threshold, before NMS, in the layout of ultralytics:
-        ``(1, 4 + classes + masks, n)``, or ``(1, n, 6 + masks)`` for models
-        without NMS.
+    candidates : npt.NDArray[np.float32]
+        Boxes above the threshold, before NMS, ``(n, 6 + masks)``: corners in
+        the letterboxed image, score, class, and mask coefficients.
     prototypes : torch.Tensor | None
         Mask prototypes ``(masks, h, w)`` of a segmentation model.
     """
 
-    candidates: torch.Tensor
+    candidates: npt.NDArray[np.float32]
     prototypes: torch.Tensor | None
 
 
@@ -319,17 +330,46 @@ class _Yolo[P: DetectParams](Model[Image, P]):
         with torch.inference_mode():
             pixels = torch.from_numpy(np.stack([item.pixels for item in batch])).to(self._device)
             predictions, prototypes = _split_predictions(self._network(pixels.to(self._dtype) / 255))
-            results: list[_Raw] = []
-            for index, item in enumerate(batch):
-                boxes = predictions[index]
-                if self._end2end:
-                    kept = boxes[boxes[:, 4] > item.conf]
-                else:
-                    scores = boxes[4 : 4 + len(self._names)].amax(0)
-                    kept = boxes[:, scores > item.conf]
-                prototype = None if prototypes is None else prototypes[index].float().cpu()
-                results.append(_Raw(kept[None].float().cpu(), prototype))
-            return results
+            rows = self._select(predictions, [item.conf for item in batch]).cpu().numpy()
+            shared = None if prototypes is None else prototypes.float().cpu()
+        ends = np.cumsum(np.bincount(rows[:, 0].astype(np.int64), minlength=len(batch)))
+        candidates = np.split(rows[:, 1:], ends[:-1])
+        return [_Raw(boxes, None if shared is None else shared[index]) for index, boxes in enumerate(candidates)]
+
+    def _select(self, predictions: torch.Tensor, thresholds: list[float]) -> torch.Tensor:
+        """Pick the boxes above the threshold of each image, for all images at once.
+
+        Parameters
+        ----------
+        predictions : torch.Tensor
+            Output of the network: ``(images, 4 + classes + masks, n)`` with
+            centers and sizes, or ``(images, n, 6 + masks)`` for models without
+            NMS.
+        thresholds : list[float]
+            Lowest score of each image.
+
+        Returns
+        -------
+        torch.Tensor
+            One row per box: index of the image, then the columns of
+            :attr:`_Raw.candidates`. Rows of one image stay together.
+        """
+        lowest = torch.tensor(thresholds, device=predictions.device)[:, None]
+        if self._end2end:
+            image, box = (predictions[..., 4] > lowest).nonzero(as_tuple=True)
+            return torch.cat((image[:, None].float(), predictions[image, box].float()), 1)
+        masks = 4 + len(self._names)
+        scores, labels = predictions[:, 4:masks].max(1)
+        image, box = (scores > lowest).nonzero(as_tuple=True)
+        found = predictions.transpose(1, 2)[image, box].float()
+        columns = (
+            image[:, None].float(),
+            ops.xywh2xyxy(found[:, :4]),
+            scores[image, box, None].float(),
+            labels[image, box, None].float(),
+            found[:, masks:],
+        )
+        return torch.cat(columns, 1)
 
     def _prepare(self, image: Image, conf: float) -> _Prepared:
         """Resize and pad an image.
@@ -349,7 +389,7 @@ class _Yolo[P: DetectParams](Model[Image, P]):
         padded = cast(Image, self._letterbox(image=image))
         return _Prepared(np.ascontiguousarray(padded.transpose(2, 0, 1)), conf)
 
-    def _suppress(self, raw: _Raw, params: P) -> torch.Tensor:
+    def _suppress(self, raw: _Raw, params: P) -> npt.NDArray[np.float32]:
         """Remove duplicate boxes.
 
         Parameters
@@ -361,34 +401,26 @@ class _Yolo[P: DetectParams](Model[Image, P]):
 
         Returns
         -------
-        torch.Tensor
-            ``(n, 6 + masks)``: corners in the letterboxed image, score,
-            class, and mask coefficients; best first.
+        npt.NDArray[np.float32]
+            The rows of ``raw.candidates`` to return, best first; a copy.
         """
-        candidates = raw.candidates
-        if candidates.shape[-1] == 6 and not self._end2end:
-            # ultralytics takes a last axis of 6 for the rows of a model
-            # without NMS. An empty candidate changes the size, not the result.
-            candidates = torch.nn.functional.pad(candidates, (0, 1))
-        with torch.inference_mode():
-            kept = non_max_suppression(
-                candidates,
-                params.conf,
-                params.iou,
-                classes=params.classes,
-                max_det=params.max_det,
-                nc=len(self._names),
-                end2end=self._end2end,
-            )
-        # A clone leaves inference mode, so that callers may write into it.
-        return cast(list[torch.Tensor], kept)[0].clone()
+        boxes = raw.candidates
+        if params.classes is not None:
+            boxes = boxes[np.isin(boxes[:, 5], params.classes)]
+        if self._end2end:
+            return boxes[: params.max_det].copy()
+        if len(boxes) > _MOST_CANDIDATES:
+            boxes = boxes[np.argsort(-boxes[:, 4], kind="stable")[:_MOST_CANDIDATES]]
+        apart = boxes[:, :4] + boxes[:, 5:6] * np.float32(_CLASS_OFFSET)
+        kept = nms(torch.from_numpy(apart), torch.from_numpy(boxes[:, 4].copy()), params.iou)
+        return boxes[kept[: params.max_det].numpy()]
 
-    def _describe(self, boxes: torch.Tensor) -> list[dict[str, object]]:
+    def _describe(self, boxes: npt.NDArray[np.float32]) -> list[dict[str, object]]:
         """Convert boxes to the response format.
 
         Parameters
         ----------
-        boxes : torch.Tensor
+        boxes : npt.NDArray[np.float32]
             Rows of corners in the original image, score, and class.
 
         Returns
@@ -506,14 +538,15 @@ class YoloSegmenter(_Yolo[SegmentParams]):
             out, as ultralytics does.
         """
         assert raw.prototypes is not None, "a segmentation network always returns prototypes"
-        boxes = self._suppress(raw, params)
+        kept = self._suppress(raw, params)
+        boxes = torch.from_numpy(kept)
         coefficients = boxes[:, 6:]
         scaled = _to_original(boxes[:, :4].clone(), padded, original)
         # Outlines are traced at the network's resolution and scaled.
         small = ops.process_mask(raw.prototypes, coefficients, boxes[:, :4], padded, upsample=True).numpy()
         boxes[:, :4] = scaled
         detections: list[dict[str, object]] = []
-        for index, detection in enumerate(self._describe(boxes)):
+        for index, detection in enumerate(self._describe(kept)):
             if params.mask_format == "polygon":
                 points = _outlines(small[index], padded, original)
                 mask: dict[str, object] | None = {"format": "polygon", "points": points} if points else None
@@ -748,12 +781,14 @@ def _size(pixels: npt.NDArray[np.uint8]) -> tuple[int, int]:
     return pixels.shape[0], pixels.shape[1]
 
 
-def _to_original(boxes: torch.Tensor, padded: tuple[int, int], original: tuple[int, int]) -> torch.Tensor:
+def _to_original[T: (torch.Tensor, npt.NDArray[np.float32])](
+    boxes: T, padded: tuple[int, int], original: tuple[int, int]
+) -> T:
     """Move boxes from the letterboxed to the original image.
 
     Parameters
     ----------
-    boxes : torch.Tensor
+    boxes : T
         Corners, ``(n, 4)``; may be changed in place.
     padded : tuple[int, int]
         Height and width of the letterboxed image.
@@ -762,10 +797,10 @@ def _to_original(boxes: torch.Tensor, padded: tuple[int, int], original: tuple[i
 
     Returns
     -------
-    torch.Tensor
+    T
         Corners clipped to the original image.
     """
-    return cast(torch.Tensor, ops.scale_boxes(padded, boxes, original))
+    return cast(T, ops.scale_boxes(padded, boxes, original))
 
 
 def _class_names(network: BaseModel | _OnnxNetwork) -> dict[int, str]:
