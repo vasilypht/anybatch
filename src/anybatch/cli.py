@@ -67,6 +67,17 @@ def serve(
     max_decoded: Annotated[int | None, typer.Option(min=1, help="Decoded images kept in memory.")] = None,
     max_body_mb: Annotated[int, typer.Option(min=1, help="Largest request, in MB.")] = 64,
     cpu_workers: Annotated[int | None, typer.Option(min=1, help="Threads for decoding. Default: CPU cores.")] = None,
+    jobs_dir: Annotated[
+        Path | None, typer.Option(help="Accept background jobs and keep them in this directory.")
+    ] = None,
+    jobs_ttl_hours: Annotated[float, typer.Option(min=0, help="Hours to keep a finished job.")] = 24.0,
+    jobs_max_mb: Annotated[int, typer.Option(min=1, help="Inputs of unfinished jobs, in MB; then 429.")] = 10240,
+    jobs_concurrency: Annotated[
+        int | None, typer.Option(min=1, help="Inputs of jobs computed at a time. Default: two full batches.")
+    ] = None,
+    jobs_rpm: Annotated[
+        float | None, typer.Option(min=0.001, help="Inputs of jobs started per minute, evenly. Default: no limit.")
+    ] = None,
     log_level: Annotated[LogLevel, typer.Option(help="debug also logs every batch.")] = LogLevel.INFO,
     log_format: Annotated[LogFormat, typer.Option(help="json or console.")] = LogFormat.JSON,
     access_log_sample: Annotated[float, typer.Option(min=0, max=1, help="Share of successful requests to log.")] = 0.01,
@@ -96,6 +107,11 @@ def serve(
             max_body_bytes=max_body_mb * 1024 * 1024,
             access_log_sample=access_log_sample,
             slow_request_seconds=slow_request_ms / 1000,
+            jobs_dir=jobs_dir,
+            jobs_ttl_seconds=jobs_ttl_hours * 3600,
+            jobs_max_bytes=jobs_max_mb * 1024 * 1024,
+            jobs_concurrency=jobs_concurrency,
+            jobs_per_minute=jobs_rpm,
             playground=playground,
         )
     except (AnyBatchError, OSError, TypeError, ValueError) as exc:

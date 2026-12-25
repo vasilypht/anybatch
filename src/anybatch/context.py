@@ -55,12 +55,16 @@ class RequestContext:
     has_reached_model : bool
         Whether any item of the request has been in a batch that started.
         Until then the request counts as waiting in the metrics.
+    is_background : bool
+        Whether nobody waits for the answer right now. Items of other requests
+        go to the model first, and such a request has no time limit.
     """
 
     request_id: str
     stages: dict[str, StageTiming] = field(default_factory=dict)
     decode_seconds: float = 0.0
     has_reached_model: bool = False
+    is_background: bool = False
 
 
 current_request: ContextVar[RequestContext | None] = ContextVar("anybatch_current_request", default=None)

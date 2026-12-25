@@ -34,6 +34,11 @@ class AppOptions(TypedDict, total=False):
     max_body_bytes: int
     access_log_sample: float
     slow_request_seconds: float
+    jobs_dir: str | PathLike[str] | None
+    jobs_ttl_seconds: float
+    jobs_max_bytes: int
+    jobs_concurrency: int | None
+    jobs_per_minute: float | None
     playground: bool
 
 
@@ -93,6 +98,11 @@ def create_app(
     max_body_bytes: int = 64 * 1024 * 1024,
     access_log_sample: float = 0.01,
     slow_request_seconds: float = 1.0,
+    jobs_dir: str | PathLike[str] | None = None,
+    jobs_ttl_seconds: float = 24 * 3600,
+    jobs_max_bytes: int = 10 * 1024**3,
+    jobs_concurrency: int | None = None,
+    jobs_per_minute: float | None = None,
     playground: bool = True,
 ) -> "FastAPI":
     """Build the HTTP API of a model as a FastAPI application.
@@ -137,6 +147,17 @@ def create_app(
         requests are always logged.
     slow_request_seconds : float
         Requests at least this long count as slow.
+    jobs_dir : str | PathLike[str] | None
+        Accept background jobs and keep them in this directory, inputs of
+        clients included. ``None`` turns jobs off.
+    jobs_ttl_seconds : float
+        How long to keep a finished job.
+    jobs_max_bytes : int
+        Total size of the inputs of unfinished jobs before answering 429.
+    jobs_concurrency : int | None
+        Inputs of jobs computed at a time. By default two full batches.
+    jobs_per_minute : float | None
+        Inputs of jobs started per minute, evenly. ``None`` for no limit.
     playground : bool
         Whether to serve the page for trying the model at ``/playground``.
 
@@ -153,11 +174,12 @@ def create_app(
     ValueError
         If an option is out of range or two options contradict each other.
     OSError
-        If `api_keys_file` cannot be read.
+        If `api_keys_file` cannot be read or `jobs_dir` cannot be written.
     """  # noqa: DOC502  (some are raised by the parts)
     from anybatch.server.app import ServerSettings
     from anybatch.server.app import create_app as build_app
     from anybatch.server.metrics import ServerMetrics
+    from anybatch.server.sqlite_jobs import SqliteJobStore
 
     if isinstance(model, type):
         raise TypeError(f"Pass an instance of the model, {model.__name__}(), not the class.")
@@ -169,17 +191,25 @@ def create_app(
         timeout_seconds=timeout_seconds,
         cpu_workers=cpu_workers,
         max_decoded=max_decoded,
+        background_limit=jobs_concurrency,
         on_batch=metrics.record_batch,
     )
+    model_name = name or type(model).__name__
     settings = ServerSettings(
-        model_name=name or type(model).__name__,
+        model_name=model_name,
         authenticator=_authenticator(api_key, api_keys_file),
         max_body_bytes=max_body_bytes,
         access_log_sample=access_log_sample,
         slow_request_seconds=slow_request_seconds,
+        jobs_per_minute=jobs_per_minute,
         playground=playground,
     )
-    return build_app(engine, settings, metrics)
+    job_store = None
+    if jobs_dir is not None:
+        job_store = SqliteJobStore(
+            Path(jobs_dir), model_name, ttl_seconds=jobs_ttl_seconds, max_input_bytes=jobs_max_bytes
+        )
+    return build_app(engine, settings, metrics, job_store)
 
 
 def run_app(app: "FastAPI", *, host: str, port: int, log_level: LogLevel, log_format: LogFormat) -> None:

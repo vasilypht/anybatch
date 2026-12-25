@@ -177,7 +177,8 @@ async function start() {
     ([, { post }]) => post?.requestBody?.content?.["multipart/form-data"]?.schema?.properties?.file,
   );
   const body = item.post.requestBody.content["application/json"].schema;
-  const { model, input, ...params } = body.properties;
+  // background would turn the answer into a job, which the page cannot show.
+  const { model, input, background, ...params } = body.properties;
   const oneInput = simplify(input.anyOf[0], definitions);
 
   state.path = path.replace(/^\//, "");

@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import override
 
+import anyio
 import httpx
 import pytest
 import structlog
@@ -76,6 +77,36 @@ async def test_app_mounted_in_another_application_keeps_its_api() -> None:
     assert schema["servers"] == [{"url": "/ml"}]
     assert files
     assert {response.status_code for response in [page, *files]} == {200}
+
+
+async def test_mounted_app_runs_background_jobs(tmp_path: Path) -> None:
+    inner = ab.create_app(Upper(), jobs_dir=tmp_path / "jobs")
+    outer = FastAPI(lifespan=inner.router.lifespan_context)
+    outer.mount("/ml", inner)
+    async with outer.router.lifespan_context(outer), client_of(outer) as client:
+        accepted = await client.post("/ml/v1/echo", json={"input": "a", "background": True})
+        assert accepted.status_code == 202
+        with anyio.fail_after(10):
+            while (job := (await client.get(f"/ml/v1/jobs/{accepted.json()['id']}")).json())["status"] != "completed":
+                await anyio.sleep(0.01)
+    assert job["data"][0]["output"] == "A"
+
+
+async def test_failed_job_is_logged_without_inputs_when_logging_is_not_configured(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    structlog.reset_defaults()
+    app = ab.create_app(Upper(), jobs_dir=tmp_path / "jobs")
+    async with app.router.lifespan_context(app), client_of(app) as client:
+        accepted = await client.post("/v1/echo", json={"input": "crash", "background": True})
+        path = f"/v1/jobs/{accepted.json()['id']}"
+        with anyio.fail_after(10):
+            while (await client.get(path)).json()["status"] in ("queued", "in_progress"):
+                await anyio.sleep(0.01)
+    output = capsys.readouterr().out
+    assert "job_input_failed" in output
+    assert "ValueError" in output
+    assert "private text" not in output
 
 
 async def test_playground_can_be_turned_off() -> None:
