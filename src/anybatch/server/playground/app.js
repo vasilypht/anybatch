@@ -185,9 +185,8 @@ function readLink() {
   useSets(isComparing ? sides : sides.slice(0, 1));
 }
 
-/** Copy text and say so on the button. */
-async function copy(text, button) {
-  const before = button.textContent;
+/** Copy text and say so in the element with the name of the button. */
+async function copy(text, label) {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -198,8 +197,10 @@ async function copy(text, button) {
     document.execCommand("copy");
     area.remove();
   }
-  button.textContent = "Copied";
-  setTimeout(() => (button.textContent = before), 1200);
+  // The name is kept aside: a second click would find "Copied" instead of it.
+  label.dataset.name ??= label.textContent;
+  label.textContent = "Copied";
+  setTimeout(() => (label.textContent = label.dataset.name), 1200);
 }
 
 // --------------------------------------------------------- the request
@@ -453,7 +454,7 @@ $("sides").addEventListener("click", (event) => {
 });
 $("link").addEventListener("click", () => {
   updateLink();
-  void copy(location.href, $("link"));
+  void copy(location.href, $("link").querySelector("span"));
 });
 // Fires for a link pasted into this tab, but not for updateLink().
 window.addEventListener("hashchange", () => {
