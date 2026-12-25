@@ -272,9 +272,33 @@ Logs go to stdout as JSON. Failed and slow requests are always logged, successfu
 sampled (`--access-log-sample`, 1% by default). Messages of model exceptions may quote a
 client's input, so they appear only with `--log-level debug`.
 
+### API keys
+
+Without a key the API is open. `--api-key` (or `ANYBATCH_API_KEY`) sets one key for everybody. To
+give each client its own, list them in a file:
+
+```bash
+echo "mobile-app: $(openssl rand -hex 32)" >> clients.keys
+echo "billing: $(openssl rand -hex 32)" >> clients.keys
+chmod 600 clients.keys
+
+anybatch serve yolo11n.pt --api-keys-file clients.keys    # or ANYBATCH_API_KEYS_FILE
+curl localhost:8000/v1/detect -H "Authorization: Bearer <key>" -F file=@photo.jpg
+```
+
+- **Revoke a key** by deleting its line. This applies from the next request on, without a restart.
+  That request also logs `api_keys_reloaded` with the clients that are left.
+- **Replace a key** by adding a second line with the same name, and delete the old line once the
+  client has switched.
+- **A mistake in the file** does not lock clients out: the previous keys stay valid, and the log
+  has `api_keys_not_reloaded` with the number of the line.
+
+Logged requests have the name of the client in `client`, never the key.
+
 > [!WARNING]
-> The server listens on `127.0.0.1` and has no authentication unless you set `--api-key` or
-> `ANYBATCH_API_KEY`. A model file is code: serve only files you trust.
+> Keys protect only `/v1`: `/health`, `/metrics`, and `/docs` stay open. The server listens on
+> `127.0.0.1` by default and speaks plain HTTP, so put a proxy with TLS in front of it before
+> opening it to a network. A model file is code: serve only files you trust.
 
 ## How it works
 
@@ -305,6 +329,7 @@ key, one request after another, and hands them over.
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
 | ✅ | Presets: YOLO, EasyOCR, image classifiers from timm, scikit-learn and boosting |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
+| ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
 | ⏳ | Python client library: typed results and async calls instead of raw HTTP |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
 | ⏳ | ONNX |
@@ -322,7 +347,7 @@ src/anybatch/
   loading.py    model class and options from the command line
   bench.py      load generator
   cli.py        anybatch serve, anybatch bench
-  server/       HTTP API, logs, metrics
+  server/       HTTP API, API keys, logs, metrics
   context.py    per-request timings
   errors.py     errors a caller can handle
 examples/       models that run without weights
