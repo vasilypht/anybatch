@@ -42,7 +42,7 @@ class SegmentParams(DetectParams, total=False):
 
 
 class OcrParams(TypedDict, total=False):
-    """Parameters of ``ocr``.
+    """Parameters of ``ocr``; which of them exist depends on the preset.
 
     Attributes
     ----------
@@ -54,12 +54,18 @@ class OcrParams(TypedDict, total=False):
         Lower bound for the edges of a text region.
     link_threshold : float | None
         Lowest confidence that neighboring characters belong together.
+    box_thresh : float | None
+        Lowest confidence that a region is text, for ``paddleocr``.
+    unclip_ratio : float | None
+        How far to extend the regions of text, for ``paddleocr``.
     """
 
     min_score: float | None
     text_threshold: float | None
     low_text: float | None
     link_threshold: float | None
+    box_thresh: float | None
+    unclip_ratio: float | None
 
 
 class ClassifyParams(TypedDict, total=False):

@@ -7,6 +7,7 @@ A preset is a ready-made model. It returns what the library it is built on retur
 |---|---|---|
 | [`yolo`](#yolo) | `anybatch serve yolo11n.pt` | `/v1/detect`, `/v1/segment`, or `/v1/classify` |
 | [`easyocr`](#easyocr) | `anybatch serve easyocr --langs ru,en` | `/v1/ocr` |
+| [`paddleocr`](#paddleocr) | `anybatch serve paddleocr --lang ru` | `/v1/ocr` |
 | [`timm`](#timm) | `anybatch serve timm --weights resnet50.a1_in1k` | `/v1/classify` |
 | [`sklearn`](#scikit-learn) | `anybatch serve model.joblib` | `/v1/classify` or `/v1/predict` |
 | [`onnx`](#onnx) | `anybatch serve model.onnx` | those of `yolo` for YOLO, else `/v1/predict` |
@@ -24,9 +25,9 @@ not exist, such as `cuda:1`, is an error.
 > [!NOTE]
 > The presets have not been tested or measured on a GPU yet.
 
-JPEG files are decoded with OpenCV, which comes with `yolo` and `easyocr`. Without it, Pillow
-decodes the same pixels more slowly, and the server logs `opencv_not_available` at startup. Install
-`opencv-python-headless` to fix that.
+JPEG files are decoded with OpenCV, which comes with `yolo`, `easyocr`, and `paddleocr`.
+Without it, Pillow decodes the same pixels more slowly, and the server logs `opencv_not_available` at
+startup. Install `opencv-python-headless` to fix that.
 
 ## YOLO
 
@@ -123,6 +124,34 @@ corners of a line, clockwise from the top left:
   ]
 }
 ```
+
+## PaddleOCR
+
+Finds and reads the lines of a page with the PP-OCR models, and turns lines that are upside down. They
+run on ONNX Runtime through [RapidOCR](https://github.com/RapidAI/RapidOCR), without PaddlePaddle.
+
+| Option | Default | |
+|---|---|---|
+| `--lang` | `en` | One language, such as `en`, `de`, `ch`, or `ru` |
+| `--size` | `small` | `tiny`, `small`, or `medium`. Russian has one recognizer, so there it only concerns finding lines |
+| `--device` | `auto` | `cpu`, `cuda`, or `cuda:1`; a GPU needs `onnxruntime-gpu`, as for [ONNX](#onnx) |
+| `--model-dir` | that of `rapidocr` | Folder with the weights; missing ones are downloaded from ModelScope |
+
+One model reads a group of languages: `--lang ru` knows Russian, Ukrainian, Belarusian, and English. The
+small model for English, Chinese, and most European languages with the Latin alphabet comes with the
+package.
+
+| Parameter | Default | |
+|---|---|---|
+| `min_score` | 0.5 | Lowest score of a line to return |
+| `box_thresh` | 0.5 | How sure the detector must be that a region is text |
+| `unclip_ratio` | 1.6 | Larger values, up to 5, give larger boxes |
+
+The response is that of [EasyOCR](#easyocr).
+
+RapidOCR pads each line to the widest of its neighbors; anybatch pads to a width that does not depend on
+them. So scores can differ by a few hundredths, and an unclear line can get another character or space,
+as it does in RapidOCR itself when its batch size changes.
 
 ## timm
 
