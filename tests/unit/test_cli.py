@@ -20,7 +20,18 @@ COMMAND = [sys.executable, "-m", "anybatch.cli", "serve", str(EXAMPLE)]
 
 
 def test_serve_answers_logs_json_and_stops_cleanly() -> None:
-    arguments = ["--port", "0", "--access-log-sample", "1", "--max-batch-size", "recognize=2", "--log-level", "debug"]
+    arguments = [
+        "--port",
+        "0",
+        "--log-format",
+        "json",
+        "--access-log-sample",
+        "1",
+        "--max-batch-size",
+        "recognize=2",
+        "--log-level",
+        "debug",
+    ]
     with subprocess.Popen([*COMMAND, *arguments], stdout=subprocess.PIPE, text=True) as process:
         assert process.stdout is not None
         lines: list[str] = []

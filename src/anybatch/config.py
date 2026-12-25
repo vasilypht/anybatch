@@ -177,8 +177,9 @@ class ServeOptions(AppOptions, total=False):
     log_level : Literal["debug", "info", "warning", "error"]
         Least severe level to log. ``"debug"`` adds a line for every batch and
         the messages of exceptions, which may quote a client's input.
-    log_format : Literal["json", "console"]
-        Lines for machines or for people.
+    log_format : Literal["console", "json"]
+        ``"console"`` for people, the default, or ``"json"`` for programs that
+        collect logs.
     """
 
     host: str
@@ -186,7 +187,7 @@ class ServeOptions(AppOptions, total=False):
     engine: Literal["thread", "process"]
     api_server_count: int
     log_level: Literal["debug", "info", "warning", "error"]
-    log_format: Literal["json", "console"]
+    log_format: Literal["console", "json"]
 
 
 class EngineMode(StrEnum):
@@ -232,7 +233,7 @@ class ServerConfig(BaseModel):
     jobs_concurrency: int | None = Field(default=None, ge=1)
     jobs_rpm: float | None = Field(default=None, gt=0)
     log_level: LogLevel = LogLevel.INFO
-    log_format: LogFormat = LogFormat.JSON
+    log_format: LogFormat = LogFormat.CONSOLE
     access_log_sample: float = Field(default=0.01, ge=0, le=1)
     slow_request_ms: float = Field(default=1000, ge=0)
     docs: bool = True

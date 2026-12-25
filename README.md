@@ -213,7 +213,7 @@ anybatch already has:
 | **Overload** | A full queue answers 429 at once, slow requests time out, and work of clients that left is dropped |
 | **Background jobs** | Send a pile of files, get an id, collect the results later |
 | **API keys** | One per client, revoked without a restart |
-| **Monitoring** | Prometheus metrics for every step, JSON logs without client data, OpenTelemetry traces |
+| **Monitoring** | Prometheus metrics for every step, logs without client data, readable or in JSON, OpenTelemetry traces |
 | **Tuning** | `anybatch tune` tries options on your machine and prints the fastest command |
 
 The API follows the style of OpenAI's: `model` and `input` in, `data` out. OpenAI's own client works with
@@ -304,7 +304,7 @@ settings from YAML and variables, keys, logs, metrics, tracing, and several API 
 | | |
 |---|---|
 | ✅ | Batching engine and the model API |
-| ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
+| ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, logs for people or in JSON |
 | ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, text embeddings, BERT for classification and NER, scikit-learn and boosting |
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |

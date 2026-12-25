@@ -734,8 +734,8 @@ def create_from_onnx(session: "OnnxSession", *, imgsz: int | None) -> YoloDetect
 def _redirect_logs() -> None:
     """Send the log lines of ultralytics the same way as all others.
 
-    It prints to stdout through a handler of its own, which would break the
-    JSON log.
+    It prints to stdout through a handler of its own, which would break a
+    log in JSON.
     """
     LOGGER.handlers.clear()
     LOGGER.propagate = True

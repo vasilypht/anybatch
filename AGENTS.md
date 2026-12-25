@@ -52,7 +52,7 @@ service, one model per process.
 | Task | Command |
 | --- | --- |
 | Set up | `uv sync --all-extras` (without the extras, Pyright cannot check the presets) |
-| Run locally | `uv run anybatch serve examples/two_stages.py --log-format console` |
+| Run locally | `uv run anybatch serve examples/two_stages.py` |
 | Try a model without a server | `uv run anybatch run examples/two_stages.py` |
 | Format and lint | `uv run ruff format && uv run ruff check` |
 | Type check | `uv run pyright` |
@@ -88,7 +88,8 @@ Implemented:
   the model.
 - Queued images stay compressed, and the number of decoded images is bounded: a 12 MP photo
   takes 36 MB decoded.
-- Logs are JSON on stdout via structlog. Errors, 429s and slow requests are always logged,
+- Logs go to stdout via structlog: readable lines by default, JSON with `--log-format json` for
+  production. Errors, 429s and slow requests are always logged,
   successful ones are sampled at 1% (`--access-log-sample`). Never log images, recognized text,
   or keys; exception messages only at debug level. `request_id` is never a metric label.
 - `box` is always `[x1, y1, x2, y2]`; four-point OCR regions use `polygon`.

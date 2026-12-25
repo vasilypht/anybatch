@@ -39,7 +39,7 @@ Before opening a server to a network:
 | `--no-playground` | | Turns off only the page at `/playground` |
 | `--playground-examples` | none | Directory with [inputs to offer](getting-started.md#examples-on-the-page) on that page; readable without a key |
 | `--log-level` | `info` | `debug`, `info`, `warning`, or `error` |
-| `--log-format` | `json` | `json`, or `console` for people |
+| `--log-format` | `console` | `console` for people, or `json` for programs that [collect logs](#logs) |
 | `--access-log-sample` | 0.01 | Share of successful requests to log |
 | `--slow-request-ms` | 1000 | Requests at least this slow are always logged |
 | `--otlp-traces-endpoint` | off | Send a [trace](#tracing) of each request to this OpenTelemetry URL |
@@ -120,7 +120,16 @@ The two options exclude each other: move a shared key into the file.
 
 ## Logs
 
-Logs go to stdout, one JSON object per line:
+Logs go to stdout. By default they are for people, with the local time, and with colors in a terminal
+unless `NO_COLOR` is set:
+
+```text
+2026-12-25 11:38:29 [info     ] request_finished               request_id=ocr-62bef6136fb4454caa0d09e7806f3292 model=ToyOcr status=200 inputs=1 decode_ms=0.0 queue_ms=10.78 infer_ms=0.76 total_ms=13.5 client=mobile-app
+```
+
+In production, turn on JSON with `--log-format json`, `ANYBATCH_LOG_FORMAT=json`, or
+`log_format: json` in YAML. Each line is then one object, with the time in UTC, which Loki,
+Elasticsearch, and `jq` can read:
 
 ```json
 {"request_id": "ocr-62bef6136fb4454caa0d09e7806f3292", "model": "ToyOcr", "status": 200, "inputs": 1, "decode_ms": 0.0, "queue_ms": 10.78, "infer_ms": 0.76, "total_ms": 13.5, "client": "mobile-app", "event": "request_finished", "level": "info", "ts": "2026-12-25T11:38:29.473049Z"}

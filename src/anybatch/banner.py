@@ -1,7 +1,7 @@
 """The logo and the main facts, shown to a person who starts anybatch.
 
-Only on a terminal: programs read what the commands print, and the logs of the
-server have to stay JSON.
+Only on a terminal: programs read what the commands print, and may collect the
+logs of the server.
 """
 
 import platform

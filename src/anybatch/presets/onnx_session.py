@@ -108,7 +108,7 @@ class OnnxSession:
         """Log what keeps the model slow: no batching, or no GPU.
 
         Call it from ``Model.load``. The file is opened earlier, when the
-        server has not set up its JSON log yet.
+        server has not set up its log yet.
         """
         warn_if_gpu_lost(self._session, self._device)
         if self.max_batch_size == 1:
