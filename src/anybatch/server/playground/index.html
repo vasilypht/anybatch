@@ -12,7 +12,20 @@
     <header>
       <h1 id="model">anybatch</h1>
       <code id="endpoint"></code>
-      <nav><a href="docs">API docs</a></nav>
+      <nav>
+        <button id="link" type="button" class="quiet" title="Copy a link to this page with the current parameters">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M6.5 9.5a3 3 0 0 0 4.3 0l2.3-2.3a3 3 0 0 0-4.3-4.3L7.9 3.8M9.5 6.5a3 3 0 0 0-4.3 0L2.9 8.8a3 3 0 0 0 4.3 4.3l.9-.9" />
+          </svg>
+          <span>Copy link</span>
+        </button>
+        <a href="docs" class="quiet">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M9.5 1.8H4.2a1 1 0 0 0-1 1v10.4a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V5.1zM9.5 1.8v3.3h3.3M5.8 8.3h4.4M5.8 11h4.4" />
+          </svg>
+          <span>API docs</span>
+        </a>
+      </nav>
     </header>
     <main>
       <form id="form">
@@ -24,36 +37,56 @@
         <label id="drop" hidden>
           <input id="files" type="file" multiple />
           <strong>Choose files</strong>
-          <span>or drop them here, or paste an image</span>
+          <span>or drop, or paste</span>
         </label>
         <label id="value-field" class="field" hidden>
           <span id="value-title">Input</span>
-          <textarea id="value" rows="7" spellcheck="false"></textarea>
+          <textarea id="value" rows="5" spellcheck="false"></textarea>
           <small id="value-hint"></small>
         </label>
+        <div id="examples" role="group" aria-labelledby="examples-title" hidden>
+          <h2 id="examples-title">Examples</h2>
+          <div id="example-list"></div>
+        </div>
         <fieldset id="params" hidden>
           <legend>Parameters</legend>
+          <div id="sides" role="group" aria-label="Settings to edit" hidden>
+            <button type="button" aria-pressed="true">A</button>
+            <button type="button" aria-pressed="false">B</button>
+          </div>
           <div id="fields"></div>
-          <button id="reset" type="button" class="quiet">Reset to defaults</button>
+          <div class="links">
+            <button id="reset" type="button" class="quiet" title="Set all parameters to their defaults">Reset</button>
+            <button id="compare" type="button" class="quiet" title="Run two settings and show the results side by side" aria-pressed="false">Compare</button>
+          </div>
         </fieldset>
         <div id="actions">
           <button id="run" type="submit">Run</button>
-          <label class="check"><input id="auto" type="checkbox" checked /> Run again on every change</label>
+          <label class="check" title="Run again on every change"><input id="auto" type="checkbox" checked /> Auto</label>
         </div>
       </form>
       <section aria-label="Result">
         <p id="status" role="status">Loading the description of the model…</p>
         <div id="result" hidden>
           <div id="thumbs"></div>
-          <dl id="timings"></dl>
-          <div id="tabs" role="tablist">
-            <button type="button" role="tab" id="tab-view" aria-controls="view" aria-selected="true">Result</button>
-            <button type="button" role="tab" id="tab-json" aria-controls="json" aria-selected="false">JSON</button>
-            <button type="button" role="tab" id="tab-curl" aria-controls="curl" aria-selected="false">curl</button>
+          <div id="bar">
+            <div id="tabs" role="tablist">
+              <button type="button" role="tab" data-tab="view" aria-controls="columns" aria-selected="true">Result</button>
+              <button type="button" role="tab" data-tab="json" aria-controls="columns" aria-selected="false">JSON</button>
+              <button type="button" role="tab" data-tab="curl" aria-controls="columns" aria-selected="false">curl</button>
+              <button type="button" role="tab" data-tab="python" aria-controls="columns" aria-selected="false">Python</button>
+            </div>
+            <div id="tools" role="group" aria-label="Image" hidden>
+              <label class="check"><input id="labels" type="checkbox" checked /> Labels</label>
+              <label class="check" id="opacity-field">Masks <input id="opacity" type="range" min="0" max="100" value="35" /></label>
+              <span class="zoom">
+                <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+                <button id="zoom-reset" type="button" title="Fit the image">100%</button>
+                <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+              </span>
+            </div>
           </div>
-          <div id="view" role="tabpanel" aria-labelledby="tab-view"></div>
-          <pre id="json" role="tabpanel" aria-labelledby="tab-json" tabindex="0" hidden></pre>
-          <pre id="curl" role="tabpanel" aria-labelledby="tab-curl" tabindex="0" hidden></pre>
+          <div id="columns" role="tabpanel" aria-label="Result"></div>
         </div>
       </section>
     </main>
