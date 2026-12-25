@@ -99,7 +99,7 @@ function useSets(values) {
   const isComparing = values.length > 1;
   $("fields").replaceChildren(...state.sets.map(({ element }) => element));
   $("sides").hidden = !isComparing;
-  $("compare").textContent = isComparing ? "Stop comparing" : "Compare two settings";
+  $("compare").textContent = isComparing ? "Stop comparing" : "Compare";
   $("compare").setAttribute("aria-pressed", String(isComparing));
   showSide(isComparing ? 1 : 0);
 }
@@ -357,14 +357,16 @@ function buildColumn(result, side) {
     const changed = Object.entries(result.params).map(([name, value]) => `${name}=${asText(value)}`);
     column.append(make("h2", {}, `${SIDES[side]} `, make("small", {}, changed.join(" ") || "defaults")));
   }
-  column.append(buildTimings(result, side));
   if (state.tab === "view") {
+    const content = buildView(output, entry, render);
+    const details = content.querySelector(".details");
+    details.append(buildTimings(result, side));
     if (entry?.file.type.startsWith("image/") && findRegions(output).length > 0) {
       const button = make("button", { type: "button", className: "quiet" }, "Download image");
       button.addEventListener("click", () => void download(entry, output, side));
-      column.lastChild.append(button);
+      details.append(button);
     }
-    column.append(buildView(output, entry, render));
+    column.append(content);
     return column;
   }
   const text = {

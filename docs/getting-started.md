@@ -87,7 +87,7 @@ Open <http://localhost:8000/playground>, choose or paste an image, and move the 
 draws boxes, masks, and text on the image and shows the JSON and the `curl` command behind it. It
 works for [your own models](writing-models.md) too: items with a `box` or a `polygon` are drawn.
 
-- **Compare two settings** runs the model twice and shows both results side by side, such as
+- **Compare** runs the model twice and shows both results side by side, such as
   `conf=0.25` and `conf=0.5`.
 - **Classes, labels, masks, and zoom** are switched above and beside the image. Zoom with the buttons
   or with Ctrl and the wheel, and drag to move. *Download image* saves what you see in full size.

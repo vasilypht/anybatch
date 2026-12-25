@@ -96,7 +96,7 @@ export function buildView(output, entry, redraw) {
       return row;
     });
     const count = regions.length === all.length ? `${all.length} found` : `${all.length} found, ${regions.length} shown`;
-    details.append(make("p", {}, count), buildKinds(all, redraw), make("ul", { className: "rows" }, ...rows));
+    details.append(make("p", { className: "count" }, count), buildKinds(all, redraw), make("ul", { className: "rows" }, ...rows));
   }
   for (const elements of pairs) linkHover(elements);
   return make("div", { className: "view" }, ...parts);
@@ -157,6 +157,8 @@ function buildPicture(entry, output, regions, pairs) {
   });
   image.addEventListener("load", () => {
     const { width, height } = sizeOf(image, output);
+    // In a narrow column the frame takes the shape of the image.
+    stage.style.setProperty("--ratio", String(width / height));
     // An SVG with the size of the image scales together with it.
     const drawing = makeSvg("svg", { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none" });
     const tags = [];
@@ -277,10 +279,7 @@ function zoomStage(stage) {
   stage.classList.remove("zoomed");
   image.style.width = "";
   if (view.zoom === 1) return;
-  const { clientWidth, clientHeight } = image;
-  // Without this, a picture that grows would push the list below it.
-  stage.style.width = `${clientWidth}px`;
-  stage.style.height = `${clientHeight}px`;
+  const { clientWidth } = image;
   image.style.width = `${clientWidth * view.zoom}px`;
   stage.classList.add("zoomed");
   stage.scrollTo(...view.scroll);
@@ -290,16 +289,23 @@ function zoomStage(stage) {
 export function zoomBy(factor, [x, y] = [0.5, 0.5]) {
   const zoom = Math.min(MAX_ZOOM, Math.max(1, view.zoom * factor));
   const stages = [...document.querySelectorAll(".stage")];
-  const { clientWidth = 0, clientHeight = 0 } = stages[0] ?? {};
   const ratio = zoom / view.zoom;
-  // The point stays where it is, and everything else moves away from it.
-  const [left, top] = view.scroll;
-  view.scroll = [(left + x * clientWidth) * ratio - x * clientWidth, (top + y * clientHeight) * ratio - y * clientHeight];
   view.zoom = zoom;
-  for (const stage of stages) {
-    stage.style.width = stage.style.height = "";
-    zoomStage(stage);
-  }
+  const image = stages[0]?.querySelector("img");
+  if (!image) return;
+  const { clientWidth, clientHeight } = stages[0];
+  const { offsetWidth, offsetHeight } = image;
+  // The point stays where it is, and everything else moves away from it. An
+  // image smaller than its frame is centered, so it starts at an offset.
+  const move = (scroll, point, frame, size) => {
+    const offset = (length) => Math.max(0, (frame - length) / 2);
+    return (scroll + point - offset(size)) * ratio + offset(size * ratio) - point;
+  };
+  const [left, top] = view.scroll;
+  view.scroll = [move(left, x * clientWidth, clientWidth, offsetWidth), move(top, y * clientHeight, clientHeight, offsetHeight)];
+  for (const stage of stages) zoomStage(stage);
+  // The browser has limited the position to what exists.
+  view.scroll = [stages[0].scrollLeft, stages[0].scrollTop];
 }
 
 /** Let a picture be moved by dragging and zoomed by a pinch or Ctrl and the wheel. */

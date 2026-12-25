@@ -37,11 +37,11 @@
         <label id="drop" hidden>
           <input id="files" type="file" multiple />
           <strong>Choose files</strong>
-          <span>or drop them here, or paste an image</span>
+          <span>or drop, or paste</span>
         </label>
         <label id="value-field" class="field" hidden>
           <span id="value-title">Input</span>
-          <textarea id="value" rows="7" spellcheck="false"></textarea>
+          <textarea id="value" rows="5" spellcheck="false"></textarea>
           <small id="value-hint"></small>
         </label>
         <div id="examples" role="group" aria-labelledby="examples-title" hidden>
@@ -56,13 +56,13 @@
           </div>
           <div id="fields"></div>
           <div class="links">
-            <button id="reset" type="button" class="quiet">Reset to defaults</button>
-            <button id="compare" type="button" class="quiet" aria-pressed="false">Compare two settings</button>
+            <button id="reset" type="button" class="quiet" title="Set all parameters to their defaults">Reset</button>
+            <button id="compare" type="button" class="quiet" title="Run two settings and show the results side by side" aria-pressed="false">Compare</button>
           </div>
         </fieldset>
         <div id="actions">
           <button id="run" type="submit">Run</button>
-          <label class="check"><input id="auto" type="checkbox" checked /> Run again on every change</label>
+          <label class="check" title="Run again on every change"><input id="auto" type="checkbox" checked /> Auto</label>
         </div>
       </form>
       <section aria-label="Result">

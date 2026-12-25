@@ -84,7 +84,12 @@ function buildParam(name, schema, required) {
       field.append(control);
     }
   }
-  if (schema.description) field.append(make("small", {}, schema.description));
+  if (schema.description) {
+    // Shown over the field while the pointer is on the name, or always on a
+    // touch screen. Inside the label, so screen readers read it in any case.
+    field.classList.add("described");
+    field.append(make("small", {}, schema.description));
+  }
 
   const write = (text) => show(text ?? (initial === null ? undefined : asText(initial)));
   write();
