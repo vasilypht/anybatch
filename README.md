@@ -155,8 +155,13 @@ uv run --all-extras python benchmarks/compare.py yolo
 uv run --all-extras python benchmarks/compare.py easyocr
 ```
 
-There are no GPU results yet. On 2 CPU cores batching brings next to nothing, because the cores
-are busy either way.
+A server handles HTTP on one CPU core. With a light model, such as gradient boosting, that core
+is the limit, not the model: start several copies on different ports behind a load balancer. On 2
+cores, two copies answered twice as many requests as one. Sending several rows in one request
+helps even more.
+
+There are no GPU results yet. On 2 CPU cores batching brings next to nothing for YOLO and EasyOCR,
+because the cores are busy either way.
 
 ## Writing a model
 

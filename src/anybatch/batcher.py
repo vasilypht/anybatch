@@ -320,6 +320,9 @@ class Batcher[In, Out]:
             self._buckets.setdefault(key, _Bucket()).add(_Pending(item, owner, now, future))
         self._wakeup.set()
         try:
+            if len(futures) == 1:
+                # The usual case, and gather() costs as much as the rest here.
+                return [await futures[0]]
             return await asyncio.gather(*futures)
         except BaseException:
             # Cancellation, a timeout, or a failed sibling. Free the queued

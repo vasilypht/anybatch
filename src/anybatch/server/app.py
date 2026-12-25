@@ -13,6 +13,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, is_dataclass
+from typing import override
 
 import structlog
 from fastapi import FastAPI, Request, Response
@@ -20,6 +21,7 @@ from fastapi.openapi.utils import get_openapi
 from pydantic import BaseModel
 from pydantic_core import to_json
 from starlette.exceptions import HTTPException
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from anybatch.context import RequestContext
@@ -134,6 +136,38 @@ class _BodyLimit:
         await self._app(scope, limited_receive, send)
 
 
+class _InferenceFirst(FastAPI):
+    """An application whose inference endpoint skips the layers of FastAPI.
+
+    Middleware, routing, and dependency handling cost more than batching and a
+    light model together. The endpoint needs none of them: it reads the body
+    itself and turns every failure into a response. Everything else, the
+    documentation included, still goes through FastAPI.
+    """
+
+    inference: tuple[str, ASGIApp] | None = None
+
+    @override
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Handle one connection.
+
+        Parameters
+        ----------
+        scope : Scope
+            Connection details.
+        receive : Receive
+            Source of messages.
+        send : Send
+            Sink for messages.
+        """
+        if self.inference is not None and scope["type"] == "http" and scope["method"] == "POST":
+            path, handler = self.inference
+            if scope["path"] == path:
+                await handler(scope, receive, send)
+                return
+        await super().__call__(scope, receive, send)
+
+
 def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metrics: ServerMetrics) -> FastAPI:
     """Build the application; it starts and stops the engine with itself.
 
@@ -183,7 +217,7 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
         async with engine:
             yield
 
-    app = FastAPI(title=f"anybatch: {settings.model_name}", lifespan=lifespan)
+    app = _InferenceFirst(title=f"anybatch: {settings.model_name}", lifespan=lifespan)
     app.add_middleware(_BodyLimit, max_bytes=settings.max_body_bytes)
 
     @app.exception_handler(HTTPException)
@@ -298,6 +332,8 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
             failure = exc
             status = next(status for kind, status in _ERROR_STATUS.items() if isinstance(exc, kind))
             response = _error_response(status, str(exc))
+        except ClientDisconnect:
+            response = Response(status_code=_CLIENT_CLOSED)
         except Exception as exc:
             # The client learns that it is our fault and the id to report; the
             # details are in the log.
@@ -343,6 +379,23 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
         else:
             _logger.info("request_finished", **fields)
 
+    async def handle_inference(scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve the inference endpoint without FastAPI.
+
+        Parameters
+        ----------
+        scope : Scope
+            Connection details.
+        receive : Receive
+            Source of messages.
+        send : Send
+            Sink for messages.
+        """
+        response = await infer(Request(scope, receive))
+        await response(scope, receive, send)
+
+    app.inference = (path, _BodyLimit(handle_inference, settings.max_body_bytes))
+    # The route documents the endpoint and answers other methods with 405.
     app.add_api_route(path, infer, methods=["POST"], tags=["inference"], response_class=Response)
 
     def openapi() -> dict[str, object]:
