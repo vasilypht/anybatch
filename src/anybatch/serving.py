@@ -34,6 +34,7 @@ class AppOptions(TypedDict, total=False):
     max_body_bytes: int
     access_log_sample: float
     slow_request_seconds: float
+    playground: bool
 
 
 def serve(
@@ -92,6 +93,7 @@ def create_app(
     max_body_bytes: int = 64 * 1024 * 1024,
     access_log_sample: float = 0.01,
     slow_request_seconds: float = 1.0,
+    playground: bool = True,
 ) -> "FastAPI":
     """Build the HTTP API of a model as a FastAPI application.
 
@@ -135,6 +137,8 @@ def create_app(
         requests are always logged.
     slow_request_seconds : float
         Requests at least this long count as slow.
+    playground : bool
+        Whether to serve the page for trying the model at ``/playground``.
 
     Returns
     -------
@@ -173,6 +177,7 @@ def create_app(
         max_body_bytes=max_body_bytes,
         access_log_sample=access_log_sample,
         slow_request_seconds=slow_request_seconds,
+        playground=playground,
     )
     return build_app(engine, settings, metrics)
 

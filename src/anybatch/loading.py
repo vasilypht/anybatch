@@ -219,7 +219,7 @@ def _import_module(location: str) -> ModuleType:
         except ModuleNotFoundError as exc:
             if exc.name and (location == exc.name or location.startswith(f"{exc.name}.")):
                 raise ModelLoadError(
-                    f"No model {location!r}; give file.py:Class, package.module:Class, a .pt or .joblib file, or a preset: {', '.join(PRESETS)}."
+                    f"No model {location!r}; give file.py:Class, package.module:Class, a .pt, .onnx, or .joblib file, or a preset: {', '.join(PRESETS)}."
                 ) from exc
             raise
     path = Path(location).resolve()

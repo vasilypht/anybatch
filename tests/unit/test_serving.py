@@ -66,10 +66,22 @@ async def test_app_mounted_in_another_application_keeps_its_api() -> None:
         too_large = await client.post("/ml/v1/echo", json={"input": "a" * 200}, headers=headers)
         no_key = await client.post("/ml/v1/echo", json={"input": "a"})
         schema = (await client.get("/ml/openapi.json")).json()
+        page = await client.get("/ml/playground")
+        files = [
+            await client.get(f"/ml/{link}") for link in re.findall(r'(?:src|href)="(playground/[^"]+)"', page.text)
+        ]
     assert answer.json()["data"][0]["output"] == "A"
     assert too_large.status_code == 413
     assert no_key.status_code == 401
     assert schema["servers"] == [{"url": "/ml"}]
+    assert files
+    assert {response.status_code for response in [page, *files]} == {200}
+
+
+async def test_playground_can_be_turned_off() -> None:
+    app = ab.create_app(Upper(), playground=False)
+    async with app.router.lifespan_context(app), client_of(app) as client:
+        assert (await client.get("/playground")).status_code == 404
 
 
 async def test_mounted_app_without_its_lifespan_answers_503() -> None:

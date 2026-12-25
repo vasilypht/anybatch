@@ -27,6 +27,7 @@ service, one model per process.
 | `src/anybatch/inputs.py` | Decoding and checking of inputs; `ab.Image`. |
 | `src/anybatch/serving.py` | `ab.serve` and `ab.create_app`; the CLI uses them too. |
 | `src/anybatch/server/` | HTTP API, request parsing, API keys, logs, metrics. |
+| `src/anybatch/server/playground/` | The page at `/playground`: plain HTML, CSS, and JS, no build step. |
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `src/anybatch/bench.py` | Load generator behind `anybatch bench`. |

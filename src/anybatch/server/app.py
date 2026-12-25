@@ -36,6 +36,7 @@ from anybatch.model import InputT, ParamsT
 from anybatch.server.auth import Authenticator
 from anybatch.server.logs import format_exception
 from anybatch.server.metrics import ServerMetrics
+from anybatch.server.playground import add_playground
 from anybatch.server.requests import RESERVED_FIELDS, read_request
 
 # "object" of each entry in "data"; a task that is not here uses its own name.
@@ -75,6 +76,8 @@ class ServerSettings:
         requests are always logged.
     slow_request_seconds : float
         Requests at least this long count as slow.
+    playground : bool
+        Whether to serve the page for trying the model at ``/playground``.
     """
 
     model_name: str
@@ -82,6 +85,7 @@ class ServerSettings:
     max_body_bytes: int = 64 * 1024 * 1024
     access_log_sample: float = 0.01
     slow_request_seconds: float = 1.0
+    playground: bool = True
 
 
 class _BodyLimit:
@@ -419,6 +423,8 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
     app.inference = (path, _BodyLimit(handle_inference, settings.max_body_bytes))
     # The route documents the endpoint and answers other methods with 405.
     app.add_api_route(path, infer, methods=["POST"], tags=["inference"], response_class=Response)
+    if settings.playground:
+        add_playground(app)
 
     def openapi() -> dict[str, object]:
         """Describe the API, with the body derived from the model's types.
