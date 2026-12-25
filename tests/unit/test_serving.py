@@ -116,6 +116,14 @@ async def test_playground_can_be_turned_off() -> None:
         assert (await client.get("/playground")).status_code == 404
 
 
+async def test_docs_can_be_turned_off_by_a_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANYBATCH_DOCS", "false")
+    app = ab.create_app(Upper(), playground=True)
+    async with app.router.lifespan_context(app), client_of(app) as client:
+        responses = [await client.get(path) for path in ("/docs", "/openapi.json", "/playground")]
+    assert [response.status_code for response in responses] == [404, 404, 404]
+
+
 async def test_playground_offers_the_files_of_a_directory_and_no_others(tmp_path: Path) -> None:
     examples = tmp_path / "examples"
     (examples / "nested").mkdir(parents=True)

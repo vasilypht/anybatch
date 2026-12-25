@@ -377,6 +377,19 @@ async def test_playground_can_be_turned_off(client_for: ClientFor) -> None:
     assert [response.status_code for response in responses] == [404, 404]
 
 
+async def test_docs_are_turned_off_together_with_the_playground(client_for: ClientFor) -> None:
+    paths = ("/docs", "/redoc", "/openapi.json", "/playground", "/playground/app.js", "/playground/examples")
+    async with client_for(Echo(), SETTINGS) as client:
+        served = [(await client.get(path)).status_code for path in paths]
+    async with client_for(Echo(), replace(SETTINGS, docs=False)) as client:
+        hidden = [(await client.get(path)).status_code for path in paths]
+        answer = await client.post("/v1/echo", json={"input": "a"})
+        health = await client.get("/health")
+    assert served == [200] * len(paths)
+    assert hidden == [404] * len(paths)
+    assert answer.status_code == health.status_code == 200
+
+
 def test_reserved_parameter_name_is_rejected() -> None:
     class Bad(Params):
         input: int = 1

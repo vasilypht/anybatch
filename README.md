@@ -514,7 +514,8 @@ Two settings can be compared side by side, and the page writes the request as `c
 `--playground-examples samples/` offers files of a directory as inputs, for visitors without one.
 
 The page loads nothing from other hosts and sends requests through the same API, with the same
-keys. `--no-playground` turns it off.
+keys. `--no-playground` turns it off, and `--no-docs` turns off `/docs`, `/redoc`, and
+`/openapi.json` with it.
 
 ### API keys
 

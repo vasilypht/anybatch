@@ -90,6 +90,9 @@ def serve(
     log_format: Annotated[LogFormat, typer.Option(help="json or console.")] = LogFormat.JSON,
     access_log_sample: Annotated[float, typer.Option(min=0, max=1, help="Share of successful requests to log.")] = 0.01,
     slow_request_ms: Annotated[float, typer.Option(min=0, help="Always log requests this slow.")] = 1000,
+    docs: Annotated[
+        bool, typer.Option(help="Serve /docs, /redoc, and /openapi.json. --no-docs also turns off /playground.")
+    ] = True,
     playground: Annotated[bool, typer.Option(help="Serve a page for trying the model at /playground.")] = True,
     playground_examples: Annotated[
         Path | None, typer.Option(help="Directory with inputs to offer on that page; readable without a key.")
