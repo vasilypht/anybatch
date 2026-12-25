@@ -77,6 +77,7 @@ uv run anybatch serve yolo11n.pt                  # POST /v1/detect
 uv run anybatch serve yolo11n-seg.pt              # POST /v1/segment
 uv run anybatch serve easyocr --langs ru,en       # POST /v1/ocr
 uv run anybatch serve paddleocr --lang ru         # POST /v1/ocr
+uv run anybatch serve embeddings --weights intfloat/multilingual-e5-small   # POST /v1/embeddings
 uv run anybatch serve model.joblib                # POST /v1/classify or /v1/predict
 uv run anybatch serve model.onnx                  # YOLO as above, others POST /v1/predict
 ```
@@ -116,6 +117,7 @@ curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
 | `easyocr` | `easyocr --langs ru,en` | `/v1/ocr` | `min_score`, `text_threshold`, `low_text`, `link_threshold` |
 | `paddleocr` | `paddleocr --lang ru` | `/v1/ocr` | `min_score`, `box_thresh`, `unclip_ratio` |
 | `timm` | `timm --weights resnet50.a1_in1k` | `/v1/classify` | `top_k` |
+| `embeddings` | `embeddings --weights intfloat/multilingual-e5-small` | `/v1/embeddings` | `dimensions`, `encoding_format`, `prompt_name`, `truncate` |
 | `sklearn` | `model.joblib` | `/v1/classify` or `/v1/predict`, by the model | `top_k` for classification |
 | `onnx` | `model.onnx` | those of `yolo` for YOLO, else `/v1/predict` | those of `yolo` for YOLO, else none |
 
@@ -126,6 +128,7 @@ those of `anybatch serve`:
 - `easyocr`: `--langs`, `--device`, `--model-dir`, `--canvas-size`
 - `paddleocr`: `--lang`, `--size` (`tiny`, `small`, `medium`), `--device`, `--model-dir`
 - `timm`: `--weights`, `--checkpoint`, `--labels`, `--device`, `--half`
+- `embeddings`: `--weights`, `--device`, `--half`
 - `sklearn`: `--weights`, `--labels`
 - `onnx`: `--weights`, `--device`, and `--imgsz` for YOLO with dynamic sizes
 
@@ -134,8 +137,8 @@ JPEG files are decoded with OpenCV, which comes with `yolo` and `easyocr`. Witho
 `pip install opencv-python-headless` helps.
 
 Results are compared with the original libraries in [the tests](tests/integration): requests that
-share a batch get what `ultralytics`, `easyocr`, `rapidocr`, `timm`, `scikit-learn`, and ONNX Runtime
-return for them alone.
+share a batch get what `ultralytics`, `easyocr`, `rapidocr`, `timm`, `sentence-transformers`,
+`scikit-learn`, and ONNX Runtime return for them alone.
 
 **Masks** come as polygons, one per visible part of an object, or as exact COCO RLE with
 `mask_format=rle`.
@@ -154,6 +157,19 @@ character or space, as it does in RapidOCR itself when its batch size changes.
 ```bash
 anybatch serve timm --weights resnet50 --checkpoint best.pth --labels cat,dog    # or names.txt
 ```
+
+**Embeddings** come from any text transformer that
+[sentence-transformers](https://github.com/huggingface/sentence-transformers) loads: BERT, E5, BGE, and
+others. OpenAI's client works with them too:
+
+```python
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")
+client.embeddings.create(model="embeddings", input=["first text", "second text"])
+```
+
+A text over the limit of the model gets a 400 with both numbers; `truncate=true` cuts it instead. Some
+models expect a prompt before the text, and `prompt_name` adds one that comes with the weights. E5
+expects `query: ` or `passage: ` but does not declare them, so write them into the text yourself.
 
 **Tables** are sent as lists of values, or as objects if the model was trained on a data frame.
 Pipelines work, and so do the scikit-learn classes of XGBoost, LightGBM, and CatBoost, once those
@@ -211,6 +227,8 @@ machine with a GPU:
 ```bash
 uv run --all-extras python benchmarks/compare.py yolo
 uv run --all-extras python benchmarks/compare.py easyocr
+uv run --all-extras python benchmarks/compare.py paddleocr
+uv run --all-extras python benchmarks/compare.py embeddings
 ```
 
 A server handles HTTP on one CPU core. With a light model, such as gradient boosting, that core
@@ -219,7 +237,13 @@ cores, two copies answered twice as many requests as one. Sending several rows i
 helps even more.
 
 There are no GPU results yet. On 2 CPU cores batching brings next to nothing for YOLO and EasyOCR,
-because the cores are busy either way.
+because the cores are busy either way. PaddleOCR
+gained nothing on 4 cores either.
+
+Embeddings do gain on a CPU. With `multilingual-e5-small` on 4 cores and texts of 1 to 200 words, 32
+clients got 135 requests per second, and 51 when the library was called for each request. A single
+client got 44 instead of 55, because each text waits up to 5 ms for others to join its batch;
+`--max-wait-ms 0` avoids that.
 
 ## Writing a model
 
@@ -288,6 +312,9 @@ for you; `str`, `list[float]`, or a pydantic model is checked, and a wrong input
 The types can also go in brackets, `class Ocr(ab.Model[ab.Image, OcrParams])`. That is worth it if
 you call `engine.infer(...)` from your own code and want a type checker to check the input. If the
 brackets and the signatures contradict each other, the model does not start.
+
+**Tokens.** If your model works with tokens, call `self.count_tokens(n)` in `run`, once per input. The
+sum over the request appears in `usage`.
 
 ### Running it
 
@@ -400,7 +427,8 @@ curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg -F min_score=0.
 ```
 
 `usage` counts what was processed, `inputs` being images, texts, or rows; the total is in
-`anybatch:inputs_total`. `timings` shows where the time went.
+`anybatch:inputs_total`. Models that work with tokens add `prompt_tokens` and `total_tokens`, summed in
+`anybatch:prompt_tokens_total`. `timings` shows where the time went.
 
 Errors look like OpenAI's: `{"error": {"message": …, "type": …, "code": 429}}`. A full queue
 answers 429, a slow request 504, a wrong one 400. When a client disconnects, its queued work is
@@ -535,7 +563,7 @@ key, one request after another, and hands them over.
 |---|---|
 | ✅ | Batching engine and the model API |
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
-| ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, scikit-learn and boosting |
+| ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, text embeddings, scikit-learn and boosting |
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
@@ -544,7 +572,7 @@ key, one request after another, and hands them over.
 | ✅ | Playground: try the served model by hand in the browser |
 | ⏳ | Background jobs in Redis, shared by several servers |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
-| ⏳ | BERT, several GPUs |
+| ⏳ | BERT for classification and NER, several GPUs |
 | ⏳ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ⏳ | Docker images for CPU and GPU |
 

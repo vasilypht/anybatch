@@ -3,7 +3,7 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import anybatch_client as ac
 import httpx2
@@ -29,6 +29,14 @@ class Total(Model[list[float]]):
         if any(not row for row in rows):
             raise InvalidInputError("The row is empty.")
         return [sum(row) for row in rows]
+
+
+class Embedder(Model[str]):
+    task = "embeddings"
+
+    @batched(max_wait_ms=0)
+    def forward(self, texts: list[str]) -> list[dict[str, list[float]]]:
+        return [{"embedding": [float(len(text))]} for text in texts]
 
 
 class AppClient(AsyncClient):
@@ -77,9 +85,9 @@ def job(status: str, code: int = 200, **fields: object) -> httpx2.Response:
 
 
 @asynccontextmanager
-async def serving(directory: Path) -> AsyncGenerator[AsyncClient, None]:
+async def serving(directory: Path, model: Model[Any] | None = None) -> AsyncGenerator[AsyncClient, None]:
     app = create_app(
-        Engine(Total()), ServerSettings(model_name="toy"), ServerMetrics(), SqliteJobStore(directory, "toy")
+        Engine(model or Total()), ServerSettings(model_name="toy"), ServerMetrics(), SqliteJobStore(directory, "toy")
     )
     async with app.router.lifespan_context(app), AppClient(httpx2.ASGITransport(app)) as client:
         yield client
@@ -98,6 +106,13 @@ async def test_job_returns_results_and_errors_by_position(tmp_path: Path) -> Non
     assert outcome.errors.keys() == {1}
     assert (outcome.errors[1].message, outcome.errors[1].code) == ("The row is empty.", 400)
     assert again == outcome
+
+
+@pytest.mark.anyio
+async def test_embeddings_job_is_typed(tmp_path: Path) -> None:
+    async with serving(tmp_path, Embedder()) as client:
+        outcome = await (await client.submit("embeddings", ["ab", "abc"])).wait(timeout=10)
+    assert [result and result.embedding for result in outcome.results] == [[2], [3]]
 
 
 @pytest.mark.anyio

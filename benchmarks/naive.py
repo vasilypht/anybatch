@@ -11,6 +11,8 @@ import anybatch as ab
 
 if TYPE_CHECKING:
     # The libraries are imported in load(), so that each baseline needs only its own.
+    import numpy as np
+    import numpy.typing as npt
     from ultralytics.engine.results import Results
 
 
@@ -104,3 +106,91 @@ class NaiveEasyOcr(ab.Model[ab.Image]):
         """
         lines = self._reader.readtext(images[0], batch_size=self._batch_size, detail=0)
         return [{"lines": list(lines)}]
+
+
+class NaivePaddleOcr(ab.Model[ab.Image]):
+    """Calls ``RapidOCR`` on one page at a time.
+
+    Parameters
+    ----------
+    lang : str
+        Language of the pages, as RapidOCR names it.
+    device : str
+        ``"cpu"`` or a CUDA device.
+    """
+
+    task = "ocr"
+
+    def __init__(self, lang: str, device: str) -> None:
+        self._lang: str = lang
+        self._device: str = device
+
+    @override
+    def load(self) -> None:
+        """Load the weights."""
+        from rapidocr import RapidOCR
+
+        settings: dict[str, object] = {"Rec.lang_type": self._lang, "Global.log_level": "error"}
+        if self._device != "cpu":
+            settings["EngineConfig.onnxruntime.use_cuda"] = True
+            settings["EngineConfig.onnxruntime.cuda_ep_cfg.device_id"] = int(self._device.partition(":")[2] or 0)
+        self._reader = RapidOCR(params=settings)
+
+    @ab.batched(max_batch_size=1, max_wait_ms=0)
+    def forward(self, images: list[ab.Image]) -> list[dict[str, object]]:
+        """Read one page.
+
+        Parameters
+        ----------
+        images : list[ab.Image]
+            A single RGB image.
+
+        Returns
+        -------
+        list[dict[str, object]]
+            Lines of text.
+        """
+        # RapidOCR takes arrays in BGR order.
+        result = self._reader(images[0][..., ::-1])
+        return [{"lines": list(getattr(result, "txts", None) or ())}]
+
+
+class NaiveEmbeddings(ab.Model[str]):
+    """Calls ``SentenceTransformer.encode`` on one text at a time.
+
+    Parameters
+    ----------
+    weights : str
+        Name on Hugging Face, or a folder.
+    device : str
+        PyTorch device.
+    """
+
+    task = "embeddings"
+
+    def __init__(self, weights: str, device: str) -> None:
+        self._weights: str = weights
+        self._device: str = device
+
+    @override
+    def load(self) -> None:
+        """Load the weights."""
+        from sentence_transformers import SentenceTransformer
+
+        self._network = SentenceTransformer(self._weights, device=self._device)
+
+    @ab.batched(max_batch_size=1, max_wait_ms=0)
+    def forward(self, texts: list[str]) -> list[dict[str, "npt.NDArray[np.float32]"]]:
+        """Embed one text.
+
+        Parameters
+        ----------
+        texts : list[str]
+            A single text.
+
+        Returns
+        -------
+        list[dict[str, npt.NDArray[np.float32]]]
+            Its vector.
+        """
+        return [{"embedding": self._network.encode(texts[0], show_progress_bar=False)}]

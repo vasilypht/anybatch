@@ -56,11 +56,14 @@ class InferenceResult:
         Id of the request, the same as in the logs.
     stages : Mapping[str, StageTiming]
         Timings by stage name.
+    tokens : int | None
+        Tokens the model read, or ``None`` if it does not count them.
     """
 
     output: object
     request_id: str
     stages: Mapping[str, StageTiming]
+    tokens: int | None = None
 
 
 class Engine(Generic[InputT, ParamsT]):
@@ -333,7 +336,9 @@ class Engine(Generic[InputT, ParamsT]):
         """
         request = self.new_request(request_id)
         (output,) = await self.infer_many([item], params, request=request)
-        return InferenceResult(output=output, request_id=request.request_id, stages=request.stages)
+        return InferenceResult(
+            output=output, request_id=request.request_id, stages=request.stages, tokens=request.tokens
+        )
 
     def new_request(self, request_id: str | None = None, *, is_background: bool = False) -> RequestContext:
         """Create the record that collects a request's timings.

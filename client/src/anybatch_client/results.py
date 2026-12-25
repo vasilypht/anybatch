@@ -28,9 +28,15 @@ class Usage(Record):
     ----------
     inputs : int
         Number of images, texts, or rows.
+    prompt_tokens : int | None
+        Tokens the model read; ``None`` if it does not work with tokens.
+    total_tokens : int | None
+        The same number, under the second name OpenAI's API has for it.
     """
 
     inputs: int
+    prompt_tokens: int | None = None
+    total_tokens: int | None = None
 
 
 class Timings(Record):
@@ -280,6 +286,18 @@ class ClassifyResult(Result):
     label_id: int
     score: float | None
     top: list[ClassScore]
+
+
+class EmbeddingsResult(Result):
+    """Vector of one text.
+
+    Attributes
+    ----------
+    embedding : list[float]
+        The vector.
+    """
+
+    embedding: list[float]
 
 
 class PredictResult(Result):

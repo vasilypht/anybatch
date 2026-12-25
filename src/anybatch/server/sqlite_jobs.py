@@ -24,7 +24,7 @@ from pydantic_core import to_json
 from anybatch.server.jobs import Job, JobInput, JobStatus, JobStore, JobStoreFullError
 
 _FILE_NAME = "jobs.sqlite3"
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _SCHEMA = """
 CREATE TABLE jobs (
     seq INTEGER PRIMARY KEY,
@@ -37,7 +37,8 @@ CREATE TABLE jobs (
     completed INTEGER NOT NULL DEFAULT 0,
     failed INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
-    finished_at REAL
+    finished_at REAL,
+    tokens INTEGER
 );
 CREATE INDEX jobs_by_end ON jobs (finished_at);
 CREATE TABLE inputs (
@@ -57,7 +58,7 @@ CREATE TABLE results (
     PRIMARY KEY (job, position)
 ) WITHOUT ROWID;
 """
-_JOB_COLUMNS = "id, client, model, status, total, completed, failed, created_at, finished_at"
+_JOB_COLUMNS = "id, client, model, status, total, completed, failed, created_at, finished_at, tokens"
 
 
 class SqliteJobStore(JobStore):
@@ -198,7 +199,9 @@ class SqliteJobStore(JobStore):
         return await self._call(lambda: self._claim(limit))
 
     @override
-    async def finish(self, job_id: str, index: int, entry: bytes, *, is_error: bool) -> Job | None:
+    async def finish(
+        self, job_id: str, index: int, entry: bytes, *, is_error: bool, tokens: int | None = None
+    ) -> Job | None:
         """Replace a claimed input with its outcome.
 
         Parameters
@@ -211,13 +214,15 @@ class SqliteJobStore(JobStore):
             JSON for the ``data`` list.
         is_error : bool
             Whether the input failed.
+        tokens : int | None
+            Tokens of the input, if the model counts them.
 
         Returns
         -------
         Job | None
             The new state, or ``None`` if the input is not there any more.
         """
-        return await self._call(lambda: self._finish(job_id, index, entry, is_error))
+        return await self._call(lambda: self._finish(job_id, index, entry, is_error, tokens))
 
     @override
     async def cancel(self, job_id: str) -> bool:
@@ -334,6 +339,9 @@ class SqliteJobStore(JobStore):
             if version == 0:
                 for statement in _SCHEMA.split(";"):
                     _ = database.execute(statement)
+                _ = database.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+            elif version == 1:
+                _ = database.execute("ALTER TABLE jobs ADD COLUMN tokens INTEGER")
                 _ = database.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             elif version != _SCHEMA_VERSION:
                 raise ValueError(f"The jobs in {directory} were written by another version of anybatch.")
@@ -462,7 +470,7 @@ class SqliteJobStore(JobStore):
             for _, position, job_id, raw, params, attempts in rows
         ]
 
-    def _finish(self, job_id: str, index: int, entry: bytes, is_error: bool) -> Job | None:
+    def _finish(self, job_id: str, index: int, entry: bytes, is_error: bool, tokens: int | None) -> Job | None:
         """Move an input to the results and count it.
 
         Parameters
@@ -475,6 +483,8 @@ class SqliteJobStore(JobStore):
             JSON for the ``data`` list.
         is_error : bool
             Whether the input failed.
+        tokens : int | None
+            Tokens of the input, if the model counts them.
 
         Returns
         -------
@@ -494,6 +504,10 @@ class SqliteJobStore(JobStore):
                 "UPDATE jobs SET completed = completed + ?, failed = failed + ? WHERE seq = ?",
                 (not is_error, is_error, seq),
             )
+            if tokens is not None:
+                _ = self._database.execute(
+                    "UPDATE jobs SET tokens = coalesce(tokens, 0) + ? WHERE seq = ?", (tokens, seq)
+                )
             _ = self._database.execute(
                 "UPDATE jobs SET finished_at = ?, status = CASE WHEN completed > 0 THEN ? ELSE ? END "
                 + "WHERE seq = ? AND completed + failed = total",

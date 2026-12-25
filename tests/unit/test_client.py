@@ -150,6 +150,20 @@ def test_result_has_typed_fields_and_response_details() -> None:
     assert (first.response.id, first.response.usage.inputs, first.response.timings.queue_ms) == ("req-1", 2, 2)
 
 
+def test_embeddings_carry_tokens() -> None:
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/v1/embeddings"
+        assert json.loads(request.content) == {"input": ["a", "b"], "truncate": True}
+        body = answer({"embedding": [0.5, 1]}, {"embedding": [1, 0]}).json()
+        body["usage"] |= {"prompt_tokens": 6, "total_tokens": 6}
+        return httpx2.Response(200, json=body)
+
+    with FakeServerClient(reply) as client:
+        first, _ = client.embeddings_many(["a", "b"], truncate=True)
+    assert first.embedding == [0.5, 1]
+    assert first.response.usage.prompt_tokens == 6
+
+
 @pytest.mark.parametrize(
     ("mask", "kind"),
     [

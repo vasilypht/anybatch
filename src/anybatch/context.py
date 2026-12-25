@@ -58,6 +58,9 @@ class RequestContext:
     is_background : bool
         Whether nobody waits for the answer right now. Items of other requests
         go to the model first, and such a request has no time limit.
+    tokens : int | None
+        Tokens the model read, reported with ``Model.count_tokens``; ``None``
+        if it reported none.
     """
 
     request_id: str
@@ -65,6 +68,7 @@ class RequestContext:
     decode_seconds: float = 0.0
     has_reached_model: bool = False
     is_background: bool = False
+    tokens: int | None = None
 
 
 current_request: ContextVar[RequestContext | None] = ContextVar("anybatch_current_request", default=None)

@@ -39,7 +39,7 @@ def serve(
     model: Annotated[
         str | None,
         typer.Argument(
-            help="Preset (yolo, easyocr, paddleocr, timm, sklearn, onnx), file (yolo11n.pt, model.onnx), or file.py:Class."
+            help="Preset (yolo, easyocr, paddleocr, timm, embeddings, sklearn, onnx), file (yolo11n.pt, model.onnx), or file.py:Class."
         ),
     ] = None,
     config: Annotated[Path | None, typer.Option(help="YAML file with these settings.")] = None,

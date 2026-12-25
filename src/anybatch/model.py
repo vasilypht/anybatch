@@ -620,6 +620,30 @@ class Model(Generic[InputT, ParamsT]):
             raise RuntimeError("offload() works only while the model is run by anybatch.Engine.")
         return await runtime.offload(lambda: func(*args, **kwargs))
 
+    def count_tokens(self, count: int) -> None:
+        """Add to the tokens of the current request.
+
+        Call it in ``run``, for models that work with tokens. The sum over all
+        inputs of the request is returned in ``usage`` as ``prompt_tokens`` and
+        ``total_tokens``.
+
+        Parameters
+        ----------
+        count : int
+            Tokens the model reads for this input, special ones included and
+            padding not.
+
+        Raises
+        ------
+        RuntimeError
+            If it is called outside a request, for example in a batched method,
+            which serves many requests at once.
+        """
+        request = current_request.get()
+        if request is None:
+            raise RuntimeError("count_tokens() works only in run(), while the model is run by anybatch.Engine.")
+        request.tokens = (request.tokens or 0) + count
+
 
 def check_runnable(model: Model[InputT, ParamsT]) -> None:
     """Make sure an engine can run a model.

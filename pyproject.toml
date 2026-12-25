@@ -42,6 +42,9 @@ paddleocr = [
     "onnxruntime>=1.21",
     "rapidocr>=3.10",
 ]
+embeddings = [
+    "sentence-transformers>=6.3",
+]
 
 [project.scripts]
 anybatch = "anybatch.cli:app"

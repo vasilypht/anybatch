@@ -184,6 +184,7 @@ commented version of it.
 | `await self.detect(item)` | Sends one item through a stage |
 | `await self.recognize.map(items)` | Sends several items; results keep their order |
 | `await self.offload(func, *args)` | Runs CPU work, such as cropping or NMS, in a thread pool |
+| `self.count_tokens(n)` | Adds the tokens of this input to `usage` of the response |
 
 `run` shares the event loop with all other requests. Move anything that computes for more than about a
 millisecond into a stage or into `offload`. The latter helps with code that releases the GIL, as NumPy,

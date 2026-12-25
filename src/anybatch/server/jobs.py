@@ -74,6 +74,8 @@ class Job:
         Unix time of the request.
     finished_at : float | None
         Unix time at which the job reached its final status.
+    tokens : int | None
+        Tokens of the completed inputs; ``None`` if the model counts none.
     """
 
     id: str
@@ -85,6 +87,7 @@ class Job:
     failed: int
     created_at: float
     finished_at: float | None
+    tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,7 +203,9 @@ class JobStore(Protocol):
         """
         ...
 
-    async def finish(self, job_id: str, index: int, entry: bytes, *, is_error: bool) -> Job | None:
+    async def finish(
+        self, job_id: str, index: int, entry: bytes, *, is_error: bool, tokens: int | None = None
+    ) -> Job | None:
         """Replace a claimed input with its outcome.
 
         Parameters
@@ -213,6 +218,8 @@ class JobStore(Protocol):
             JSON for the ``data`` list.
         is_error : bool
             Whether the input failed.
+        tokens : int | None
+            Tokens of the input, if the model counts them.
 
         Returns
         -------
@@ -531,6 +538,7 @@ class JobRunner(Generic[InputT, ParamsT]):
             Claimed input.
         """
         is_error = True
+        tokens: int | None = None
         if item.attempts > MAX_ATTEMPTS:
             entry = self._encode_error(item.index, 500, f"The server stopped {MAX_ATTEMPTS} times on this input.")
             _logger.error("job_input_abandoned", request_id=item.job_id, index=item.index)
@@ -540,6 +548,7 @@ class JobRunner(Generic[InputT, ParamsT]):
                 (output,) = await self._engine.infer_many([item.raw], item.params, request=request)
                 entry = self._encode(item.index, output)
                 is_error = False
+                tokens = request.tokens
             except EngineStoppedError:
                 # The input stays claimed; closing the store returns it.
                 return
@@ -548,11 +557,14 @@ class JobRunner(Generic[InputT, ParamsT]):
             except Exception as exc:
                 _logger.error("job_input_failed", request_id=item.job_id, index=item.index, **exception_field(exc))
                 entry = self._encode_error(item.index, 500, f"The model failed; request id {item.job_id}.")
-        job = await _persist(lambda: self._store.finish(item.job_id, item.index, entry, is_error=is_error))
+        job = await _persist(
+            lambda: self._store.finish(item.job_id, item.index, entry, is_error=is_error, tokens=tokens)
+        )
         if job is None:
             return
         if not is_error:
             self._metrics.inputs.inc()
+            self._metrics.tokens.inc(tokens or 0)
         if job.finished_at is not None:
             self._metrics.jobs_unfinished.dec()
             _logger.info(
