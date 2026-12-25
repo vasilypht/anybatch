@@ -45,8 +45,17 @@ Repository = "https://github.com/vasilypht/anybatch"
 requires = ["uv_build>=0.11.32,<0.12.0"]
 build-backend = "uv_build"
 
+# The client is a package of its own, so that applications which only call a
+# server do not install one.
+[tool.uv.workspace]
+members = ["client"]
+
+[tool.uv.sources]
+anybatch-client = { workspace = true }
+
 [dependency-groups]
 dev = [
+    "anybatch-client",
     "anyio>=4.6",
     "httpx>=0.28",
     "pydoclint>=0.6",
@@ -88,7 +97,7 @@ indent-style = "space"
 # Read by both Pylance in the editor and the pyright CLI (`uv run pyright`),
 # so the editor and the command line report the same problems.
 [tool.pyright]
-include = ["src", "tests", "examples", "benchmarks"]
+include = ["src", "client/src", "tests", "examples", "benchmarks"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 reportImplicitOverride = "warning"
@@ -111,7 +120,7 @@ check-class-attributes = false
 skip-checking-raises = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "src"]
+testpaths = ["tests", "src", "client/src"]
 # -m "not integration": the default run is the fast suite without weights.
 # --doctest-modules: the examples in docstrings are part of the documentation
 # of the model API and must keep working.

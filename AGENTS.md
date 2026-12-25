@@ -28,6 +28,7 @@ service, one model per process.
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `src/anybatch/bench.py` | Load generator behind `anybatch bench`. |
+| `client/` | The package `anybatch-client`: `Client`, `AsyncClient`, typed results. Imports nothing from `anybatch`. |
 | `benchmarks/` | `compare.py`: presets against calling the libraries for each request. |
 | `examples/` | Models that run without weights; `tests/unit/test_examples.py` runs them. |
 | `tests/integration/` | Presets on real weights, compared with the original libraries. |
@@ -42,7 +43,7 @@ service, one model per process.
 | Run locally | `uv run anybatch serve examples/two_stages.py --log-format console` |
 | Format and lint | `uv run ruff format && uv run ruff check` |
 | Type check | `uv run pyright` |
-| Docstring check | `uv run pydoclint src examples tools benchmarks` |
+| Docstring check | `uv run pydoclint src client/src examples tools benchmarks` |
 | Tests and doctests | `uv run pytest` |
 | Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
 | Benchmark on a GPU | `uv run --all-extras python benchmarks/compare.py yolo` (or `easyocr`) |

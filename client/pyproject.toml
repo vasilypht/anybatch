@@ -1,0 +1,22 @@
+[project]
+name = "anybatch-client"
+version = "0.0.1"
+description = "Python client for anybatch servers: typed results, sync and async"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "vasilypht" }]
+requires-python = ">=3.12"
+# Installed into other people's applications, so nothing of the server is here.
+dependencies = [
+    "anyio>=4.6",
+    "httpx>=0.28,<1",
+    "pydantic>=2.10",
+]
+
+[project.urls]
+Repository = "https://github.com/vasilypht/anybatch"
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
