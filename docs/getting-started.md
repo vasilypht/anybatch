@@ -27,6 +27,72 @@ uv sync --all-extras
 uv run anybatch --help
 ```
 
+## Try a model in the terminal
+
+`anybatch run` loads a model and answers right there, without a server. It takes the same models and
+model options as `anybatch serve`:
+
+```bash
+anybatch run yolo11n.pt
+```
+
+```text
+yolo11n · detect · takes images
+Type a path, or drop a file here. /help shows the commands.
+> photo.jpg
+bus     0.94  [4, 229, 796, 728]
+person  0.89  [671, 395, 810, 879]
+101 ms
+> /set conf=0.9
+> photo.jpg
+bus  0.94  [4, 229, 796, 728]
+69 ms
+> /save result.jpg
+```
+
+What to type depends on the model: paths, folders, and patterns such as `scans/*.png` for images, the
+text itself for texts, JSON for everything else. A row may leave out its brackets: `5.1, 3.5, 1.4, 0.2`.
+A line that starts with a space is always an input, also if a `/` follows.
+
+| Command | |
+|---|---|
+| `/file PATH...` | Run files. For models that take texts or JSON |
+| `/set NAME=VALUE...`, `/reset [NAME...]`, `/params` | Change, restore, and show the parameters of the model |
+| `/json` | Show the last result in full |
+| `/save PATH` | Save the last result |
+| `/help`, `/exit` | Ctrl+D also leaves. Ctrl+C stops what is running |
+
+With inputs on the command line, it prints the results and exits, with code 1 if an input failed. Files
+come right after the model, before its options:
+
+```bash
+anybatch run yolo11n.pt photo.jpg --param conf=0.5
+anybatch run yolo11n.pt photos/ -o results.jsonl
+anybatch run embeddings texts.jsonl --weights intfloat/multilingual-e5-small -o vectors.jsonl
+anybatch run embeddings --input "one text" --weights intfloat/multilingual-e5-small --json
+```
+
+The end of the path chooses the form of what `-o` and `/save` write. A file that exists is replaced,
+but never an input:
+
+| Path | |
+|---|---|
+| `results.jsonl` | One line per input: its entry of [`data`](http-api.md#response) with the path under `file`, or `error`. With `-o`, lines are written while the run goes on |
+| `result.txt` | What the terminal shows, such as the recognized text |
+| `result.jpg`, `.png`, `.webp` | The image with boxes and masks, for one input |
+| `results/` | Such an image for each input, and `results.jsonl` |
+
+For several inputs, `-o` shows a progress bar and errors instead of every result. `--json` prints the
+lines of the JSONL file to stdout.
+
+Files for models that take texts or JSON:
+
+| File | |
+|---|---|
+| `.jsonl` | One input per line: the input itself, or an object with it under `input`. For texts, `text` works too |
+| `.json` | What goes into `input` of a [request](http-api.md#request): one input or a list |
+| `.txt` | One input |
+
 ## Serve a model
 
 ```bash
@@ -35,6 +101,9 @@ anybatch serve yolo11n.pt
 
 ultralytics downloads the weights if they are missing. The server is ready once it logs
 `model_loaded` and `Uvicorn running on http://127.0.0.1:8000`.
+
+In a terminal, the server also shows its logo, version, and addresses. They go to stderr, and only if that
+is a terminal, so the logs on stdout stay JSON.
 
 Add `--log-format console` for logs that are easier to read in a terminal.
 

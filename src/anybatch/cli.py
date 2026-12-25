@@ -1,4 +1,4 @@
-"""Command line: ``anybatch serve <model>``, ``bench <files>``, and ``tune <model> <files>``."""
+"""Command line: ``anybatch serve <model>``, ``run <model>``, ``bench <files>``, and ``tune <model> <files>``."""
 
 import asyncio
 import json
@@ -15,10 +15,12 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from anybatch.banner import print_banner
 from anybatch.bench import LevelResult, Payload, file_payload, find_endpoint, json_payload, run_level
-from anybatch.config import ConfigError, EngineMode, load_settings
+from anybatch.config import ConfigError, EngineMode, batch_configs, load_settings
+from anybatch.engine import Engine
 from anybatch.errors import AnyBatchError
-from anybatch.loading import parse_options, resolve_model
+from anybatch.loading import create_model, parse_options, resolve_model
 from anybatch.server.logs import LogFormat, LogLevel, configure_logging
 from anybatch.serving import prepare_server
 from anybatch.tune import MIN_GAIN, Trial, Variant, measure_server, tune
@@ -141,6 +143,86 @@ def serve(
     run_server()
 
 
+@app.command("run", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def run_model(
+    model: Annotated[str, typer.Argument(help="What to run, as for `anybatch serve`.")],
+    arguments: Annotated[
+        list[str] | None,
+        typer.Argument(
+            metavar="[FILES]... [OPTIONS OF THE MODEL]...",
+            help="Files, folders, or patterns to run, then options for the model.",
+        ),
+    ] = None,
+    text: Annotated[
+        list[str] | None, typer.Option("--input", help="JSON or text to run instead of files; repeatable.")
+    ] = None,
+    param: Annotated[list[str] | None, typer.Option(help="Model parameter, name=value; repeatable.")] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output", "-o", help="Save the results: .jsonl, .txt, .jpg or .png with boxes drawn, or a folder."
+        ),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print one line of JSON per input.")] = False,
+) -> None:
+    """Try a model in the terminal, without a server.
+
+    With files or --input, prints the results and exits. Without them, opens
+    a console: type a path or a text, and /help for the commands.
+    """  # noqa: DOC101, DOC103
+    # Only this command needs the console; the server should start fast.
+    from anybatch.console.files import ResultWriter
+    from anybatch.console.screen import LogStream, Screen
+    from anybatch.console.session import Session
+    from anybatch.console.shell import Shell, read_pairs
+
+    files, options = _split_arguments(arguments or [])
+    configure_logging(LogLevel.WARNING, LogFormat.CONSOLE, LogStream())
+    screen = Screen()
+    try:
+        # The same variables as for the server: ANYBATCH_MODEL_WEIGHTS and others.
+        settings = load_settings({}, os.environ, {"model": model}, parse_options(options))
+        target = resolve_model(model)
+        instance = create_model(target.factory, settings.model_options(target.options))
+        # Nobody else waits, so a slow model may take its time.
+        engine = Engine(instance, batch_configs=batch_configs(instance, settings.sources), timeout_seconds=86400)
+        session = Session(engine, target.name)
+        session.set(read_pairs(param or []))
+        items = [item for value in text or [] for item in session.reader.read_line(value)]
+        items += session.reader.read_paths(files) if files else []
+        if not items and (output is not None or as_json):
+            raise ValueError("--output and --json need files or --input; in the console, use /save and /json.")
+        if output is not None:
+            # Complain about a wrong path before the model loads.
+            _ = ResultWriter(session, output, items)
+        if not items and sys.stdin.isatty():
+            print_banner(screen.status)
+        with asyncio.Runner() as runner:
+            with screen.loading(target.name):
+                runner.run(engine.start())
+            try:
+                if items:
+                    summary = runner.run(screen.run(session, items, save_to=output, as_json=as_json))
+                    has_failed = summary.failed > 0
+                else:
+                    shell = Shell(session, screen, runner)
+                    if sys.stdin.isatty():
+                        shell.run_terminal()
+                    else:
+                        shell.run_lines(sys.stdin)
+                    has_failed = shell.has_failed and not sys.stdin.isatty()
+            finally:
+                runner.run(engine.stop())
+    except KeyboardInterrupt as exc:
+        typer.echo("Stopped.", err=True)
+        raise typer.Exit(130) from exc
+    except (AnyBatchError, OSError, TypeError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    if has_failed:
+        raise typer.Exit(1)
+
+
 @app.command()
 def bench(
     files: Annotated[list[Path] | None, typer.Argument(exists=True, dir_okay=False, help="Files to send.")] = None,
@@ -197,9 +279,8 @@ def tune_server(
     Use inputs and a number of clients like those you expect: a different
     load has a different best answer.
     """  # noqa: DOC101, DOC103
-    rest = arguments or []
-    count = next((index for index, value in enumerate(rest) if value.startswith("--")), len(rest))
-    files, options = [Path(value) for value in rest[:count]], rest[count:]
+    names, options = _split_arguments(arguments or [])
+    files = [Path(name) for name in names]
     trials: list[Trial] = []
 
     def measure(variant: Variant) -> Trial:
@@ -234,6 +315,23 @@ def tune_server(
     typer.echo(f"\n  {shlex.join(['anybatch', 'serve', model, *options, *best.variant.options])}\n")
     if any(trial.is_generator_busy for trial in trials):
         typer.echo("The load generator used a whole CPU core, so the fastest servers may be faster than shown.")
+
+
+def _split_arguments(arguments: list[str]) -> tuple[list[str], list[str]]:
+    """Separate files from the options that follow them.
+
+    Parameters
+    ----------
+    arguments : list[str]
+        Arguments that the command itself does not know.
+
+    Returns
+    -------
+    tuple[list[str], list[str]]
+        Files, and everything from the first option on.
+    """
+    count = next((index for index, value in enumerate(arguments) if value.startswith("--")), len(arguments))
+    return arguments[:count], arguments[count:]
 
 
 def _payloads(files: Sequence[Path], texts: Sequence[str], params: Sequence[str]) -> list[Payload]:

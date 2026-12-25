@@ -71,6 +71,14 @@ own ones too:
   </picture>
 </p>
 
+To try a model without a server, stay in the terminal:
+
+```bash
+anybatch run paddleocr                              # a console: type a path, /help for the commands
+anybatch run paddleocr receipt.png                  # one answer
+anybatch run paddleocr scans/ -o results.jsonl      # a folder, one line of JSON per image
+```
+
 ## What you can do with it
 
 These examples use the [Python client](#python-client), `pip install anybatch-client`. Each server runs
@@ -307,6 +315,7 @@ settings from YAML and variables, keys, logs, metrics, tracing, and several API 
 | ✅ | Background jobs in Redis, shared by several servers |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
 | ✅ | Playground: try the served model by hand in the browser |
+| ✅ | `anybatch run`: a console for trying a model without a server, and results in JSONL |
 | ✅ | An engine in a process of its own, with one or several API servers: `--engine process`, `--api-server-count` |
 | ⏳ | Several GPUs |
 | ⏳ | Docker images for CPU and GPU |

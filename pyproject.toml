@@ -24,6 +24,7 @@ dependencies = [
     "numpy>=2.0",
     "pillow>=11.0",
     "prometheus-client>=0.21",
+    "prompt-toolkit>=3.0.43",
     "pydantic>=2.10",
     "python-multipart>=0.0.18",
     "pyyaml>=6.0",

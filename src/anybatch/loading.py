@@ -218,7 +218,7 @@ def _create_config(cls: type[Config], options: Mapping[str, Given], default: obj
     """
     own = {name: options[name] for name in cls.model_fields if name in options}
     base = {name: getattr(default, name) for name in cls.model_fields} if isinstance(default, cls) else {}
-    values = {name: _from_text(given.value, cls.model_fields[name].annotation) for name, given in own.items()}
+    values = {name: from_text(given.value, cls.model_fields[name].annotation) for name, given in own.items()}
     try:
         return cls.model_validate({**base, **values}, by_name=True)
     except ValidationError as exc:
@@ -382,12 +382,12 @@ def _convert(given: Given, hint: object) -> object:
         If it does not fit.
     """
     try:
-        return TypeAdapter(cast(type[object], hint)).validate_python(_from_text(given.value, hint))
+        return TypeAdapter(cast(type[object], hint)).validate_python(from_text(given.value, hint))
     except ValidationError as exc:
         raise ModelLoadError(f"{given.label}: {describe_problems(exc)}") from exc
 
 
-def _from_text(value: object, hint: object) -> object:
+def from_text(value: object, hint: object) -> object:
     """Read text from a command line or a variable as the structure it stands for.
 
     Parameters
