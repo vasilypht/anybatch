@@ -33,6 +33,8 @@ service, one model per process.
 | `src/anybatch/server/playground/` | The page at `/playground`: plain HTML, CSS, and JS, no build step. |
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
+| `src/anybatch/console/` | `anybatch run`: a model in the terminal, without a server; prompt, progress bars, saved results. |
+| `src/anybatch/banner.py` | The logo and addresses that `serve` and `run` show on a terminal, never in a log or a pipe. |
 | `src/anybatch/bench.py` | Load generator behind `anybatch bench`. |
 | `src/anybatch/tune.py` | `anybatch tune`: tries options of the server and keeps the fastest. |
 | `client/` | The package `anybatch-client`: `Client`, `AsyncClient`, typed results. Imports nothing from `anybatch`. |
@@ -52,6 +54,7 @@ service, one model per process.
 | --- | --- |
 | Set up | `uv sync --all-extras` (without the extras, Pyright cannot check the presets) |
 | Run locally | `uv run anybatch serve examples/two_stages.py --log-format console` |
+| Try a model without a server | `uv run anybatch run examples/two_stages.py` |
 | Format and lint | `uv run ruff format && uv run ruff check` |
 | Type check | `uv run pyright` |
 | Docstring check | `uv run pydoclint src client/src examples tools benchmarks` |

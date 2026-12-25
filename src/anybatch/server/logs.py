@@ -16,7 +16,8 @@ import sys
 import traceback
 from collections.abc import MutableMapping
 from enum import StrEnum
-from typing import cast
+from io import TextIOBase
+from typing import TextIO, cast
 
 import structlog
 from structlog.typing import ExcInfo, Processor
@@ -63,8 +64,8 @@ class ReportedError(Exception):
         self.report: str = report
 
 
-def configure_logging(level: LogLevel, log_format: LogFormat) -> None:
-    """Send all logs of the process to stdout in one format.
+def configure_logging(level: LogLevel, log_format: LogFormat, stream: TextIO | TextIOBase | None = None) -> None:
+    """Send all logs of the process to one stream in one format.
 
     Parameters
     ----------
@@ -72,6 +73,8 @@ def configure_logging(level: LogLevel, log_format: LogFormat) -> None:
         Least severe level to write.
     log_format : LogFormat
         Rendering of a line.
+    stream : TextIO | TextIOBase | None
+        Where to write; stdout if ``None``.
     """
     is_json = log_format is LogFormat.JSON
     shared: list[Processor] = [
@@ -117,7 +120,7 @@ def configure_logging(level: LogLevel, log_format: LogFormat) -> None:
         wrapper_class=structlog.make_filtering_bound_logger(level.value),
         logger_factory=structlog.stdlib.LoggerFactory(),
     )
-    handler = logging.StreamHandler(sys.stdout)
+    handler = logging.StreamHandler(stream or sys.stdout)
     handler.setFormatter(
         structlog.stdlib.ProcessorFormatter(
             foreign_pre_chain=shared,

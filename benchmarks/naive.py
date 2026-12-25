@@ -128,12 +128,15 @@ class NaivePaddleOcr(ab.Model[ab.Image]):
     @override
     def load(self) -> None:
         """Load the weights."""
+        import onnxruntime
         from rapidocr import RapidOCR
 
         settings: dict[str, object] = {"Rec.lang_type": self._lang, "Global.log_level": "error"}
         if self._device != "cpu":
             settings["EngineConfig.onnxruntime.use_cuda"] = True
             settings["EngineConfig.onnxruntime.cuda_ep_cfg.device_id"] = int(self._device.partition(":")[2] or 0)
+            # Without the libraries of CUDA it would silently run on the CPU.
+            onnxruntime.preload_dlls()
         self._reader = RapidOCR(params=settings)
 
     @ab.batched(max_batch_size=1, max_wait_ms=0)

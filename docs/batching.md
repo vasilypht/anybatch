@@ -123,8 +123,8 @@ anybatch serve easyocr --max-batch-size recognize=128 --max-batch-size detect=2 
 |---|---|---|
 | `yolo` | `forward` 16; 32 for classification | 0 |
 | `easyocr` | `detect` 4, `recognize` 64 | 5 |
-| `paddleocr` | `detect` 4, `orient` 64, `recognize` 32 | 5 |
-| `timm` | `forward` 32 | 5 |
+| `paddleocr` | `detect`, `orient`, `recognize` 1: [batches were slower](#on-a-gpu) | 0 |
+| `timm` | `forward` 32 | 0 |
 | `embeddings`, `transformers` | `forward` 32 texts of similar length | 0 |
 | `sklearn` | `forward` 1024 | 0 |
 | `onnx` | `forward` 32, or that of `yolo`; 1 if the file allows no more | 5; 0 if one at a time, or for YOLO |
@@ -147,30 +147,56 @@ on the same server:
 
 | Model | 8 clients: library | anybatch | 32 clients: library | anybatch |
 |---|---:|---:|---:|---:|
-| `yolo11n.pt` | 173 | 384 | 176 | 579 (3.3x) |
+| `yolo11n.pt` | 173 | 530 | 176 | 683 (3.9x) |
 | `multilingual-e5-small` | 292 | 702 | 289 | 1308 (4.5x) |
 | DistilBERT classifier | 484 | 779 | 484 | 1421 (2.9x) |
 | EasyOCR | 8.5 | 15.9 | 8.9 | 16.4 (1.8x) |
 
 These are single runs of 10 seconds with 32-bit floats and `max_wait_ms` 5. The inputs were two photos,
 200 texts of 1 to 200 words, and three drawn pages. Two other services held 9 of the 16 GB of memory
-but were idle. PaddleOCR, timm, and ONNX models have not been measured on a GPU.
+but were idle. anybatch with `yolo11n.pt` was measured again after its code got faster, twice for 6
+seconds and without a wait. The table about waiting below is older.
 
-**Waiting for a batch** did not pay off there, so `yolo`, `embeddings`, and `transformers` do not wait by
-default. Median latency of a single client, and requests per second of 32:
+**Waiting for a batch** did not pay off there, so `yolo`, `timm`, `embeddings`, and `transformers` do not
+wait by default. Median latency of a single client, and requests per second of 32:
 
 | Model | 1 client: 5 ms | 0 ms | 32 clients: 5 ms | 0 ms |
 |---|---:|---:|---:|---:|
 | `yolo11n.pt` | 11.1 ms | 8.4 ms | 533 | 578 |
 | `multilingual-e5-small` | 8.9 ms | 2.9 ms | 688 | 686 |
 | DistilBERT classifier | 7.8 ms | 2.2 ms | 702 | 691 |
+| timm `resnet50` | 15.5 ms | 10.5 ms | 559 | 538 |
 
 With 4 and 8 clients no wait was as fast or faster, up to run-to-run differences of about 10%. The
 texts differ from those of the first table, so the two tables cannot be compared.
 
-**16-bit floats** (`--half`) answered 1.2 times more requests with 32 clients for YOLO, 1.4 times more for
-the embeddings, and 2 times more for DistilBERT. The effect on the results was not measured; compare
-them on your own data first.
+**16-bit floats** (`--half`) answered 1.3 times more requests with 32 clients for YOLO, 1.4 times more for
+the embeddings, 2 times more for DistilBERT, and 1.15 times more for `resnet50`. The results hardly changed:
+
+| Model | Inputs | With 16-bit floats, against the library |
+|---|---|---|
+| DistilBERT classifier | 872 sentences of SST-2 | Same labels, accuracy 90.6% as before; scores differ by up to 0.005 |
+| `multilingual-e5-small` | The same sentences | Another nearest neighbor for 1.6% of them |
+| timm `resnet50` | 128 photos of COCO | Another class for 1 photo, as with 32-bit floats in batches; scores differ by up to 0.02 |
+| `yolo11n.pt` | 128 photos of COCO | 645 of 651 boxes the same, with an overlap of at least 0.9; precision and recall as with 32-bit floats in batches; scores differ by up to 0.011 |
+
+`--half` stays off by default; check it on your own data.
+
+**timm and ONNX.** Without batches `resnet50` answered 259 requests per second with 32 clients, and 538
+with them. `yolo11n.onnx` gained little from batches, 404 without them and 403 to 437 with them, so on a GPU serve
+the `.pt` file: 683. Its boxes were those of the library, except for 1 of 651.
+
+**PaddleOCR** is slower with batches than without them, at any load. Pages per second for drawn English
+pages:
+
+| | 1 client | 4 clients | 8 clients | 32 clients |
+|---|---:|---:|---:|---:|
+| RapidOCR called for each request | 9.5 | 12.2 | 11.5 | 10.8 |
+| anybatch, batches of up to 4 pages, 32 lines to read, and a 5 ms wait | 10.8 | 13.5 | 15.8 | 15.8 |
+| anybatch without batches, the default | 16.7 | 23.2 | 23.3 | 22.0 (2.0x) |
+
+So the preset does not batch by default; `--max-batch-size` turns batches on. The text of 12 such pages was
+the same on the GPU, with and without batches, as on a CPU. Russian has not been compared on a GPU.
 
 **A process of its own for the engine** brought 12% to 16% for the texts with two API servers and 32 or 64
 clients, and nothing beyond noise for YOLO with 32.

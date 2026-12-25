@@ -71,6 +71,14 @@ own ones too:
   </picture>
 </p>
 
+To try a model without a server, stay in the terminal:
+
+```bash
+anybatch run paddleocr                              # a console: type a path, /help for the commands
+anybatch run paddleocr receipt.png                  # one answer
+anybatch run paddleocr scans/ -o results.jsonl      # a folder, one line of JSON per image
+```
+
 ## What you can do with it
 
 These examples use the [Python client](#python-client), `pip install anybatch-client`. Each server runs
@@ -251,8 +259,13 @@ There is a method for each task and `infer` for your own. See
 
 ## How fast is it
 
-Batching pays off when the hardware runs 16 inputs together in much less time than one by one. So far it
-was measured on a CPU only; GPU results are next.
+Batching pays off when the hardware runs 16 inputs together in much less time than one by one.
+
+| 32 clients, RTX 5060 Ti | Library called for each request | anybatch |
+|---|---:|---:|
+| Embeddings, `multilingual-e5-small` | 289 requests/s | **1308 requests/s** |
+| Text classifier, DistilBERT | 484 requests/s | **1421 requests/s** |
+| Detection, `yolo11n.pt` | 176 requests/s | **683 requests/s** |
 
 | 32 clients, 4 CPU cores | Library called for each request | anybatch |
 |---|---:|---:|
@@ -303,6 +316,7 @@ settings from YAML and variables, keys, logs, metrics, tracing, and several API 
 | ✅ | Background jobs in Redis, shared by several servers |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
 | ✅ | Playground: try the served model by hand in the browser |
+| ✅ | `anybatch run`: a console for trying a model without a server, and results in JSONL |
 | ✅ | An engine in a process of its own, with one or several API servers: `--engine process`, `--api-server-count` |
 | ✅ | A Dockerfile for CPU and GPU images |
 | ⏳ | Several GPUs |

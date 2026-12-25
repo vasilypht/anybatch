@@ -278,7 +278,7 @@ def pick_gpu(device: str) -> int | None:
     if kind == "cuda" and not has_cuda:
         raise PresetError(
             f"Device {device!r} is not available: the installed ONNX Runtime has no CUDA support. "
-            + "Replace the package onnxruntime with onnxruntime-gpu."
+            + "Replace the package onnxruntime with onnxruntime-gpu[cuda,cudnn]."
         )
     if kind == "cpu" or not has_cuda:
         return None
