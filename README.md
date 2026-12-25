@@ -45,6 +45,8 @@ served one request; the engine batches the calls of all requests in flight.
   neighbors get their results.
 - **Limits built in.** A full queue rejects at once, slow requests time out, and the queued work
   of a cancelled request never reaches the model.
+- **Background jobs.** Send a pile of scans, get an id at once, and collect the results later. Jobs
+  use the time and the places in a batch that other requests leave free, and survive a restart.
 - **An API you already know.** `model` and `input` in, `data` out, as in OpenAI's embeddings
   endpoint. Images go in as files or base64, and `/docs` shows the parameters of your model.
 - **Made to be operated.** Prometheus metrics for every stage, one JSON log line per event, and
@@ -261,6 +263,7 @@ annotations. `anybatch serve --help` lists the server's own.
 | Endpoint | |
 |---|---|
 | `POST /v1/<task>` | Inference: JSON with `input`, or files as `multipart/form-data` in the field `file` |
+| `GET /v1/jobs/<id>` | A [background job](#background-jobs); `POST /v1/jobs/<id>/cancel` stops it |
 | `GET /v1/models` | The served model |
 | `GET /health` | 200 while requests are accepted |
 | `GET /metrics` | Prometheus: requests, durations, queue time and batch size of every stage |
@@ -280,6 +283,44 @@ dropped.
 Logs go to stdout as JSON. Failed and slow requests are always logged, successful ones are
 sampled (`--access-log-sample`, 1% by default). Messages of model exceptions may quote a
 client's input, so they appear only with `--log-level debug`.
+
+### Background jobs
+
+For work nobody waits for, such as an archive of scans, give the server a directory and send
+`background=true`:
+
+```bash
+anybatch serve easyocr --langs ru,en --jobs-dir ./jobs
+
+curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg -F background=true    # 202
+curl localhost:8000/v1/jobs/ocr-5f0c…
+curl -X POST localhost:8000/v1/jobs/ocr-5f0c…/cancel
+```
+
+```json
+{
+  "id": "ocr-5f0c…", "object": "job", "created": 1798233342, "finished": null, "model": "easyocr",
+  "status": "in_progress", "progress": {"total": 200, "completed": 120, "failed": 1}
+}
+```
+
+The status is `queued`, `in_progress`, `completed`, `failed` (every input failed), or `cancelled`.
+A finished job also has `data` and `usage`, as in an ordinary response.
+
+- **Other requests go first.** A job gets the places they leave free in a batch, and all of the model
+  while there are none. Under constant full load it waits. An ordinary request may still have to wait
+  for the batch that is running, and shares its own with the job; if large batches take long on your
+  hardware, lower `--max-batch-size`.
+- **A bad input fails alone:** its entry in `data` has an `error` instead of a result.
+- **A restart** continues unfinished jobs and does not repeat finished inputs. An input during which
+  the server died three times is given up.
+- **Client data** is on disk, in a SQLite file only the user of the server can read. An input is
+  deleted once it is computed, a finished job after `--jobs-ttl-hours` (24).
+- **Limits.** One request is still limited by `--max-body-mb` (64); split a larger archive into
+  several jobs. With `--jobs-max-mb` (10240) of unfinished inputs, new jobs get a 429.
+- **Several servers** need a directory each, and only the one that accepted a job knows it.
+
+With [separate API keys](#api-keys), clients see only their own jobs.
 
 ### API keys
 
@@ -358,7 +399,9 @@ key, one request after another, and hands them over.
 | ✅ | Presets: YOLO, EasyOCR, image classifiers from timm, scikit-learn and boosting |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
+| ✅ | Background jobs that survive a restart, stored in SQLite |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
+| ⏳ | Background jobs in the Python client, and in Redis for several servers |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
 | ⏳ | ONNX |
 | ⏳ | More OCR models, BERT, several GPUs |
@@ -375,7 +418,7 @@ src/anybatch/
   loading.py    model class and options from the command line
   bench.py      load generator
   cli.py        anybatch serve, anybatch bench
-  server/       HTTP API, API keys, logs, metrics
+  server/       HTTP API, background jobs, API keys, logs, metrics
   context.py    per-request timings
   errors.py     errors a caller can handle
 client/         the anybatch-client package

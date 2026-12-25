@@ -55,6 +55,7 @@ def test_serve_answers_logs_json_and_stops_cleanly() -> None:
         (["--api-key", "a", "--api-keys-file", "clients.keys"], "exclude each other"),
         (["--api-key", ""], "is empty"),
         (["--api-keys-file", "missing.keys"], "missing.keys"),
+        (["--jobs-dir", str(EXAMPLE)], "two_stages.py"),
     ],
 )
 def test_wrong_arguments_end_with_a_short_message(arguments: list[str], message: str) -> None:
