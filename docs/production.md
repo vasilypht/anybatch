@@ -127,7 +127,7 @@ Logs go to stdout, one JSON object per line:
 | `settings_from_environment` | The `ANYBATCH_*` variables in use, by name |
 | `unknown_environment_variables` | Variables that look like settings but are none, such as typos |
 | `model_options_ignored` | `ab.serve` got a ready model, so its options from variables and YAML have no effect |
-| `model_loaded` | The server is about to accept requests; has the stages and the loading time |
+| `model_loaded` | The server is about to accept requests; has the stages, their batch limits, and the loading time |
 | `server_started` | With `--engine process`: all API servers accept connections; has the address |
 | `request_finished` | A finished request. Failed and slow ones are always logged, others are sampled |
 | `request_failed` | The model failed (500); `exception` has the stack |
@@ -228,8 +228,9 @@ the load generator one more. The servers took turns; these are medians of six ru
   millisecond. Models that keep the CPU busy themselves gain nothing either.
 - With images most of the CPU time goes into decoding, which already uses several cores. A model that
   only decodes, resizes, and pauses like a GPU answered about 13% more requests with 32 clients.
-- Start with 2. A third one brought nothing on 3 cores. All requests pass through the process of the
-  model, so it becomes the next limit.
+- [`anybatch tune`](batching.md#tuning) finds the right number for your model. All requests pass
+  through the process of the model, so at some point it becomes the limit: a third API server brought
+  little on 3 cores.
 - Each API server takes about 70 MB of memory. It does not import the model or its libraries.
 - If one of the processes ends by itself, the others stop too and the exit status is 1, so let Docker,
   systemd, or Kubernetes restart the server.

@@ -65,6 +65,44 @@ Use inputs like those of your clients: images of one size batch better than real
 
 ## Tuning
 
+`anybatch tune` looks for the best options by trying them on your machine:
+
+```bash
+anybatch tune yolo11n.pt photos/*.jpg --clients 32
+anybatch tune model.joblib --input '[5.1, 3.5, 1.4, 0.2]' --clients 128
+anybatch tune transformers --input "a great day" --weights ./my-classifier
+```
+
+First comes the model, then the files to send, then any options of `anybatch serve`. It starts the
+server with its defaults, with the [engine in a process of its own](production.md#several-api-servers),
+with several API servers, and with larger batches, and prints a table and the command to use:
+
+```
+                                  128 clients
+┃ options              ┃ req/s ┃ gain ┃ p95 ms ┃   mean batch ┃ alone, p50 ms ┃
+│ defaults             │  4175 │  +0% │   88.5 │ forward 56.5 │           1.1 │
+│ --engine process     │  6341 │ +52% │   43.8 │ forward 42.6 │           1.4 │
+│ --api-server-count 2 │  7251 │ +74% │   38.9 │ forward 47.1 │           1.7 │
+│ --api-server-count 3 │  7849 │ +88% │   42.2 │ forward 42.7 │           1.3 │
+
+The fastest with 128 clients, +74% requests per second:
+
+  anybatch serve model.joblib --api-server-count 2
+```
+
+- A change is kept only if it answers at least 10% more requests than the best before it: less is
+  noise. So the third API server above was not worth it. Small gains can still differ between runs.
+- It compares requests per second. `alone` is the latency of a single client: look at it if your
+  clients rarely come together.
+- Send inputs and a number of clients like those you expect. A different load has a different answer.
+- Every try loads the model again and takes about 15 seconds on top. Stop other servers first, on a
+  GPU above all, because they share its memory. Larger batches that do not fit are reported as failed.
+- It does not change `--max-wait-ms` or `--max-pending`, which trade latency for throughput: that
+  choice is yours.
+- A server that needs a key gets it from `--api-key` or `ANYBATCH_API_KEY`.
+
+To see more, use `anybatch bench` and this table:
+
 | You see | Try |
 |---|---|
 | The model is busy and batches reach the limit | A larger `--max-batch-size`, while memory allows and throughput grows |
