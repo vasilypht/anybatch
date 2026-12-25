@@ -16,8 +16,7 @@ pip install "anybatch[yolo] @ git+https://github.com/vasilypht/anybatch"
 ```
 
 The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `sklearn`, and `onnx`. Combine them with
-commas:
-`anybatch[yolo,sklearn]`.
+commas: `anybatch[yolo,sklearn]`.
 
 To work on anybatch itself or run the examples, clone the repository and use
 [uv](https://docs.astral.sh/uv/). Commands then start with `uv run`:

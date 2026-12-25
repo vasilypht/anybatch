@@ -64,6 +64,9 @@ So check `progress.failed` even if the job is `completed`.
 
 To stop a job, send `POST /v1/jobs/<id>/cancel`. Results computed before stay available.
 
+The [Python client](../client/README.md#background-jobs) does all this with `client.submit(...)` and
+`job.wait()`.
+
 With [separate API keys](production.md#api-keys), clients see only their own jobs. An unknown, expired,
 or foreign id is answered with 404.
 
@@ -76,6 +79,9 @@ or foreign id is answered with 404.
 | `--jobs-max-mb` | 10240 | Inputs of unfinished jobs on disk; above that, new jobs get a 429 |
 | `--jobs-concurrency` | two full batches | Most inputs of jobs computed at a time |
 | `--jobs-rpm` | no limit | Most inputs of jobs started per minute, evenly |
+
+Like [all options](production.md#configuration), they can also be set by variables, such as
+`ANYBATCH_JOBS_DIR=/data/jobs`, or in YAML.
 
 ## Effect on other requests
 
