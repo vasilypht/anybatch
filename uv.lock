@@ -101,6 +101,7 @@ dev = [
     { name = "pydoclint" },
     { name = "pyright" },
     { name = "pytest" },
+    { name = "redis" },
     { name = "ruff" },
     { name = "skl2onnx" },
 ]
@@ -145,6 +146,7 @@ dev = [
     { name = "pydoclint", specifier = ">=0.6" },
     { name = "pyright", specifier = ">=1.1.390" },
     { name = "pytest", specifier = ">=8.3" },
+    { name = "redis", specifier = ">=5.2" },
     { name = "ruff", specifier = ">=0.9" },
     { name = "skl2onnx", specifier = ">=1.18" },
 ]
