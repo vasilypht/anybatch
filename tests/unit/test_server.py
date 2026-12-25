@@ -7,6 +7,7 @@ import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 from typing import override
 
 import httpx
@@ -18,6 +19,7 @@ from structlog.testing import capture_logs
 
 from anybatch import BatchConfig, Engine, Image, Model, Params, batched
 from anybatch.server.app import ServerSettings, create_app
+from anybatch.server.auth import KeyFile, SharedKey
 from anybatch.server.metrics import ServerMetrics
 
 pytestmark = pytest.mark.anyio
@@ -195,7 +197,7 @@ async def test_model_failure_hides_details_and_spares_others() -> None:
 
 
 async def test_api_key_protects_v1_only() -> None:
-    async with client_for(Echo(), replace(SETTINGS, api_key="key")) as client:
+    async with client_for(Echo(), replace(SETTINGS, authenticator=SharedKey("key"))) as client:
         assert (await client.post("/v1/echo", json={"input": "a"})).status_code == 401
         assert (await client.get("/v1/models", headers={"authorization": "Bearer wrong"})).status_code == 401
         headers = {"authorization": "Bearer key"}
@@ -204,6 +206,34 @@ async def test_api_key_protects_v1_only() -> None:
         assert models["data"][0]["id"] == "toy"
         assert (await client.get("/health")).json() == {"status": "ok"}
         assert (await client.get("/metrics")).status_code == 200
+
+
+async def test_log_names_the_client_but_never_the_key(tmp_path: Path) -> None:
+    path = tmp_path / "clients.keys"
+    _ = path.write_text("mobile-app: secret-1\nbilling: secret-2\n")
+    with capture_logs() as logs:
+        async with client_for(Echo(), replace(SETTINGS, authenticator=KeyFile(path))) as client:
+            for key in ("secret-1", "secret-2", "secret-3"):
+                _ = await client.post("/v1/echo", json={"input": "a"}, headers={"authorization": f"Bearer {key}"})
+    finished = [entry for entry in logs if entry["event"] == "request_finished"]
+    assert [(entry["status"], entry.get("client")) for entry in finished] == [
+        (200, "mobile-app"),
+        (200, "billing"),
+        (401, None),
+    ]
+    assert "secret" not in str(logs)
+
+
+async def test_documentation_asks_for_a_key_only_when_one_is_required() -> None:
+    async with client_for(Echo(), replace(SETTINGS, authenticator=SharedKey("key"))) as client:
+        protected = (await client.get("/openapi.json")).json()
+    async with client_for(Echo()) as client:
+        public = (await client.get("/openapi.json")).json()
+    assert protected["components"]["securitySchemes"]["api_key"] == {"type": "http", "scheme": "bearer"}
+    assert protected["paths"]["/v1/echo"]["post"]["security"] == [{"api_key": []}]
+    assert protected["paths"]["/v1/models"]["get"]["security"] == [{"api_key": []}]
+    assert "security" not in protected["paths"]["/health"]["get"]
+    assert "securitySchemes" not in public["components"]
 
 
 async def test_full_queue_answers_429_and_slow_model_504() -> None:

@@ -52,6 +52,9 @@ def test_serve_answers_logs_json_and_stops_cleanly() -> None:
         (["--max-batch-size", "read=2"], "the model has stages detect, recognize"),
         (["--max-wait-ms", "soon"], "expected a number"),
         (["--max-batch-size", "0"], "max_batch_size must be at least 1"),
+        (["--api-key", "a", "--api-keys-file", "clients.keys"], "exclude each other"),
+        (["--api-key", ""], "is empty"),
+        (["--api-keys-file", "missing.keys"], "missing.keys"),
     ],
 )
 def test_wrong_arguments_end_with_a_short_message(arguments: list[str], message: str) -> None:
