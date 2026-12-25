@@ -213,20 +213,20 @@ background jobs, and limits such as `--max-pending` work as with one process, an
 the totals of the server whichever process answers.
 
 LightGBM with 200 iterations, one row per request, requests per second. The server had 3 CPU cores,
-the load generator one more; means of two runs:
+the load generator one more. The servers took turns; these are medians of six runs:
 
-| Clients | 1 process | 2 API servers | 2 copies |
-|---|---:|---:|---:|
-| 1 | 876 | 685 | |
-| 32 | 3942 | 5186 | 5165 |
-| 128 | 3950 | 6627 | 7518 |
-| 512 | 3605 | 6286 | 7571 |
+| Clients | 1 process | `--engine process` | 2 API servers | 2 copies |
+|---|---:|---:|---:|---:|
+| 1 | 981 | 799 | 793 | |
+| 32 | 4437 | 4904 | 7351 | 5764 |
+| 128 | 4111 | 4647 | 6894 | 8431 |
 
-- **It helps** when `anybatch bench` shows about one busy core and an idle model.
+- **It helps** when `anybatch bench` shows about one busy CPU core. With a light model `model busy` may
+  be high all the same: the time in which the model waits for the interpreter counts too.
 - **It does not help** a single client: the way between the processes adds a few tenths of a
   millisecond. Models that keep the CPU busy themselves gain nothing either.
 - With images most of the CPU time goes into decoding, which already uses several cores. A model that
-  only decodes, resizes, and pauses like a GPU answered 13% more requests with 32 clients.
+  only decodes, resizes, and pauses like a GPU answered about 13% more requests with 32 clients.
 - Start with 2. A third one brought nothing on 3 cores. All requests pass through the process of the
   model, so it becomes the next limit.
 - Each API server takes about 70 MB of memory. It does not import the model or its libraries.
@@ -235,15 +235,15 @@ the load generator one more; means of two runs:
 - `ab.serve` has the same options, `engine="process"` and `api_server_count=2`. `ab.create_app` has
   not: there, the ASGI server owns the processes. Windows is not supported.
 
-`--engine process` alone keeps one API server and moves the model out of its process. Throughput stays
-about the same, 3902 requests per second against 3733 with 128 clients. It is for models that spend
+`--engine process` alone keeps one API server and moves the model out of its process. It gains less,
+and its speed varied from run to run, from 3891 to 6535 with 128 clients. It is for models that spend
 long in Python code of their own, which holds up everything else in the process: with one that
 computes 20 ms at a time, `/health` answered in 0.1 ms under load instead of 10 ms.
 
 ### Several copies
 
-For light models, copies on different ports behind a load balancer go further, because nothing is
-shared: their throughput grows with the number of cores. Each copy loads the model and has its own
+For light models under heavy load, copies on different ports behind a load balancer go further,
+because nothing is shared: their throughput grows with the number of cores. Each copy loads the model and has its own
 queue, limits, and metrics. On a GPU they would divide the memory and form smaller batches. To use
 several GPUs, start one copy for each, for example with `--device cuda:1` for the presets that have
 this option.
