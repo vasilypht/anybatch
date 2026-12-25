@@ -21,6 +21,7 @@ service, one model per process.
 | Path | What lives there |
 | --- | --- |
 | `src/anybatch/model.py` | Public API for model authors: `Model`, `Params`, `@batched`. |
+| `src/anybatch/annotations.py` | Reading types from the signatures of a model. |
 | `src/anybatch/batcher.py` | Batch formation for one stage. Knows nothing about threads. |
 | `src/anybatch/engine.py` | Threads, admission, timeouts, shutdown. |
 | `src/anybatch/inputs.py` | Decoding and checking of inputs; `ab.Image`. |
@@ -29,6 +30,7 @@ service, one model per process.
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `src/anybatch/bench.py` | Load generator behind `anybatch bench`. |
+| `client/` | The package `anybatch-client`: `Client`, `AsyncClient`, typed results. Imports nothing from `anybatch`. |
 | `benchmarks/` | `compare.py`: presets against calling the libraries for each request. |
 | `examples/` | Models that run without weights; `tests/unit/test_examples.py` runs them. |
 | `tests/integration/` | Presets on real weights, compared with the original libraries. |
@@ -43,7 +45,7 @@ service, one model per process.
 | Run locally | `uv run anybatch serve examples/two_stages.py --log-format console` |
 | Format and lint | `uv run ruff format && uv run ruff check` |
 | Type check | `uv run pyright` |
-| Docstring check | `uv run pydoclint src examples tools benchmarks` |
+| Docstring check | `uv run pydoclint src client/src examples tools benchmarks` |
 | Tests and doctests | `uv run pytest` |
 | Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
 | Benchmark on a GPU | `uv run --all-extras python benchmarks/compare.py yolo` (or `easyocr`) |
@@ -58,6 +60,9 @@ Implemented:
 - Within a batch, requests take turns; overdue items go before full batches of other keys.
 - `Model` has no `preprocess` or `postprocess` hooks: `run` with `self.offload` covers them in
   plain, typed code.
+- The input type and `Params` of a model come from the signatures of `run` and `forward`. Brackets,
+  `Model[Image, OcrParams]`, are optional: they type `engine.infer(...)` for a checker. A clear
+  contradiction between the two stops the start.
 - One model per service: `anybatch serve <model>` runs one model on one port, so there is no
   multi-model config.
 - The server calls the engine only through `infer_many(inputs, params)`. Inputs, parameters, and
@@ -75,13 +80,14 @@ Implemented:
   several requests in a batch.
 - `ultralytics` (AGPL-3.0) is an optional extra, never a core dependency.
 - Model files are trusted input from the operator. The API never loads models.
+- The Python client is a separate package, `client/` (`anybatch-client`), that imports nothing
+  from `anybatch`: applications that call a server must not install one.
 
 Agreed for the parts that are not written yet:
 
 - The engine will also run in a subprocess (`--engine process`; the thread stays the default).
   Both wrap the same engine code and pass the same tests; `bench` results decide the default.
 - Image URLs in `input` will be off by default and need a domain allowlist, to prevent SSRF.
-- A Python client library, as a convenience over the HTTP API, which stays usable on its own.
 
 ## Ask before changing
 

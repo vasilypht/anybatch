@@ -15,6 +15,7 @@
   <a href="#presets">Presets</a> ·
   <a href="#writing-a-model">Writing a model</a> ·
   <a href="#serving">Serving</a> ·
+  <a href="#python-client">Python client</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#roadmap">Roadmap</a> ·
   <a href="#development">Development</a>
@@ -188,14 +189,17 @@ import numpy as np
 import anybatch as ab
 
 
-class Iris(ab.Model[list[float]]):
+type Row = list[float]
+
+
+class Iris(ab.Model):
     task = "classify"
 
     def load(self) -> None:
         self.model = joblib.load("iris.joblib")
 
     @ab.batched(max_batch_size=256, max_wait_ms=0)
-    def forward(self, rows: list[list[float]]) -> list[int]:
+    def forward(self, rows: list[Row]) -> list[int]:
         return self.model.predict(np.asarray(rows)).tolist()
 ```
 
@@ -208,7 +212,7 @@ class OcrParams(ab.Params):
     min_score: float = 0.3
 
 
-class Ocr(ab.Model[ab.Image, OcrParams]):  # files and base64 arrive as RGB arrays
+class Ocr(ab.Model):
     task = "ocr"
 
     @ab.batched(max_batch_size=8, key=image_shape)  # only equal shapes share a batch
@@ -217,15 +221,20 @@ class Ocr(ab.Model[ab.Image, OcrParams]):  # files and base64 arrive as RGB arra
     @ab.batched(max_batch_size=64, key=width_bucket)
     def recognize(self, crops: list[ab.Image]) -> list[Line]: ...
 
-    async def run(self, item: ab.Image, params: OcrParams) -> list[Line]:
-        boxes = await self.detect(item)
-        crops = await self.offload(cut_out, item, boxes)
+    async def run(self, page: ab.Image, params: OcrParams) -> list[Line]:
+        boxes = await self.detect(page)  # files and base64 arrive as RGB arrays
+        crops = await self.offload(cut_out, page, boxes)
         lines = await self.recognize.map(crops)
         return [line for line in lines if line.score >= params.min_score]
 ```
 
-The type in brackets says what one input is. `ab.Image` is decoded for you; `str`,
-`list[float]`, or a pydantic model is checked, and a wrong input gets a clear 400.
+The signatures say what the model takes: the first argument of `run` is one input and the second
+its parameters; without `run`, one input is an item of the list in `forward`. `ab.Image` is decoded
+for you; `str`, `list[float]`, or a pydantic model is checked, and a wrong input gets a clear 400.
+
+The types can also go in brackets, `class Ocr(ab.Model[ab.Image, OcrParams])`. That is worth it if
+you call `engine.infer(...)` from your own code and want a type checker to check the input. If the
+brackets and the signatures contradict each other, the model does not start.
 
 ### Running it
 
@@ -336,6 +345,25 @@ Logged requests have the name of the client in `client`, never the key.
 > `127.0.0.1` by default and speaks plain HTTP, so put a proxy with TLS in front of it before
 > opening it to a network. A model file is code: serve only files you trust.
 
+## Python client
+
+`anybatch-client` is a small separate package: applications that call a server do not install it.
+
+```bash
+pip install "anybatch-client @ git+https://github.com/vasilypht/anybatch#subdirectory=client"
+```
+
+```python
+from anybatch_client import Client
+
+with Client("http://localhost:8000") as client:
+    result = client.detect("photo.jpg", conf=0.4)
+    result.detections[0].label
+```
+
+There is a method for each task, `infer` for your own ones, and `AsyncClient` with the same
+methods. See [its README](client/README.md).
+
 ## How it works
 
 ```mermaid
@@ -366,7 +394,7 @@ key, one request after another, and hands them over.
 | ✅ | Presets: YOLO, EasyOCR, image classifiers from timm, scikit-learn and boosting |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
-| ⏳ | Python client library: typed results and async calls instead of raw HTTP |
+| ✅ | Python client library: typed results and async calls instead of raw HTTP |
 | ⏳ | An engine in a subprocess, compared with the thread by `anybatch bench` |
 | ⏳ | ONNX |
 | ⏳ | More OCR models, BERT, several GPUs |
@@ -387,6 +415,7 @@ src/anybatch/
   server/       HTTP API, API keys, logs, metrics
   context.py    per-request timings
   errors.py     errors a caller can handle
+client/         the anybatch-client package
 examples/       models that run without weights
 benchmarks/     presets against calling the libraries directly
 tests/          unit tests, and presets compared with the original libraries
