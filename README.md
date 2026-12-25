@@ -227,7 +227,43 @@ class Ocr(ab.Model[ab.Image, OcrParams]):  # files and base64 arrive as RGB arra
 The type in brackets says what one input is. `ab.Image` is decoded for you; `str`,
 `list[float]`, or a pydantic model is checked, and a wrong input gets a clear 400.
 
-**From Python**, without a server:
+### Running it
+
+Say the class `Iris` from above is in `my_model.py`. Add two lines and run the file:
+
+```python
+if __name__ == "__main__":
+    ab.serve(Iris(), port=8000)  # python my_model.py
+```
+
+You get the whole server: `POST /v1/classify`, batching, metrics, and `/docs`. The command line
+does the same without those lines: `anybatch serve my_model.py:Iris`.
+
+**As a FastAPI app**, to run it with any ASGI server or to add routes of your own:
+
+```python
+app = ab.create_app(Iris(), api_key=os.environ["IRIS_KEY"])  # uvicorn my_model:app
+
+
+@app.get("/version")
+def version() -> str:
+    return "2026-12"
+```
+
+**Inside an application you already have**, mount it. Pass the lifespan on, because it is what
+loads the model; without it requests get 503:
+
+```python
+iris = ab.create_app(Iris())
+site = FastAPI(lifespan=iris.router.lifespan_context)
+site.mount("/iris", iris)  # POST /iris/v1/classify
+```
+
+`ab.serve` and `ab.create_app` take the options of the command line as arguments, such as
+`api_key`, `max_pending`, and `timeout_seconds`. With `create_app`, logging is up to your
+application. Keep one worker process per GPU: each worker loads its own copy of the model.
+
+**Without a server**, call the engine:
 
 ```python
 async with ab.Engine(Ocr(), max_pending=256, timeout_seconds=30) as engine:
@@ -344,6 +380,7 @@ src/anybatch/
   engine.py     threads, admission, timeouts, shutdown
   inputs.py     decoding and checking of inputs, ab.Image
   presets/      YOLO, EasyOCR, timm, scikit-learn
+  serving.py    ab.serve and ab.create_app
   loading.py    model class and options from the command line
   bench.py      load generator
   cli.py        anybatch serve, anybatch bench

@@ -34,6 +34,7 @@ from anybatch.errors import (
 )
 from anybatch.model import InputT, ParamsT
 from anybatch.server.auth import Authenticator
+from anybatch.server.logs import format_exception
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.requests import RESERVED_FIELDS, read_request
 
@@ -163,7 +164,8 @@ class _InferenceFirst(FastAPI):
         """
         if self.inference is not None and scope["type"] == "http" and scope["method"] == "POST":
             path, handler = self.inference
-            if scope["path"] == path:
+            # Mounted in another application, the path starts with the mount point.
+            if scope["path"].removeprefix(scope.get("root_path", "")) == path:
                 await handler(scope, receive, send)
                 return
         await super().__call__(scope, receive, send)
@@ -388,7 +390,12 @@ def create_app(engine: Engine[InputT, ParamsT], settings: ServerSettings, metric
         if client is not None:
             fields["client"] = client
         if status == 500:
-            _logger.error("request_failed", exc_info=failure, **fields)
+            if structlog.is_configured() or failure is None:
+                _logger.error("request_failed", exc_info=failure, **fields)
+            else:
+                # An application run by another server has structlog's default
+                # output, which prints local variables: the inputs of clients.
+                _logger.error("request_failed", exception=format_exception(failure, with_messages=False), **fields)
         elif status in (429, 503, 504):
             _logger.warning("request_finished", error=type(failure).__name__, **fields)
         else:

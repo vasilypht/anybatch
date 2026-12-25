@@ -17,6 +17,7 @@ from anybatch.errors import (
 )
 from anybatch.inputs import Image, InputDecoder
 from anybatch.model import Model, Params, Stage, batched
+from anybatch.serving import create_app, serve
 
 __all__ = [
     "AnyBatchError",
@@ -35,4 +36,6 @@ __all__ = [
     "StageError",
     "StageTiming",
     "batched",
+    "create_app",
+    "serve",
 ]

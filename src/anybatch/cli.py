@@ -8,20 +8,16 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-import uvicorn
 from rich.console import Console
 from rich.table import Table
 
 from anybatch.batcher import BatchConfig
 from anybatch.bench import LevelResult, Payload, file_payload, find_endpoint, json_payload, run_level
-from anybatch.engine import Engine
 from anybatch.errors import AnyBatchError
 from anybatch.loading import ModelLoadError, create_model, parse_options, resolve_model
 from anybatch.model import Model
-from anybatch.server.app import ServerSettings, create_app
-from anybatch.server.auth import Authenticator, KeyFile, SharedKey
-from anybatch.server.logs import LogFormat, LogLevel, configure_logging
-from anybatch.server.metrics import ServerMetrics
+from anybatch.server.logs import LogFormat, LogLevel
+from anybatch.serving import create_app, run_app
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False)
 
@@ -86,35 +82,26 @@ def serve(
     try:
         target = resolve_model(model)
         instance = create_model(target.factory, {**target.options, **parse_options(context.args)})
-        metrics = ServerMetrics()
-        engine = Engine(
+        server = create_app(
             instance,
+            name=served_model_name or target.name,
+            api_key=api_key,
+            api_keys_file=api_keys_file,
             batch_configs=_batch_configs(instance, max_batch_size or [], max_wait_ms or []),
             max_pending=max_pending,
             timeout_seconds=timeout,
-            cpu_workers=cpu_workers,
             max_decoded=max_decoded,
-            on_batch=metrics.record_batch,
-        )
-        settings = ServerSettings(
-            model_name=served_model_name or target.name,
-            authenticator=_authenticator(api_key, api_keys_file),
+            cpu_workers=cpu_workers,
             max_body_bytes=max_body_mb * 1024 * 1024,
             access_log_sample=access_log_sample,
             slow_request_seconds=slow_request_ms / 1000,
         )
-        server = create_app(engine, settings, metrics)
     except (AnyBatchError, OSError, TypeError, ValueError) as exc:
         if log_level is LogLevel.DEBUG:
             raise
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(2) from exc
-    configure_logging(log_level, log_format)
-    # Uvicorn's own access log is off: ours has the timings and the sampling.
-    # Not uvloop: its clock ticks once per millisecond, which hides the timings
-    # of fast models, and it was no faster here (3350 against 3815 requests per
-    # second for a no-op model, 100 clients, 2 cores).
-    uvicorn.run(server, host=host, port=port, loop="asyncio", log_config=None, access_log=False)
+    run_app(server, host=host, port=port, log_level=log_level, log_format=log_format)
 
 
 @app.command()
@@ -252,41 +239,6 @@ def _split_param(value: str) -> tuple[str, str]:
     if not separator:
         raise ValueError(f"--param {value}: expected name=value.")
     return name, text
-
-
-def _authenticator(api_key: str | None, api_keys_file: Path | None) -> Authenticator | None:
-    """Choose how requests are authenticated.
-
-    Parameters
-    ----------
-    api_key : str | None
-        Value of ``--api-key``.
-    api_keys_file : Path | None
-        Value of ``--api-keys-file``.
-
-    Returns
-    -------
-    Authenticator | None
-        ``None`` if neither is set: the API is open.
-
-    Raises
-    ------
-    ValueError
-        If both are set or the key is empty.
-    """
-    if api_keys_file is not None:
-        if api_key is not None:
-            # Otherwise a forgotten ANYBATCH_API_KEY would keep working after
-            # its owner is removed from the file.
-            raise ValueError(
-                "--api-key (ANYBATCH_API_KEY) and --api-keys-file exclude each other; move the key into the file."
-            )
-        return KeyFile(api_keys_file)
-    if api_key is None:
-        return None
-    if not api_key:
-        raise ValueError("--api-key is empty; give a key, or leave the option out for an open API.")
-    return SharedKey(api_key)
 
 
 def _batch_configs(model: Model[object], sizes: list[str], waits: list[str]) -> dict[str, BatchConfig]:
