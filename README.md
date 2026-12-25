@@ -17,6 +17,7 @@
   <a href="#serving">Serving</a> ·
   <a href="#python-client">Python client</a> ·
   <a href="#how-it-works">How it works</a> ·
+  <a href="docs/README.md">Documentation</a> ·
   <a href="#roadmap">Roadmap</a> ·
   <a href="#development">Development</a>
 </p>
@@ -32,6 +33,17 @@ served one request; the engine batches the calls of all requests in flight.
 > [!NOTE]
 > Early development. The engine, the HTTP server, and the presets work, but
 > nothing has been measured on a GPU yet. What comes next is in the [roadmap](#roadmap).
+
+## Documentation
+
+| Page | Read it to |
+|---|---|
+| [Getting started](docs/getting-started.md) | install anybatch and send the first request |
+| [Presets](docs/presets.md) | look up options, parameters, and responses of the ready-made models |
+| [Writing a model](docs/writing-models.md) | serve a model of your own |
+| [HTTP API](docs/http-api.md) | look up requests, responses, and errors |
+| [Running in production](docs/production.md) | set up API keys, logs, metrics, and scaling |
+| [Batching and tuning](docs/batching.md) | understand batches, measure a server, and tune it |
 
 ## Features
 
@@ -466,6 +478,7 @@ src/anybatch/
   errors.py     errors a caller can handle
 client/         the anybatch-client package
 examples/       models that run without weights
+docs/           the documentation
 benchmarks/     presets against calling the libraries directly
 tests/          unit tests, and presets compared with the original libraries
 tools/          the README banner
