@@ -4,7 +4,7 @@ Fields that a newer server adds are kept and readable as attributes, so an
 older client does not break on them.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, ValidationError
@@ -15,13 +15,13 @@ type Point = tuple[float, float]
 type Box = tuple[float, float, float, float]
 
 
-class _Record(BaseModel):
+class Record(BaseModel):
     """Read-only data that tolerates unknown fields."""
 
     model_config = ConfigDict(extra="allow", frozen=True)
 
 
-class Usage(_Record):
+class Usage(Record):
     """What a request consumed.
 
     Attributes
@@ -39,7 +39,7 @@ class Usage(_Record):
     total_tokens: int | None = None
 
 
-class Timings(_Record):
+class Timings(Record):
     """Where the server spent the time of a request, in milliseconds.
 
     Attributes
@@ -60,7 +60,7 @@ class Timings(_Record):
     total_ms: float
 
 
-class ResponseInfo(_Record):
+class ResponseInfo(Record):
     """Facts about the whole request, shared by all of its results.
 
     Attributes
@@ -84,7 +84,7 @@ class ResponseInfo(_Record):
     timings: Timings
 
 
-class Result(_Record):
+class Result(Record):
     """Result for one input; the base of all others.
 
     ``infer`` returns it as is. Subclass it with the fields of your own model
@@ -105,14 +105,15 @@ class Result(_Record):
         Raises
         ------
         RuntimeError
-            If the result was not received from a server.
+            If the result belongs to a background job or was not received
+            from a server.
         """
         if self._response is None:
-            raise RuntimeError("This result was created by hand, so it has no response.")
+            raise RuntimeError("Results of background jobs, or created by hand, have no response details.")
         return self._response
 
 
-class Detection(_Record):
+class Detection(Record):
     """An object found in an image.
 
     Attributes
@@ -151,7 +152,7 @@ class DetectResult(Result):
     detections: list[Detection]
 
 
-class PolygonMask(_Record):
+class PolygonMask(Record):
     """An approximate mask.
 
     Attributes
@@ -166,7 +167,7 @@ class PolygonMask(_Record):
     points: list[list[Point]]
 
 
-class RleMask(_Record):
+class RleMask(Record):
     """An exact mask in COCO's uncompressed run-length encoding.
 
     Attributes
@@ -215,7 +216,7 @@ class SegmentResult(Result):
     detections: list[Segment]
 
 
-class OcrLine(_Record):
+class OcrLine(Record):
     """A recognized line of text.
 
     Attributes
@@ -248,7 +249,7 @@ class OcrResult(Result):
     lines: list[OcrLine]
 
 
-class ClassScore(_Record):
+class ClassScore(Record):
     """A class and its probability.
 
     Attributes
@@ -311,7 +312,7 @@ class PredictResult(Result):
     output: JsonValue
 
 
-class ModelInfo(_Record):
+class ModelInfo(Record):
     """A model the server runs.
 
     Attributes
@@ -338,7 +339,7 @@ class _InferenceBody(ResponseInfo):
     data: list[dict[str, JsonValue]]
 
 
-class _ModelsBody(_Record):
+class _ModelsBody(Record):
     """Body of the list of models.
 
     Attributes
@@ -385,19 +386,48 @@ def parse_results[ResultT: Result](
     info = ResponseInfo(id=body.id, model=body.model, created=body.created, usage=body.usage, timings=body.timings)
     results: list[ResultT] = []
     for entry in body.data:
-        # Position and type of the entry: the caller knows both.
-        fields = {name: value for name, value in entry.items() if name not in ("index", "object")}
-        try:
-            result = result_type.model_validate(fields)
-        except ValidationError as exc:
-            raise InvalidResponseError(
-                f"The model {body.model!r} does not answer {task!r} with a {result_type.__name__}"
-                + f" (see {_locations(exc)}); for a model of your own, call infer({task!r}, ...)."
-            ) from exc
+        result = parse_entry(entry, task, body.model, result_type)
         # Set only here, so callers cannot replace it.
         result._response = info  # pyright: ignore[reportPrivateUsage]
         results.append(result)
     return results
+
+
+def parse_entry[ResultT: Result](
+    entry: Mapping[str, JsonValue], task: str, model: str, result_type: type[ResultT]
+) -> ResultT:
+    """Read the result for one input.
+
+    Parameters
+    ----------
+    entry : Mapping[str, JsonValue]
+        Element of ``data``.
+    task : str
+        Task that was called, for the error message.
+    model : str
+        Name of the model, for the error message.
+    result_type : type[ResultT]
+        Class of the result.
+
+    Returns
+    -------
+    ResultT
+        The result.
+
+    Raises
+    ------
+    InvalidResponseError
+        If the entry does not fit the class.
+    """
+    # Position and type of the entry: the caller knows both.
+    fields = {name: value for name, value in entry.items() if name not in ("index", "object")}
+    try:
+        return result_type.model_validate(fields)
+    except ValidationError as exc:
+        raise InvalidResponseError(
+            f"The model {model!r} does not answer {task!r} with a {result_type.__name__}"
+            + f" (see {_locations(exc)}); for a model of your own, call infer({task!r}, ...)."
+        ) from exc
 
 
 def parse_models(content: bytes) -> list[ModelInfo]:

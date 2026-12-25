@@ -9,7 +9,7 @@ import time
 from collections.abc import Mapping, Sequence
 from os import PathLike
 from types import TracebackType
-from typing import Self, Unpack, overload
+from typing import Literal, Self, Unpack, cast, overload
 from urllib.parse import quote
 
 import anyio
@@ -27,6 +27,7 @@ from anybatch_client._protocol import (
     retry_delay,
 )
 from anybatch_client.errors import APIConnectionError, APITimeoutError
+from anybatch_client.jobs import AsyncJob, Job, job_path
 from anybatch_client.params import ClassifyParams, DetectParams, EmbeddingsParams, OcrParams, SegmentParams
 from anybatch_client.results import (
     ClassifyResult,
@@ -46,6 +47,15 @@ from anybatch_client.results import (
 _DEFAULT_TIMEOUT_SECONDS = 65.0
 _DEFAULT_MAX_RETRIES = 2
 _MODELS_PATH = "/v1/models"
+_FILE_TASKS = frozenset({"detect", "segment", "ocr"})
+_RESULT_TYPES: Mapping[str, type[Result]] = {
+    "detect": DetectResult,
+    "segment": SegmentResult,
+    "ocr": OcrResult,
+    "classify": ClassifyResult,
+    "embeddings": EmbeddingsResult,
+    "predict": PredictResult,
+}
 
 
 class _BaseClient:
@@ -90,11 +100,12 @@ class _BaseClient:
             return None
         return retry_delay(attempt, response.headers.get("Retry-After"))
 
-    def _delay_after_error(self, attempt: int, error: httpx2.TransportError) -> float:
+    def _delay_after_error(self, attempt: int, error: httpx2.TransportError, *, is_repeatable: bool) -> float:
         """Decide whether to repeat a request that was not answered.
 
         A broken connection is safe to repeat: inference changes nothing on
-        the server. A timeout is not repeated, since the wait was the limit
+        the server. Only a background job might be created twice, so it is
+        sent again only if there was no connection at all. A timeout is not repeated, since the wait was the limit
         the caller chose.
 
         Parameters
@@ -103,6 +114,8 @@ class _BaseClient:
             Number of retries made so far.
         error : httpx2.TransportError
             What went wrong.
+        is_repeatable : bool
+            Whether the server may get the request twice.
 
         Returns
         -------
@@ -118,7 +131,8 @@ class _BaseClient:
         """
         if isinstance(error, httpx2.TimeoutException):
             raise APITimeoutError(f"{self._base_url} did not answer within {self._timeout:g} s.") from error
-        is_broken = isinstance(error, (httpx2.NetworkError, httpx2.RemoteProtocolError))
+        broken = (httpx2.NetworkError, httpx2.RemoteProtocolError) if is_repeatable else httpx2.ConnectError
+        is_broken = isinstance(error, broken)
         if attempt >= self._max_retries or not is_broken:
             raise APIConnectionError(f"Cannot reach {self._base_url}: {error}") from error
         return retry_delay(attempt, None)
@@ -470,6 +484,101 @@ class Client(_BaseClient):
         """
         return self._run(task, items, params, result_type or Result)
 
+    @overload
+    def submit(
+        self, task: Literal["detect"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
+    ) -> Job[DetectResult]: ...
+
+    @overload
+    def submit(
+        self, task: Literal["segment"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
+    ) -> Job[SegmentResult]: ...
+
+    @overload
+    def submit(
+        self, task: Literal["ocr"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
+    ) -> Job[OcrResult]: ...
+
+    @overload
+    def submit(
+        self, task: Literal["classify"], items: Sequence[object], /, *, result_type: None = None, **params: object
+    ) -> Job[ClassifyResult]: ...
+
+    @overload
+    def submit(
+        self, task: Literal["embeddings"], items: Sequence[str], /, *, result_type: None = None, **params: object
+    ) -> Job[EmbeddingsResult]: ...
+
+    @overload
+    def submit(
+        self, task: Literal["predict"], items: Sequence[object], /, *, result_type: None = None, **params: object
+    ) -> Job[PredictResult]: ...
+
+    @overload
+    def submit(
+        self, task: str, items: Sequence[object], /, *, result_type: None = None, **params: object
+    ) -> Job[Result]: ...
+
+    @overload
+    def submit[ResultT: Result](
+        self, task: str, items: Sequence[object], /, *, result_type: type[ResultT], **params: object
+    ) -> Job[ResultT]: ...
+
+    def submit(
+        self, task: str, items: Sequence[object], /, *, result_type: type[Result] | None = None, **params: object
+    ) -> Job[Result]:
+        """Send inputs as a background job, without waiting for the results.
+
+        The server has to run with ``--jobs-dir``. It computes the job while
+        it has nothing more urgent to do, and keeps it over a restart.
+
+        Parameters
+        ----------
+        task : str
+            Task of the model, such as ``"ocr"``.
+        items : Sequence[object]
+            Inputs in the forms the method of the task accepts; for a task of
+            your own, those of ``infer``.
+        result_type : type[Result] | None
+            Class of each result. By default the one of the task's method.
+        **params : object
+            Parameters of the model.
+
+        Returns
+        -------
+        Job[Result]
+            The job; its ``wait`` returns the results.
+        """
+        inputs, kind = _job_inputs(task, items), result_type or _RESULT_TYPES.get(task, Result)
+        payload = build_payload(inputs, params, is_background=True)
+        content = self._request("POST", f"/v1/{quote(task, safe='')}", payload, is_repeatable=False)
+        return Job(content, kind, self._request, self._sleep)
+
+    @overload
+    def job(self, job_id: str, /, *, result_type: None = None) -> Job[Result]: ...
+
+    @overload
+    def job[ResultT: Result](self, job_id: str, /, *, result_type: type[ResultT]) -> Job[ResultT]: ...
+
+    def job(self, job_id: str, /, *, result_type: type[Result] | None = None) -> Job[Result]:
+        """Find a background job again, for example after a restart of the program.
+
+        Parameters
+        ----------
+        job_id : str
+            Its ``id``.
+        result_type : type[Result] | None
+            Class of each result, such as ``OcrResult``. Without it, any
+            fields are accepted.
+
+        Returns
+        -------
+        Job[Result]
+            The job in its current state.
+        """
+        content = self._request("GET", job_path(job_id))
+        return Job(content, result_type or Result, self._request, self._sleep)
+
     def models(self) -> list[ModelInfo]:
         """List the models of the server; an anybatch server runs one.
 
@@ -478,7 +587,7 @@ class Client(_BaseClient):
         list[ModelInfo]
             Name and task of each model.
         """
-        return parse_models(self._request("GET", _MODELS_PATH, None))
+        return parse_models(self._request("GET", _MODELS_PATH))
 
     def _run[ResultT: Result](
         self, task: str, inputs: Sequence[object], params: Mapping[str, object], result_type: type[ResultT]
@@ -505,7 +614,7 @@ class Client(_BaseClient):
         content = self._request("POST", f"/v1/{quote(task, safe='')}", payload)
         return parse_results(content, task, len(inputs), result_type)
 
-    def _request(self, method: str, path: str, payload: Payload | None) -> bytes:
+    def _request(self, method: str, path: str, payload: Payload | None = None, *, is_repeatable: bool = True) -> bytes:
         """Send a request, repeating it after a passing error.
 
         Parameters
@@ -516,6 +625,8 @@ class Client(_BaseClient):
             Path below the address of the server.
         payload : Payload | None
             Body, if there is one.
+        is_repeatable : bool
+            Whether the server may get the request twice.
 
         Returns
         -------
@@ -539,9 +650,9 @@ class Client(_BaseClient):
                     headers=payload.headers if payload else None,
                 )
             except httpx2.TransportError as exc:
-                delay = self._delay_after_error(attempt, exc)
+                delay = self._delay_after_error(attempt, exc, is_repeatable=is_repeatable)
             else:
-                if response.status_code == 200:
+                if response.status_code in (200, 202):
                     return response.content
                 status_delay = self._delay_after_response(attempt, response)
                 if status_delay is None:
@@ -930,6 +1041,101 @@ class AsyncClient(_BaseClient):
         """
         return await self._run(task, items, params, result_type or Result)
 
+    @overload
+    async def submit(
+        self, task: Literal["detect"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
+    ) -> AsyncJob[DetectResult]: ...
+
+    @overload
+    async def submit(
+        self, task: Literal["segment"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
+    ) -> AsyncJob[SegmentResult]: ...
+
+    @overload
+    async def submit(
+        self, task: Literal["ocr"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
+    ) -> AsyncJob[OcrResult]: ...
+
+    @overload
+    async def submit(
+        self, task: Literal["classify"], items: Sequence[object], /, *, result_type: None = None, **params: object
+    ) -> AsyncJob[ClassifyResult]: ...
+
+    @overload
+    async def submit(
+        self, task: Literal["embeddings"], items: Sequence[str], /, *, result_type: None = None, **params: object
+    ) -> AsyncJob[EmbeddingsResult]: ...
+
+    @overload
+    async def submit(
+        self, task: Literal["predict"], items: Sequence[object], /, *, result_type: None = None, **params: object
+    ) -> AsyncJob[PredictResult]: ...
+
+    @overload
+    async def submit(
+        self, task: str, items: Sequence[object], /, *, result_type: None = None, **params: object
+    ) -> AsyncJob[Result]: ...
+
+    @overload
+    async def submit[ResultT: Result](
+        self, task: str, items: Sequence[object], /, *, result_type: type[ResultT], **params: object
+    ) -> AsyncJob[ResultT]: ...
+
+    async def submit(
+        self, task: str, items: Sequence[object], /, *, result_type: type[Result] | None = None, **params: object
+    ) -> AsyncJob[Result]:
+        """Send inputs as a background job, without waiting for the results.
+
+        The server has to run with ``--jobs-dir``. It computes the job while
+        it has nothing more urgent to do, and keeps it over a restart.
+
+        Parameters
+        ----------
+        task : str
+            Task of the model, such as ``"ocr"``.
+        items : Sequence[object]
+            Inputs in the forms the method of the task accepts; for a task of
+            your own, those of ``infer``.
+        result_type : type[Result] | None
+            Class of each result. By default the one of the task's method.
+        **params : object
+            Parameters of the model.
+
+        Returns
+        -------
+        AsyncJob[Result]
+            The job; its ``wait`` returns the results.
+        """
+        inputs, kind = _job_inputs(task, items), result_type or _RESULT_TYPES.get(task, Result)
+        payload = await anyio.to_thread.run_sync(build_payload, inputs, params, True)
+        content = await self._request("POST", f"/v1/{quote(task, safe='')}", payload, is_repeatable=False)
+        return AsyncJob(content, kind, self._request, self._sleep)
+
+    @overload
+    async def job(self, job_id: str, /, *, result_type: None = None) -> AsyncJob[Result]: ...
+
+    @overload
+    async def job[ResultT: Result](self, job_id: str, /, *, result_type: type[ResultT]) -> AsyncJob[ResultT]: ...
+
+    async def job(self, job_id: str, /, *, result_type: type[Result] | None = None) -> AsyncJob[Result]:
+        """Find a background job again, for example after a restart of the program.
+
+        Parameters
+        ----------
+        job_id : str
+            Its ``id``.
+        result_type : type[Result] | None
+            Class of each result, such as ``OcrResult``. Without it, any
+            fields are accepted.
+
+        Returns
+        -------
+        AsyncJob[Result]
+            The job in its current state.
+        """
+        content = await self._request("GET", job_path(job_id))
+        return AsyncJob(content, result_type or Result, self._request, self._sleep)
+
     async def models(self) -> list[ModelInfo]:
         """List the models of the server; an anybatch server runs one.
 
@@ -938,7 +1144,7 @@ class AsyncClient(_BaseClient):
         list[ModelInfo]
             Name and task of each model.
         """
-        return parse_models(await self._request("GET", _MODELS_PATH, None))
+        return parse_models(await self._request("GET", _MODELS_PATH))
 
     async def _run[ResultT: Result](
         self, task: str, inputs: Sequence[object], params: Mapping[str, object], result_type: type[ResultT]
@@ -970,7 +1176,9 @@ class AsyncClient(_BaseClient):
         content = await self._request("POST", f"/v1/{quote(task, safe='')}", payload)
         return parse_results(content, task, len(inputs), result_type)
 
-    async def _request(self, method: str, path: str, payload: Payload | None) -> bytes:
+    async def _request(
+        self, method: str, path: str, payload: Payload | None = None, *, is_repeatable: bool = True
+    ) -> bytes:
         """Send a request, repeating it after a passing error.
 
         Parameters
@@ -981,6 +1189,8 @@ class AsyncClient(_BaseClient):
             Path below the address of the server.
         payload : Payload | None
             Body, if there is one.
+        is_repeatable : bool
+            Whether the server may get the request twice.
 
         Returns
         -------
@@ -1004,9 +1214,9 @@ class AsyncClient(_BaseClient):
                     headers=payload.headers if payload else None,
                 )
             except httpx2.TransportError as exc:
-                delay = self._delay_after_error(attempt, exc)
+                delay = self._delay_after_error(attempt, exc, is_repeatable=is_repeatable)
             else:
-                if response.status_code == 200:
+                if response.status_code in (200, 202):
                     return response.content
                 status_delay = self._delay_after_response(attempt, response)
                 if status_delay is None:
@@ -1041,3 +1251,23 @@ class AsyncClient(_BaseClient):
             timeout=self._timeout,
             limits=httpx2.Limits(max_connections=None, max_keepalive_connections=100),
         )
+
+
+def _job_inputs(task: str, items: Sequence[object]) -> Sequence[object]:
+    """Read strings as paths where the method of the task does.
+
+    Parameters
+    ----------
+    task : str
+        Task of the model.
+    items : Sequence[object]
+        Inputs from the caller.
+
+    Returns
+    -------
+    Sequence[object]
+        Inputs for ``build_payload``.
+    """
+    # The overloads of submit() ask for files here; anything else makes Path
+    # raise a TypeError.
+    return as_files(cast(Sequence[FileInput], items)) if task in _FILE_TASKS else items

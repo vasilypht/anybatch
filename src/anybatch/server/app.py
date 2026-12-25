@@ -35,6 +35,7 @@ from anybatch.errors import (
 from anybatch.model import InputT, ParamsT
 from anybatch.server.auth import Authenticator
 from anybatch.server.jobs import Job, JobRunner, JobStore, JobStoreFullError, Pace, error_entry
+from anybatch.server.logs import exception_field
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.playground import add_playground
 from anybatch.server.requests import RESERVED_FIELDS, read_request
@@ -173,7 +174,8 @@ class _InferenceFirst(FastAPI):
         """
         if self.inference is not None and scope["type"] == "http" and scope["method"] == "POST":
             path, handler = self.inference
-            if scope["path"] == path:
+            # Mounted in another application, the path starts with the mount point.
+            if scope["path"].removeprefix(scope.get("root_path", "")) == path:
                 await handler(scope, receive, send)
                 return
         await super().__call__(scope, receive, send)
@@ -434,7 +436,7 @@ def create_app(
         if client is not None:
             fields["client"] = client
         if status == 500:
-            _logger.error("request_failed", exc_info=failure, **fields)
+            _logger.error("request_failed", **exception_field(failure), **fields)
         elif status in (429, 503, 504):
             _logger.warning("request_finished", error=type(failure).__name__, **fields)
         else:

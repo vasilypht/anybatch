@@ -107,6 +107,28 @@ def configure_logging(level: LogLevel, log_format: LogFormat) -> None:
     logging.captureWarnings(True)
 
 
+def exception_field(error: BaseException | None) -> dict[str, object]:
+    """Choose how to attach an exception to a log line.
+
+    An application run by another server may not have configured structlog. Its
+    default output prints messages and local variables: the inputs of clients.
+
+    Parameters
+    ----------
+    error : BaseException | None
+        Exception to log.
+
+    Returns
+    -------
+    dict[str, object]
+        ``exc_info`` for the configured output to render, otherwise
+        ``exception`` with the types and the stack as text.
+    """
+    if error is None or structlog.is_configured():
+        return {"exc_info": error}
+    return {"exception": format_exception(error, with_messages=False)}
+
+
 def format_exception(error: BaseException, *, with_messages: bool) -> str:
     """Render an exception and its causes.
 
