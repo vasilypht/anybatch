@@ -11,7 +11,7 @@ Before opening a server to a network:
 - Put a proxy with TLS in front of it. The server speaks plain HTTP and listens on `127.0.0.1` by
   default.
 - Set [API keys](#api-keys). Without them the API is open.
-- Keep `/health`, `/metrics`, and `/docs` internal. Keys protect only `/v1`.
+- Keep `/health`, `/metrics`, `/docs`, and `/playground` internal. Keys protect only `/v1`.
 - Serve only model files you trust. A model file is code.
 
 ## Options
@@ -31,12 +31,14 @@ Before opening a server to a network:
 | `--max-decoded` | 64, or two full batches if that is more | Decoded images in memory; the others wait compressed |
 | `--max-body-mb` | 64 | Largest request |
 | `--cpu-workers` | number of cores | Threads for decoding, preprocessing, and postprocessing |
+| `--no-playground` | | Turns off the page at `/playground` |
 | `--log-level` | `info` | `debug`, `info`, `warning`, or `error` |
 | `--log-format` | `json` | `json`, or `console` for people |
 | `--access-log-sample` | 0.01 | Share of successful requests to log |
 | `--slow-request-ms` | 1000 | Requests at least this slow are always logged |
 
-Every other option goes to the model: `--weights best.pt` is the argument `weights` of a
+The options `--jobs-…` are described in [Background jobs](background-jobs.md#options). Every other
+option goes to the model: `--weights best.pt` is the argument `weights` of a
 [preset](presets.md) or of [your class](writing-models.md#options). How to choose the limits is
 described in [Batching and tuning](batching.md#tuning).
 
@@ -125,6 +127,8 @@ Logs go to stdout, one JSON object per line:
 | `model_loaded` | The server is about to accept requests; has the stages and the loading time |
 | `request_finished` | A finished request. Failed and slow ones are always logged, others are sampled |
 | `request_failed` | The model failed (500); `exception` has the stack |
+| `job_finished` | A background job reached its end; has its status and the number of failed inputs |
+| `job_input_failed` | The model failed on an input of a job |
 | `batch_split` | A batch failed and is retried in halves to find the input at fault |
 | `batch_finished` | Every batch, only at the level `debug` |
 | `drain_timeout` | Requests were still unfinished when the time to stop ran out |
@@ -132,7 +136,8 @@ Logs go to stdout, one JSON object per line:
 
 `client` is the name from the key file, or `shared` for `--api-key`.
 
-Inputs, results, and keys are never logged. Messages of exceptions may quote an input, so they
+Inputs, results, and keys are never logged. [Background jobs](background-jobs.md#storage) keep inputs
+and results on disk for a while. Messages of exceptions may quote an input, so they
 appear only with `--log-level debug`; the types and the stack are always there. `print` and the
 logs of your own model are up to you.
 
@@ -143,11 +148,12 @@ logs of your own model are up to you.
 | Metric | Type | |
 |---|---|---|
 | `anybatch:requests_total` | counter, by `status` | Finished requests |
-| `anybatch:inputs_total` | counter | Inputs of successful requests |
+| `anybatch:inputs_total` | counter | Inputs with a result, those of background jobs included |
 | `anybatch:request_duration_seconds` | histogram | Total time of a request |
 | `anybatch:decode_seconds` | histogram | Decoding time of a request |
 | `anybatch:requests_waiting` | gauge | Requests none of whose items has reached the model |
 | `anybatch:requests_running` | gauge | Requests that have reached the model |
+| `anybatch:jobs_unfinished` | gauge | Background jobs that are queued or in progress |
 | `anybatch:queue_seconds` | histogram, by `stage` | Wait of an item for its batch |
 | `anybatch:infer_seconds` | histogram, by `stage` | Run time of a batch |
 | `anybatch:batch_size` | histogram, by `stage` | Items in a batch |

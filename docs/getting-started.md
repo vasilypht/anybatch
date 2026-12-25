@@ -16,8 +16,7 @@ pip install "anybatch[yolo] @ git+https://github.com/vasilypht/anybatch"
 ```
 
 The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `sklearn`, and `onnx`. Combine them with
-commas:
-`anybatch[yolo,sklearn]`.
+commas: `anybatch[yolo,sklearn]`.
 
 To work on anybatch itself or run the examples, clone the repository and use
 [uv](https://docs.astral.sh/uv/). Commands then start with `uv run`:
@@ -82,8 +81,13 @@ with Client("http://localhost:8000") as client:
         print(detection.label, detection.score, detection.box)
 ```
 
-Open <http://localhost:8000/docs> to see the parameters of the served model and try them in the
-browser.
+## Try it in the browser
+
+Open <http://localhost:8000/playground>, choose or paste an image, and move the thresholds. The page
+draws boxes, masks, and text on the image and shows the JSON and the `curl` command behind it. It
+works for [your own models](writing-models.md) too: items with a `box` or a `polygon` are drawn.
+
+<http://localhost:8000/docs> describes all endpoints and the parameters of the served model.
 
 ## Try it without weights
 

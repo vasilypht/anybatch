@@ -137,7 +137,8 @@ curl localhost:8000/v1/classify -H "Content-Type: application/json" \
 ```
 
 `ab.Params` is a pydantic model: use `pydantic.Field` for limits and descriptions, which appear in
-`/docs`. Unknown parameters are rejected. The names `model`, `input`, and `file` are reserved.
+`/docs`. Unknown parameters are rejected. The names `model`, `input`, `file`, and
+`background` are reserved.
 
 ## Several stages
 
