@@ -37,7 +37,8 @@ jobs:
           done
 
       - name: Test
-        run: uv run --locked pytest
+        # The tests of tracing need the packages of its extra.
+        run: uv run --locked --extra otel pytest
 
       - name: Build
         run: uv build --all-packages --out-dir dist
