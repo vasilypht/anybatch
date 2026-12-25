@@ -75,13 +75,14 @@ Implemented:
   several requests in a batch.
 - `ultralytics` (AGPL-3.0) is an optional extra, never a core dependency.
 - Model files are trusted input from the operator. The API never loads models.
+- The Python client is a separate package, `client/` (`anybatch-client`), that imports nothing
+  from `anybatch`: applications that call a server must not install one.
 
 Agreed for the parts that are not written yet:
 
 - The engine will also run in a subprocess (`--engine process`; the thread stays the default).
   Both wrap the same engine code and pass the same tests; `bench` results decide the default.
 - Image URLs in `input` will be off by default and need a domain allowlist, to prevent SSRF.
-- A Python client library, as a convenience over the HTTP API, which stays usable on its own.
 
 ## Ask before changing
 

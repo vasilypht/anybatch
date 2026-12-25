@@ -7,6 +7,7 @@ list can be a single input: ``[5.1, 3.5]`` is one row of a table.
 
 import time
 from collections.abc import Mapping, Sequence
+from os import PathLike
 from types import TracebackType
 from typing import Self, Unpack, overload
 from urllib.parse import quote
@@ -885,8 +886,12 @@ class AsyncClient(_BaseClient):
         list[ResultT]
             One result for each input, in order.
         """
-        # Reading large files would stall the event loop.
-        payload = await anyio.to_thread.run_sync(build_payload, inputs, params)
+        if any(isinstance(item, PathLike) for item in inputs):
+            # Reading files from a disk would stall the event loop.
+            payload = await anyio.to_thread.run_sync(build_payload, inputs, params)
+        else:
+            # The switch to a thread costs more than encoding a row.
+            payload = build_payload(inputs, params)
         content = await self._request("POST", f"/v1/{quote(task, safe='')}", payload)
         return parse_results(content, task, len(inputs), result_type)
 
