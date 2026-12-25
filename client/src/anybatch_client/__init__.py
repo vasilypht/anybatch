@@ -17,6 +17,7 @@ from anybatch_client.errors import (
     PermissionDeniedError,
     ServerError,
 )
+from anybatch_client.jobs import AsyncJob, InputFailure, Job, JobOutcome, JobProgress
 from anybatch_client.params import ClassifyParams, DetectParams, OcrParams, SegmentParams
 from anybatch_client.results import (
     ClassifyResult,
@@ -42,6 +43,7 @@ __all__ = [
     "APIStatusError",
     "APITimeoutError",
     "AsyncClient",
+    "AsyncJob",
     "AuthenticationError",
     "BadRequestError",
     "ClassScore",
@@ -52,7 +54,11 @@ __all__ = [
     "DetectParams",
     "DetectResult",
     "Detection",
+    "InputFailure",
     "InvalidResponseError",
+    "Job",
+    "JobOutcome",
+    "JobProgress",
     "ModelInfo",
     "NotFoundError",
     "OcrLine",

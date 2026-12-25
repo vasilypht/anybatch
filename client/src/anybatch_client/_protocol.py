@@ -17,7 +17,7 @@ from anybatch_client.errors import APIStatusError, status_error
 type FileInput = str | PathLike[str] | bytes
 """A file: its path, or its content."""
 
-_RESERVED_PARAMS = frozenset({"model", "input", "file"})
+_RESERVED_PARAMS = frozenset({"model", "input", "file", "background"})
 _RETRIED_STATUSES = frozenset({429, 503})
 _FIRST_DELAY_SECONDS = 0.5
 _LONGEST_DELAY_SECONDS = 30.0
@@ -121,7 +121,7 @@ def as_files(inputs: Sequence[FileInput]) -> list[Path | bytes]:
     return [item if isinstance(item, bytes) else Path(item) for item in inputs]
 
 
-def build_payload(inputs: Sequence[object], params: Mapping[str, object]) -> Payload:
+def build_payload(inputs: Sequence[object], params: Mapping[str, object], is_background: bool = False) -> Payload:
     """Encode a request; reads the files, so it blocks.
 
     Parameters
@@ -131,6 +131,8 @@ def build_payload(inputs: Sequence[object], params: Mapping[str, object]) -> Pay
         NumPy arrays included.
     params : Mapping[str, object]
         Parameters of the model; ``None`` stands for the server's default.
+    is_background : bool
+        Whether to ask for a background job.
 
     Returns
     -------
@@ -159,6 +161,8 @@ def build_payload(inputs: Sequence[object], params: Mapping[str, object]) -> Pay
     if reserved:
         raise ValueError(f"The API reserves these names, so they cannot be parameters: {sorted(reserved)}.")
     given = {name: value for name, value in params.items() if value is not None}
+    if is_background:
+        given["background"] = True
     # The name of a file is not sent: the server does not need it, and it may
     # say something about the user.
     files = [("file", ("file", content)) for content in map(_read_file, inputs) if content is not None]

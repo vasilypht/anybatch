@@ -55,6 +55,29 @@ result.response.usage.inputs
 result.response.timings.queue_ms
 ```
 
+## Background jobs
+
+For a pile of files nobody waits for. The server has to run with `--jobs-dir`:
+
+```python
+job = client.submit("ocr", ["page1.png", "page2.png"], min_score=0.5)
+outcome = job.wait()  # or wait(timeout=60)
+
+outcome.results  # one OcrResult per input, None where it failed
+outcome.errors  # {1: InputFailure(message="The input is not a readable image.", code=400)}
+```
+
+`job.id` is enough to find the job later, even from another program:
+
+```python
+job = client.job("ocr-5f0c...", result_type=OcrResult)
+job.status, job.progress.completed
+job.cancel()
+```
+
+One request is limited to 64 MB by default, so split a large archive into several jobs. If the
+connection breaks while a job is being sent, it is not repeated: the server may have accepted it.
+
 ## Async
 
 `AsyncClient` has the same methods. Requests sent at the same time share batches on the server:
