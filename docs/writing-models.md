@@ -287,6 +287,8 @@ site.mount("/ocr", app)  # POST /ocr/v1/ocr
 The lifespan loads the model. A mounted application does not get it by itself, and without it
 requests are answered with 503.
 
+Keep one worker process per GPU: each worker of the ASGI server loads its own copy of the model.
+
 Arguments have the names of the [options](production.md#options) with underscores, such as
 `max_pending=512` or `max_batch_size={"recognize": 64}`. They are defaults: YAML and variables
 [override them](production.md#configuration). `create_app` does not take the host, the port, and the

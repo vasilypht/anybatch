@@ -1,32 +1,96 @@
-"""Draw the README banner, ``docs/images/banner.png``.
+"""Draw the README banners, ``docs/images/banner.png`` and ``banner-dark.png``.
 
 An SVG composed here and rendered to 2560x1280, which is also GitHub's size
-for a repository's social preview. The card shows how lines of three pages
-share batches; it is a diagram, not a measurement. Replace it with benchmark
-results once there are any.
+for a repository's social preview. The colors are those of the playground, so
+that the page and the README look like one product. The picture shows how lines
+of three pages share one batch; it is a diagram, not a measurement.
+
+GitHub shows the banner about 830 pixels wide, a third of its size: text
+smaller than 36 pixels here is not readable there.
 
 Needs ``rsvg-convert`` (librsvg2-bin on Debian) and the Inter font::
 
-    uv run --with pillow python tools/readme_banner.py
+    uv run python tools/readme_banner.py
 """
 
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "docs" / "images" / "banner.png"
+IMAGES = ROOT / "docs" / "images"
 
 WIDTH, HEIGHT = 2560, 1280
-INK, MUTED, LINE, PANEL = "#14171c", "#5b6472", "#e3e6eb", "#f5f7fb"
-ACCENT = "#1f4ed8"
-# One color per request, so its items can be followed through the batches.
-REQUESTS = {"A": "#1f4ed8", "B": "#eb6834", "C": "#17a673"}
 LINES_PER_REQUEST = {"A": 5, "B": 2, "C": 3}
+COMMANDS = [
+    ("yolo11n.pt", "/v1/detect"),
+    ("paddleocr", "/v1/ocr"),
+    ("model.joblib", "/v1/classify"),
+    ("my_model.py", "/v1/anything"),
+]
 SANS = "Inter, sans-serif"
 MONO = "'DejaVu Sans Mono', monospace"
+
+
+@dataclass(frozen=True)
+class Theme:
+    """Colors of one banner, taken from the playground's ``app.css``.
+
+    Parameters
+    ----------
+    frame : str
+        Background of the picture.
+    panel : str
+        Background of the card.
+    ink : str
+        Main text.
+    muted : str
+        Secondary text.
+    line : str
+        Hairlines and borders.
+    accent : str
+        The logo.
+    on_accent : str
+        What is drawn on the logo and on the lines of the batch.
+    requests : dict[str, str]
+        One color per request, so its lines can be followed into the batch.
+    """
+
+    frame: str
+    panel: str
+    ink: str
+    muted: str
+    line: str
+    accent: str
+    on_accent: str
+    requests: dict[str, str]
+
+
+THEMES = {
+    "banner.png": Theme(
+        frame="#f5f5f4",
+        panel="#ffffff",
+        ink="#1b1b1d",
+        muted="#67676d",
+        line="#e4e4e2",
+        accent="#1f4ed8",
+        on_accent="#ffffff",
+        requests={"A": "#1f4ed8", "B": "#d9541e", "C": "#12875d"},
+    ),
+    "banner-dark.png": Theme(
+        frame="#0d0d0f",
+        panel="#151517",
+        ink="#e7e7ea",
+        muted="#97979f",
+        line="#28282c",
+        accent="#86a5ff",
+        on_accent="#0d1220",
+        requests={"A": "#86a5ff", "B": "#ff9a6b", "C": "#5fd0a3"},
+    ),
+}
 
 
 def text(x: float, y: float, content: str, size: float, style: str = "") -> str:
@@ -79,29 +143,7 @@ def box(x: float, y: float, width: float, height: float, radius: float, style: s
     return f'<rect x="{x:.1f}" y="{y:.1f}" width="{width:.1f}" height="{height:.1f}" rx="{radius}" {style}/>'
 
 
-def label_width(label: str, size: int) -> float:
-    """Measure a label in Inter Medium, so that its pill fits.
-
-    Parameters
-    ----------
-    label : str
-        Text of the pill.
-    size : int
-        Font size in pixels.
-
-    Returns
-    -------
-    float
-        Width in pixels.
-    """
-    from PIL import ImageFont  # pyright: ignore[reportMissingImports] - provided by `uv run --with pillow`
-
-    command = ["fc-match", "-f", "%{file}", "Inter:medium"]
-    font_file = subprocess.run(command, capture_output=True, text=True, check=True).stdout
-    return float(ImageFont.truetype(font_file, size).getlength(label))
-
-
-def icon(x: float, y: float, size: float) -> str:
+def icon(x: float, y: float, size: float, theme: Theme) -> str:
     """Draw the logo: three separate items entering one batch.
 
     Parameters
@@ -112,36 +154,41 @@ def icon(x: float, y: float, size: float) -> str:
         Top edge.
     size : float
         Side of the tile.
+    theme : Theme
+        Colors.
 
     Returns
     -------
     str
         SVG markup.
     """
-    parts = [box(x, y, size, size, size * 0.24, 'fill="url(#tile)"')]
+    color = theme.on_accent
+    parts = [box(x, y, size, size, size * 0.24, f'fill="{theme.accent}"')]
     right = x + size * 0.60
     for row in (0.27, 0.50, 0.73):
         cy = y + size * row
         parts.append(
-            f'<path d="M {x + size * 0.24:.1f} {cy:.1f} H {right:.1f}" stroke="#fff" stroke-opacity="0.75" '
+            f'<path d="M {x + size * 0.24:.1f} {cy:.1f} H {right:.1f}" stroke="{color}" stroke-opacity="0.75" '
             + f'stroke-width="{size * 0.05:.1f}"/>'
         )
-        parts.append(f'<circle cx="{x + size * 0.24:.1f}" cy="{cy:.1f}" r="{size * 0.075:.1f}" fill="#fff"/>')
-    parts.append(box(right, y + size * 0.18, size * 0.2, size * 0.64, size * 0.07, 'fill="#fff"'))
+        parts.append(f'<circle cx="{x + size * 0.24:.1f}" cy="{cy:.1f}" r="{size * 0.075:.1f}" fill="{color}"/>')
+    parts.append(box(right, y + size * 0.18, size * 0.2, size * 0.64, size * 0.07, f'fill="{color}"'))
     return "".join(parts)
 
 
-def pills(x: float, y: float, rows: list[list[str]]) -> str:
-    """Draw rows of labels with a dot.
+def commands(x: float, y: float, width: float, theme: Theme) -> str:
+    """Draw what one can serve, with the endpoint each command gives.
 
     Parameters
     ----------
     x : float
-        Left edge of every row.
+        Left edge.
     y : float
-        Top of the first row.
-    rows : list[list[str]]
-        Labels by row.
+        Baseline of the first command.
+    width : float
+        Distance to the right edge of the endpoints.
+    theme : Theme
+        Colors.
 
     Returns
     -------
@@ -149,37 +196,42 @@ def pills(x: float, y: float, rows: list[list[str]]) -> str:
         SVG markup.
     """
     parts: list[str] = []
-    for index, labels in enumerate(rows):
-        left, top = x, y + index * 118
-        for label in labels:
-            width = label_width(label, 38) + 114
-            parts.append(box(left, top, width, 92, 46, f'fill="#fff" stroke="{LINE}" stroke-width="2.5"'))
-            parts.append(f'<circle cx="{left + 42:.1f}" cy="{top + 46:.1f}" r="9" fill="{ACCENT}"/>')
-            parts.append(text(left + 70, top + 60, escape(label), 38, f'fill="{INK}" font-weight="500"'))
-            left += width + 28
+    for index, (model, endpoint) in enumerate(COMMANDS):
+        baseline = y + index * 84
+        parts.append(
+            f'<path d="M {x} {baseline - 54} h {width}" stroke="{theme.line}" stroke-width="2.5"/>'
+            + text(
+                x,
+                baseline,
+                f'<tspan fill="{theme.muted}">anybatch serve</tspan> <tspan font-weight="700">{escape(model)}</tspan>',
+                37,
+                f'fill="{theme.ink}" font-family="{MONO}"',
+            )
+            + text(
+                x + width,
+                baseline,
+                escape(endpoint),
+                37,
+                f'fill="{theme.muted}" font-family="{MONO}" text-anchor="end"',
+            )
+        )
     return "".join(parts)
 
 
-def mixed_lines() -> list[str]:
+def mixed_lines() -> list[tuple[str, int]]:
     """Order the lines the way the batcher does: requests take turns.
 
     Returns
     -------
-    list[str]
-        Request name of each line in the recognition batch.
+    list[tuple[str, int]]
+        Request name and the number of the line in it, by place in the batch.
     """
-    left = dict(LINES_PER_REQUEST)
-    order: list[str] = []
-    while any(left.values()):
-        for name in left:
-            if left[name]:
-                left[name] -= 1
-                order.append(name)
-    return order
+    longest = max(LINES_PER_REQUEST.values())
+    return [(name, line) for line in range(longest) for name, count in LINES_PER_REQUEST.items() if line < count]
 
 
-def card(x: float, y: float, width: float, height: float) -> str:
-    """Draw the diagram: pages, a detection batch, a recognition batch.
+def card(x: float, y: float, width: float, height: float, theme: Theme) -> str:
+    """Draw the diagram: lines of three pages on the left, one batch on the right.
 
     Parameters
     ----------
@@ -191,122 +243,98 @@ def card(x: float, y: float, width: float, height: float) -> str:
         Width of the card.
     height : float
         Height of the card.
+    theme : Theme
+        Colors.
 
     Returns
     -------
     str
         SVG markup.
     """
-    parts = [box(x, y, width, height, 40, f'fill="#fff" stroke="{LINE}" stroke-width="2" filter="url(#shadow)"')]
-    middle = x + width / 2
-    left, inner = x + 60, width - 120
+    parts = [box(x, y, width, height, 28, f'fill="{theme.panel}" stroke="{theme.line}" stroke-width="2.5"')]
+    left, right = x + 56, x + width - 56
+    top, bottom = y + 136, y + height - 56
+    page_width, batch_width = 360, 330
+    batch_left = right - batch_width
+    title = f'fill="{theme.ink}" font-weight="600"'
+    parts.append(text(left, y + 88, "3 requests", 42, title))
+    parts.append(text(batch_left, y + 88, "1 batch", 42, title))
 
-    def arrow(top: float) -> None:
-        """Draw a short arrow down the middle of the card.
-
-        Parameters
-        ----------
-        top : float
-            Where it starts.
-        """
-        parts.append(f'<path d="M {middle} {top} v 44" stroke="{MUTED}" stroke-width="5" stroke-linecap="round"/>')
-        parts.append(
-            f'<path d="M {middle - 14} {top + 32} l 14 16 l 14 -16" fill="none" stroke="{MUTED}" '
-            + 'stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>'
-        )
-
-    def stage(top: float, panel_height: float, name: str, note: str) -> None:
-        """Draw the panel of a stage with its name and batch size.
-
-        Parameters
-        ----------
-        top : float
-            Top edge.
-        panel_height : float
-            Height of the panel.
-        name : str
-            Method name.
-        note : str
-            Batch size.
-        """
-        parts.append(box(left, top, inner, panel_height, 28, f'fill="{PANEL}" stroke="{LINE}" stroke-width="2"'))
-        parts.append(text(left + 36, top + 60, name, 34, f'fill="{INK}" font-weight="600" font-family="{MONO}"'))
-        parts.append(text(left + inner - 36, top + 60, note, 30, f'fill="{MUTED}" text-anchor="end"'))
-
-    # Requests: a page each, with as many lines as it has.
-    parts.append(text(left, y + 78, "3 requests at once", 34, f'fill="{INK}" font-weight="600"'))
-    page_width, gap = 280, (inner - 3 * 280) / 2
-    for index, (name, color) in enumerate(REQUESTS.items()):
-        px, py = left + index * (page_width + gap), y + 112
-        parts.append(box(px, py, page_width, 170, 20, f'fill="{color}" fill-opacity="0.10" stroke="{color}"'))
-        parts.append(text(px + 28, py + 102, name, 50, f'fill="{color}" font-weight="700"'))
-        for line in range(LINES_PER_REQUEST[name]):
-            parts.append(box(px + 90, py + 26 + line * 26, 150 - 22 * (line % 3), 13, 6.5, f'fill="{color}"'))
-    arrow(y + 304)
-
-    stage(y + 374, 190, "detect()", "1 batch of 3 pages")
-    for index, (name, color) in enumerate(REQUESTS.items()):
-        px = middle - 162 + index * 114
-        parts.append(box(px, y + 458, 96, 82, 16, f'fill="{color}"'))
-        parts.append(text(px + 48, y + 513, name, 40, 'fill="#fff" font-weight="700" text-anchor="middle"'))
-    arrow(y + 582)
-
+    # Pages are as high as their text, so that all lines have one spacing.
     order = mixed_lines()
-    stage(y + 652, 318, "recognize()", f"1 batch of {len(order)} lines")
-    columns = 2
-    line_width = (inner - 72 - 28) / columns
-    for index, name in enumerate(order):
-        px = left + 36 + (index % columns) * (line_width + 28)
-        py = y + 742 + (index // columns) * 43
-        parts.append(box(px, py, line_width, 31, 10, f'fill="{REQUESTS[name]}"'))
-        parts.append(text(px + 16, py + 23, name, 22, 'fill="#fff" font-weight="700"'))
-    return "".join(parts)
+    gap, padding = 28, 34
+    pitch = (bottom - top - 2 * gap - 6 * padding) / len(order)
+    starts: dict[tuple[str, int], float] = {}
+    page_top = top
+    for name, count in LINES_PER_REQUEST.items():
+        color, page_height = theme.requests[name], count * pitch + 2 * padding
+        parts.append(
+            box(left, page_top, page_width, page_height, 18, f'fill="{color}" fill-opacity="0.09" stroke="none"')
+        )
+        parts.append(text(left + 34, page_top + page_height / 2 + 20, name, 56, f'fill="{color}" font-weight="700"'))
+        for line in range(count):
+            center = page_top + padding + (line + 0.5) * pitch
+            starts[name, line] = center
+            line_width = (230, 180, 210)[line % 3]
+            parts.append(box(left + 100, center - 9, line_width, 18, 9, f'fill="{color}"'))
+        page_top += page_height + gap
+
+    slot = (bottom - top) / len(order)
+    curves, slots = [], []
+    for index, (name, line) in enumerate(order):
+        color, center = theme.requests[name], top + (index + 0.5) * slot
+        begin, middle = left + page_width, (left + page_width + batch_left) / 2
+        curves.append(
+            f'<path d="M {begin} {starts[name, line]:.1f} C {middle} {starts[name, line]:.1f} {middle} {center:.1f} '
+            + f'{batch_left} {center:.1f}" fill="none" stroke="{color}" stroke-width="5" stroke-opacity="0.55"/>'
+        )
+        slots.append(box(batch_left, center - slot / 2 + 5, batch_width, slot - 10, 14, f'fill="{color}"'))
+        slots.append(text(batch_left + 28, center + 14, name, 38, f'fill="{theme.on_accent}" font-weight="700"'))
+    return "".join([*parts, *curves, *slots])
 
 
-def banner() -> str:
+def banner(theme: Theme) -> str:
     """Compose the whole picture.
+
+    Parameters
+    ----------
+    theme : Theme
+        Colors.
 
     Returns
     -------
     str
         An SVG document.
     """
-    accent = f'fill="{ACCENT}" font-weight="600"'
-    tagline = [
-        f"<tspan {accent}>Async dynamic batching</tspan> for",
-        f"<tspan {accent}>models that are not LLMs</tspan>:",
-        "OCR, YOLO, classifiers, classic ML,",
-        "and your own",
-    ]
+    tagline = ["Serve any model that", "is not an LLM, with", "batching built in"]
     body = [
-        '<defs><radialGradient id="glow" cx="0.85" cy="0.1" r="0.9"><stop offset="0" stop-color="#e6ecfb"/>',
-        '<stop offset="1" stop-color="#f5f6f9"/></radialGradient>',
-        '<linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b6cf0"/>',
-        '<stop offset="1" stop-color="#1a3fb0"/></linearGradient>',
-        '<filter id="shadow" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="18" ',
-        'stdDeviation="28" flood-color="#1f2a44" flood-opacity="0.10"/></filter></defs>',
-        f'<rect width="{WIDTH}" height="{HEIGHT}" fill="url(#glow)"/>',
-        icon(160, 236, 170),
-        text(372, 372, "anybatch", 150, f'fill="{INK}" font-weight="800" letter-spacing="-4"'),
-        *(text(160, 580 + index * 72, line, 54, 'fill="#2a3140"') for index, line in enumerate(tagline)),
-        pills(160, 880, [["Any runtime", "Multi-stage models"], ["Fair queues", "Typed Python API"]]),
-        card(1340, 130, 1080, 1020),
+        f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{theme.frame}"/>',
+        icon(96, 104, 128, theme),
+        text(256, 206, "anybatch", 112, f'fill="{theme.ink}" font-weight="700" letter-spacing="-3"'),
+        *(
+            text(96, 420 + index * 116, line, 104, f'fill="{theme.ink}" font-weight="600" letter-spacing="-3"')
+            for index, line in enumerate(tagline)
+        ),
+        text(96, 772, "OCR, YOLO, BERT, embeddings, classic ML", 46, f'fill="{theme.muted}"'),
+        commands(96, 920, 1104, theme),
+        card(1296, 88, 1176, 1104, theme),
     ]
     root = f'xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" font-family="{SANS}"'
     return f"<svg {root}>{''.join(body)}</svg>"
 
 
 def main() -> None:
-    """Render the banner into the repository."""
+    """Render the banners into the repository."""
     converter = shutil.which("rsvg-convert")
     if converter is None:
         raise SystemExit("rsvg-convert is missing; install librsvg2-bin (Debian) or librsvg (macOS).")
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    IMAGES.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
-        source = Path(folder) / "banner.svg"
-        _ = source.write_text(banner(), encoding="utf-8")
-        _ = subprocess.run([converter, "--format", "png", "--output", str(OUTPUT), str(source)], check=True)
-    print(OUTPUT.relative_to(ROOT))
+        for name, theme in THEMES.items():
+            source, output = Path(folder) / "banner.svg", IMAGES / name
+            _ = source.write_text(banner(theme), encoding="utf-8")
+            _ = subprocess.run([converter, "--format", "png", "--output", str(output), str(source)], check=True)
+            print(output.relative_to(ROOT))
 
 
 if __name__ == "__main__":
