@@ -188,7 +188,8 @@ p a { color: var(--accent); }
 .active .region { stroke-width: 4; }
 .active .mask { fill-opacity: calc(var(--mask-opacity) + 0.3); }
 .tag { position: absolute; padding: 0 5px; font-size: 12px; line-height: 18px; white-space: nowrap; color: #fff; background: var(--c); border-radius: 0 0 4px; pointer-events: none; }
-.no-labels .tag { display: none; }
+/* Not display: a hidden tag must keep its size, by which it is placed. */
+.no-labels .tag { visibility: hidden; }
 
 .details { display: flex; flex-direction: column; gap: 10px; padding: 4px 6px; }
 .details > button { margin: -4px -9px 0; align-self: start; }

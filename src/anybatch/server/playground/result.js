@@ -173,17 +173,24 @@ function buildPicture(entry, output, regions, pairs) {
       // Recognized text is in the list; over the image it would hide the image.
       if (item.label !== undefined) {
         const tag = make("span", { className: "tag" }, tagText(item));
-        const [x, y] = cornerOf(outline);
         tag.style.setProperty("--c", color);
-        tag.style.left = `${(x / width) * 100}%`;
-        tag.style.top = `${(y / height) * 100}%`;
-        tags.push(tag);
+        tags.push({ tag, outline });
       }
     });
     const masks = drawRunLengths(regions);
     if (masks !== null) picture.append(masks);
-    picture.append(drawing, ...tags);
+    picture.append(drawing, ...tags.map(({ tag }) => tag));
     zoomStage(stage);
+    // Tags keep their size while the picture changes its own, with the zoom or
+    // the window, so their places are found again. The first call is immediate.
+    new ResizeObserver(() => {
+      const scale = picture.clientWidth / width;
+      const sizes = tags.map(({ tag, outline }) => ({ outline, width: tag.offsetWidth, height: tag.offsetHeight }));
+      placeTags(sizes, scale, picture.clientWidth, picture.clientHeight).forEach(([x, y], position) => {
+        tags[position].tag.style.left = `${x}px`;
+        tags[position].tag.style.top = `${y}px`;
+      });
+    }).observe(picture);
   });
   addPanning(stage);
   return stage;
@@ -201,10 +208,47 @@ function sizeOf(image, output) {
 const pathOf = (outlines) =>
   outlines.map((points) => `M${points.map((point) => point.join(" ")).join("L")}Z`).join("");
 
-/** Find where the tag of an outline goes: its top left, inside the image. */
-function cornerOf(outline) {
-  const least = (axis) => Math.max(0, Math.min(...outline.map((point) => point[axis])));
-  return [least(0), least(1)];
+/**
+ * Find places for tags: inside the image, and not over each other.
+ *
+ * Each tag has its `width`, `height`, and the `outline` it belongs to, whose
+ * coordinates are multiplied by `scale`. Earlier tags choose first. A tag for
+ * which everything around its outline is taken covers another one.
+ */
+function placeTags(tags, scale, width, height) {
+  const placed = [];
+  return tags.map((tag) => {
+    const xs = tag.outline.map(([x]) => x * scale);
+    const ys = tag.outline.map(([, y]) => y * scale);
+    const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const inside = ([x, y]) => [
+      Math.max(0, Math.min(x, width - tag.width)),
+      Math.max(0, Math.min(y, height - tag.height)),
+    ];
+    const covers = ([x, y], [otherX, otherY, other]) =>
+      x < otherX + other.width && otherX < x + tag.width && y < otherY + other.height && otherY < y + tag.height;
+    const isFree = (place) => !placed.some((other) => covers(place, other));
+    // Just right of the tags in the way, while that is still at the outline.
+    const besides = placed
+      .filter((other) => covers(inside([left, top]), other))
+      .map(([x, , other]) => [x + other.width + 1, top])
+      .filter(([x]) => x < right);
+    // The usual place first, then others that still touch the outline.
+    const places = [
+      [left, top],
+      ...besides,
+      [left, top - tag.height],
+      [right - tag.width, top],
+      [right - tag.width, top - tag.height],
+      [left, bottom - tag.height],
+      [left, bottom],
+      [right - tag.width, bottom - tag.height],
+      [right - tag.width, bottom],
+    ].map(inside);
+    const place = places.find(isFree) ?? places[0];
+    placed.push([...place, tag]);
+    return place;
+  });
 }
 
 /** Paint COCO run-length masks, which go down the columns; null if there are none. */
@@ -258,14 +302,19 @@ export async function renderPng(entry, output) {
   }
   context.font = `${13 * unit}px system-ui, sans-serif`;
   context.textBaseline = "middle";
-  for (const { item, outline, color } of view.labels ? regions : []) {
-    if (item.label === undefined) continue;
-    const [x, y] = cornerOf(outline);
-    context.fillStyle = color;
-    context.fillRect(x, y, context.measureText(tagText(item)).width + 10 * unit, 20 * unit);
+  const tags = regions
+    .filter(({ item }) => view.labels && item.label !== undefined)
+    .map(({ item, outline, color }) => {
+      const text = tagText(item);
+      return { text, outline, color, width: context.measureText(text).width + 10 * unit, height: 20 * unit };
+    });
+  placeTags(tags, 1, width, height).forEach(([x, y], position) => {
+    const tag = tags[position];
+    context.fillStyle = tag.color;
+    context.fillRect(x, y, tag.width, tag.height);
     context.fillStyle = "#ffffff";
-    context.fillText(tagText(item), x + 5 * unit, y + 10 * unit);
-  }
+    context.fillText(tag.text, x + 5 * unit, y + tag.height / 2);
+  });
   return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
 }
 
