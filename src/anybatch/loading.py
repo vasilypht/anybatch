@@ -1,7 +1,7 @@
 """Find a model by name and create it from command-line options.
 
-A model is a preset, ``easyocr``; a file, ``yolo11n.pt`` or ``model.joblib``;
-or a class, ``path/to/file.py:ClassName`` or ``package.module:ClassName``.
+A model is a preset, ``easyocr``; a file or a folder with weights,
+``yolo11n.pt``, whose contents choose the preset; or a class, ``path/to/file.py:ClassName`` or ``package.module:ClassName``.
 The class may be left out when the module defines only one model. Importing a
 module or weights runs their code, so the name must come from the operator, never from a client.
 """
@@ -20,6 +20,7 @@ from typing import TypeGuard, Union, cast, get_args, get_origin, get_type_hints
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from anybatch.config import OPTION_PREFIX, Config, Given, explain
+from anybatch.detection import detect_model
 from anybatch.errors import AnyBatchError
 from anybatch.inputs import describe_problems
 from anybatch.model import InputT, Model, ParamsT
@@ -42,11 +43,18 @@ class ModelTarget:
         Default name in the API.
     options : Mapping[str, str]
         Options implied by the name, such as the weights.
+    preset : str | None
+        Preset chosen for a file or a folder; ``None`` if the operator named
+        the preset or the class.
+    reason : str | None
+        Why this preset was chosen.
     """
 
     factory: Callable[..., Model[object]]
     name: str
     options: Mapping[str, str] = field(default_factory=dict)
+    preset: str | None = None
+    reason: str | None = None
 
 
 def resolve_model(spec: str) -> ModelTarget:
@@ -55,9 +63,10 @@ def resolve_model(spec: str) -> ModelTarget:
     Parameters
     ----------
     spec : str
-        Name of a preset, a file with weights whose suffix names the preset,
-        such as ``.pt`` for ``yolo``, or a class
-        as :func:`find_model` takes it.
+        Name of a preset, which always wins; a file or a folder with weights,
+        whose contents choose the preset; a file that does not exist yet but
+        whose suffix names the preset, such as ``yolo11n.pt``, which
+        ultralytics downloads; or a class as :func:`find_model` takes it.
 
     Returns
     -------
@@ -67,13 +76,30 @@ def resolve_model(spec: str) -> ModelTarget:
     Raises
     ------
     AnyBatchError
-        If there is no such model, or the packages of the preset are missing.
+        If there is no such model, it is not clear which preset serves the
+        file, or the packages of the preset are missing.
     """
     if spec in PRESETS:
         return ModelTarget(PRESETS[spec].factory(), name=spec)
-    preset = PRESET_BY_SUFFIX.get(Path(spec).suffix)
+    path = Path(spec)
+    # A folder may also be a Python package with a model class.
+    is_folder = path.is_dir() and not (path / "__init__.py").is_file()
+    if is_folder or (path.is_file() and path.suffix != ".py"):
+        found = detect_model(path)
+        return ModelTarget(
+            PRESETS[found.preset].factory(),
+            # resolve(), because "." has no name.
+            name=path.resolve().name if is_folder else path.stem,
+            options={"weights": found.weights},
+            preset=found.preset,
+            reason=found.reason,
+        )
+    preset = PRESET_BY_SUFFIX.get(path.suffix)
     if preset is not None:
-        return ModelTarget(PRESETS[preset].factory(), name=Path(spec).stem, options={"weights": spec})
+        reason = f"the suffix is {path.suffix}"
+        return ModelTarget(
+            PRESETS[preset].factory(), name=path.stem, options={"weights": spec}, preset=preset, reason=reason
+        )
     cls = find_model(spec)
     return ModelTarget(cls, name=cls.__name__)
 
@@ -286,15 +312,20 @@ def _import_module(location: str) -> ModuleType:
         If it does not exist. Errors inside the module pass through.
     """
     if not location.endswith(".py"):
+        unknown = ModelLoadError(
+            f"No model {location!r}; give a file or a folder with weights, file.py:Class, package.module:Class, or a preset: {', '.join(PRESETS)}. "
+            + "For weights on Hugging Face, name the preset: anybatch serve transformers --weights user/model."
+        )
+        if location.startswith(".") or "/" in location:
+            # A path that does not exist; as a module, it would fail obscurely.
+            raise unknown
         # The current directory, as `python -m` does.
         sys.path.insert(0, str(Path.cwd()))
         try:
             return importlib.import_module(location)
         except ModuleNotFoundError as exc:
             if exc.name and (location == exc.name or location.startswith(f"{exc.name}.")):
-                raise ModelLoadError(
-                    f"No model {location!r}; give file.py:Class, package.module:Class, a .pt, .onnx, or .joblib file, or a preset: {', '.join(PRESETS)}."
-                ) from exc
+                raise unknown from exc
             raise
     path = Path(location).resolve()
     module_spec = importlib.util.spec_from_file_location(path.stem, path)

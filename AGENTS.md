@@ -32,6 +32,7 @@ service, one model per process.
 | `src/anybatch/server/processes.py`, `channel.py` | `--engine process`, `--api-server-count`: the processes and the calls between them. |
 | `src/anybatch/server/playground/` | The page at `/playground`: plain HTML, CSS, and JS, no build step. |
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
+| `src/anybatch/detection.py` | Choosing a preset by the contents of a file or a folder, without unpickling it. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `src/anybatch/bench.py` | Load generator behind `anybatch bench`. |
 | `src/anybatch/tune.py` | `anybatch tune`: tries options of the server and keeps the fastest. |

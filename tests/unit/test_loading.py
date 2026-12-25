@@ -1,11 +1,13 @@
 """Finding a model by name and creating it from command-line text."""
 
+import sys
 from pathlib import Path
 
 import pytest
 
 from anybatch import Model
 from anybatch.config import Given
+from anybatch.detection import UnknownModelError
 from anybatch.loading import ModelLoadError, create_model, find_model, resolve_model
 from anybatch.presets import PresetError
 
@@ -46,7 +48,10 @@ def test_ambiguous_or_wrong_class_lists_the_choices(model_file: Path) -> None:
         _ = find_model(f"{model_file}:Third")
 
 
-@pytest.mark.parametrize("spec", ["missing.py", "missing.py:Model", "no_such_package", "no_such.module:Model"])
+@pytest.mark.parametrize(
+    "spec",
+    ["missing.py", "missing.py:Model", "no_such_package", "no_such.module:Model", "./no-such-folder", "user/model"],
+)
 def test_missing_module_is_reported(spec: str) -> None:
     with pytest.raises(ModelLoadError):
         _ = find_model(spec)
@@ -87,6 +92,38 @@ def test_yolo_weights_are_served_under_their_own_name(monkeypatch: pytest.Monkey
     assert resolve_model("easyocr").factory == "easyocr"
     assert resolve_model("churn.joblib").factory == "sklearn"
     assert resolve_model("net.onnx").factory == "onnx"
+
+
+def test_file_or_folder_chooses_its_preset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("anybatch.presets.Preset.factory", lambda self: self.name)
+    folder = tmp_path / "my.bert"
+    folder.mkdir()
+    _ = (folder / "config.json").write_text('{"architectures": ["BertForTokenClassification"]}')
+    target = resolve_model(str(folder))
+    assert (target.factory, target.name, target.options) == ("transformers", "my.bert", {"weights": str(folder)})
+    assert (target.preset, target.reason) == ("transformers", "config.json names BertForTokenClassification")
+    monkeypatch.chdir(folder)
+    assert resolve_model(".").name == "my.bert"
+    _ = Path("best.pt").write_bytes(b"not a model")
+    with pytest.raises(UnknownModelError, match=r"best\.pt is in a format"):
+        _ = resolve_model("best.pt")
+
+
+def test_named_preset_wins_over_a_folder_with_its_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("anybatch.presets.Preset.factory", lambda self: self.name)
+    monkeypatch.chdir(tmp_path)
+    Path("embeddings").mkdir()
+    target = resolve_model("embeddings")
+    assert (target.factory, target.options, target.preset) == ("embeddings", {}, None)
+
+
+def test_package_with_a_model_is_still_imported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.path", [*sys.path])
+    package = Path("package_with_model")
+    package.mkdir()
+    _ = (package / "__init__.py").write_text(SOURCE)
+    assert resolve_model("package_with_model").name == "First"
 
 
 def test_missing_packages_of_a_preset_name_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:

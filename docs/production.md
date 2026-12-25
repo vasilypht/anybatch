@@ -130,6 +130,7 @@ Logs go to stdout, one JSON object per line:
 |---|---|
 | `settings_from_environment` | The `ANYBATCH_*` variables in use, by name |
 | `unknown_environment_variables` | Variables that look like settings but are none, such as typos |
+| `preset_chosen` | The model was given as a file or a folder; has the preset that was chosen and the reason |
 | `model_options_ignored` | `ab.serve` got a ready model, so its options from variables and YAML have no effect |
 | `model_loaded` | The server is about to accept requests; has the stages, their batch limits, and the loading time |
 | `server_started` | With `--engine process`: all API servers accept connections; has the address |
