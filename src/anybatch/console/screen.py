@@ -57,6 +57,17 @@ class LogStream(io.TextIOBase):
         return len(text)
 
     @override
+    def isatty(self) -> bool:
+        """Tell whether the current stream can show colors.
+
+        Returns
+        -------
+        bool
+            ``True`` for a terminal.
+        """
+        return sys.stderr.isatty()
+
+    @override
     def flush(self) -> None:
         """Flush the current stream."""
         _ = sys.stderr.flush()

@@ -92,7 +92,9 @@ def serve(
         float | None, typer.Option(min=0.001, help="Inputs of jobs started per minute, evenly. Default: no limit.")
     ] = None,
     log_level: Annotated[LogLevel, typer.Option(help="debug also logs every batch.")] = LogLevel.INFO,
-    log_format: Annotated[LogFormat, typer.Option(help="json or console.")] = LogFormat.JSON,
+    log_format: Annotated[
+        LogFormat, typer.Option(help="console for people, json for log collectors.")
+    ] = LogFormat.CONSOLE,
     access_log_sample: Annotated[float, typer.Option(min=0, max=1, help="Share of successful requests to log.")] = 0.01,
     slow_request_ms: Annotated[float, typer.Option(min=0, help="Always log requests this slow.")] = 1000,
     docs: Annotated[

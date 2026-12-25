@@ -30,7 +30,7 @@ class Sleeper(ab.Model):
         return seconds
 
 if __name__ == "__main__":
-    ab.serve(Sleeper(), port=0, api_server_count=2, access_log_sample=1.0)
+    ab.serve(Sleeper(), port=0, api_server_count=2, access_log_sample=1.0, log_format="json")
 """
 
 
@@ -134,6 +134,7 @@ def test_taken_port_is_reported_before_the_model_loads(tmp_path: Path) -> None:
     with socket.create_server(("127.0.0.1", 0)) as other:
         port = other.getsockname()[1]
         arguments = ["-m", "anybatch.cli", "serve", str(script), "--port", str(port), "--api-server-count", "2"]
+        arguments += ["--log-format", "json"]
         with run(*arguments) as process:
             output, _ = process.communicate(timeout=30)
     assert process.returncode == 1

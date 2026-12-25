@@ -103,9 +103,10 @@ ultralytics downloads the weights if they are missing. The server is ready once 
 `model_loaded` and `Uvicorn running on http://127.0.0.1:8000`.
 
 In a terminal, the server also shows its logo, version, and addresses. They go to stderr, and only if that
-is a terminal, so the logs on stdout stay JSON.
+is a terminal, so they never mix with the logs on stdout.
 
-Add `--log-format console` for logs that are easier to read in a terminal.
+Logs are written for people. Add `--log-format json` if a program collects them; see
+[Logs](production.md#logs).
 
 ## Send a request
 
