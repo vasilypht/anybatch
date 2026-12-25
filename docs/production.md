@@ -164,7 +164,7 @@ logs of your own model are up to you.
 | `anybatch:decode_seconds` | histogram | Decoding time of a request |
 | `anybatch:requests_waiting` | gauge | Requests none of whose items has reached the model |
 | `anybatch:requests_running` | gauge | Requests that have reached the model |
-| `anybatch:jobs_unfinished` | gauge | Background jobs that are queued or in progress |
+| `anybatch:jobs_unfinished` | gauge | Background jobs that are queued or in progress; with Redis, those of all servers |
 | `anybatch:queue_seconds` | histogram, by `stage` | Wait of an item for its batch |
 | `anybatch:infer_seconds` | histogram, by `stage` | Run time of a batch |
 | `anybatch:batch_size` | histogram, by `stage` | Items in a batch |
@@ -302,5 +302,7 @@ because nothing is shared: their throughput grows with the number of cores. Each
 queue, limits, and metrics. On a GPU they would divide the memory and form smaller batches. To use
 several GPUs, start one copy for each, for example with `--device cuda:1` for the presets that have
 this option.
+
+For [background jobs](background-jobs.md#several-servers), the copies can share a Redis.
 
 Sending several rows in one request helps more than either.

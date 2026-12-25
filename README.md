@@ -299,10 +299,10 @@ settings from YAML and variables, keys, logs, metrics, tracing, and several API 
 | ✅ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
 | ✅ | Background jobs that survive a restart, stored in SQLite; `submit` in the Python client |
+| ✅ | Background jobs in Redis, shared by several servers |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
 | ✅ | Playground: try the served model by hand in the browser |
 | ✅ | An engine in a process of its own, with one or several API servers: `--engine process`, `--api-server-count` |
-| ⏳ | Background jobs in Redis, shared by several servers |
 | ⏳ | Several GPUs |
 | ⏳ | Docker images for CPU and GPU |
 

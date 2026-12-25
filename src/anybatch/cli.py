@@ -78,6 +78,9 @@ def serve(
     jobs_dir: Annotated[
         Path | None, typer.Option(help="Accept background jobs and keep them in this directory.")
     ] = None,
+    jobs_redis_url: Annotated[
+        str | None, typer.Option(help="Instead of --jobs-dir: share the jobs with other servers in this Redis.")
+    ] = None,
     jobs_ttl_hours: Annotated[float, typer.Option(min=0, help="Hours to keep a finished job.")] = 24.0,
     jobs_max_mb: Annotated[int, typer.Option(min=1, help="Inputs of unfinished jobs, in MB; then 429.")] = 10240,
     jobs_concurrency: Annotated[

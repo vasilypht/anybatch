@@ -36,6 +36,10 @@ jobs:
             fi
           done
 
+      # Without it, the tests of background jobs in Redis are skipped.
+      - name: Install Redis
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends redis-server
+
       - name: Test
         # The tests of tracing need the packages of its extra.
         run: uv run --locked --extra otel pytest

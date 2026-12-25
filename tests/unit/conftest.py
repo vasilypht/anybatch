@@ -2,9 +2,15 @@
 
 import asyncio
 import selectors
+import shutil
+import subprocess
+import time
+from collections.abc import Generator
+from pathlib import Path
 from typing import cast, override
 
 import pytest
+import redis
 from server_modes import ServeHttp, api_servers, one_process
 
 
@@ -54,3 +60,25 @@ def virtual_time() -> tuple[str, dict[str, object]]:
 def serve_http(request: pytest.FixtureRequest) -> ServeHttp:
     """Serve a backend in process, in each of the ways the server can run."""
     return cast(ServeHttp, request.param)
+
+
+@pytest.fixture(scope="session")
+def redis_url(tmp_path_factory: pytest.TempPathFactory) -> Generator[str, None, None]:
+    """Run a real Redis that listens only on a socket file."""
+    program = shutil.which("redis-server") or shutil.which("valkey-server")
+    if program is None:
+        pytest.skip("Needs redis-server, for example from: apt install redis-server")
+    directory: Path = tmp_path_factory.mktemp("redis")
+    path = directory / "redis.sock"
+    options = ["--port", "0", "--unixsocket", str(path), "--dir", str(directory), "--save", ""]
+    with subprocess.Popen([program, *options], stdout=subprocess.DEVNULL) as process:
+        try:
+            deadline = time.monotonic() + 10
+            while not path.exists():
+                assert process.poll() is None and time.monotonic() < deadline, "Redis did not start."
+                time.sleep(0.01)
+            with redis.Redis.from_url(f"unix://{path}") as client:
+                assert client.ping()
+            yield f"unix://{path}"
+        finally:
+            process.terminate()

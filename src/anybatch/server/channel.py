@@ -32,7 +32,7 @@ from anybatch.errors import (
     OverloadedError,
     RequestTimeoutError,
 )
-from anybatch.server.jobs import JobStoreFullError
+from anybatch.server.jobs import JobStoreFullError, JobStoreUnavailableError
 from anybatch.server.logs import ReportedError, format_exception
 
 _HEADER_BYTES = 8
@@ -45,6 +45,7 @@ _KNOWN_ERRORS: tuple[type[Exception], ...] = (
     RequestTimeoutError,
     EngineStoppedError,
     JobStoreFullError,
+    JobStoreUnavailableError,
 )
 
 type Handler = Callable[..., Awaitable[object]]

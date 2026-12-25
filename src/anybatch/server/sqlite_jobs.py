@@ -91,6 +91,8 @@ class SqliteJobStore(JobStore):
         wrote it, or it has unfinished jobs for another model.
     """
 
+    poll_seconds: float | None = None
+
     def __init__(
         self,
         directory: Path,

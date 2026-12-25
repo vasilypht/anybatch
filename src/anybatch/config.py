@@ -101,6 +101,10 @@ class AppOptions(TypedDict, total=False):
     jobs_dir : str | PathLike[str]
         Accept background jobs and keep them in this directory, inputs of
         clients included.
+    jobs_redis_url : str
+        Instead of `jobs_dir`: keep background jobs in this Redis, for
+        example ``redis://localhost:6379/0``. All servers with the same model
+        name share them. Needs the extra ``redis``.
     jobs_ttl_hours : float
         How long to keep a finished job.
     jobs_max_mb : int
@@ -141,6 +145,7 @@ class AppOptions(TypedDict, total=False):
     max_body_mb: int
     cpu_workers: int
     jobs_dir: str | PathLike[str]
+    jobs_redis_url: str
     jobs_ttl_hours: float
     jobs_max_mb: int
     jobs_concurrency: int
@@ -221,6 +226,7 @@ class ServerConfig(BaseModel):
     max_body_mb: int = Field(default=64, ge=1)
     cpu_workers: int | None = Field(default=None, ge=1)
     jobs_dir: Path | None = None
+    jobs_redis_url: str | None = None
     jobs_ttl_hours: float = Field(default=24.0, ge=0)
     jobs_max_mb: int = Field(default=10240, ge=1)
     jobs_concurrency: int | None = Field(default=None, ge=1)
@@ -406,8 +412,9 @@ def read_file(path: Path) -> Source:
     Raises
     ------
     ConfigError
-        If it cannot be read, is not a mapping, or has an unknown key or an
-        API key: configuration files end up in repositories and images.
+        If it cannot be read, is not a mapping, or has an unknown key, an API
+        key, or a password: configuration files end up in repositories and
+        images.
     """
     import yaml
 
@@ -425,6 +432,8 @@ def read_file(path: Path) -> Source:
     stages = _mapping(values.pop("stages", None), f"stages in {path}")
     if "api_key" in values:
         raise ConfigError(f"{path}: api_key does not belong in a file; use ANYBATCH_API_KEY or api_keys_file.")
+    if "@" in str(values.get("jobs_redis_url")):
+        raise ConfigError(f"{path}: a password does not belong in a file; use ANYBATCH_JOBS_REDIS_URL.")
     known = [name for name in (*ServerConfig.model_fields, *_LIMITS) if name != "api_key"]
     unknown = [name for name in values if name not in known]
     if unknown:

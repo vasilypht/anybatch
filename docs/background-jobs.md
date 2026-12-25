@@ -10,6 +10,8 @@ They are off until the server has a directory for them:
 anybatch serve easyocr --langs ru,en --jobs-dir ./jobs
 ```
 
+Several servers can share their jobs [in Redis](#several-servers) instead.
+
 ## Create a job
 
 Add `background=true` to an [ordinary request](http-api.md#request), as a form field or a JSON key:
@@ -75,8 +77,9 @@ or foreign id is answered with 404.
 | Option | Default | |
 |---|---|---|
 | `--jobs-dir` | none | Directory for the jobs; turns them on |
+| `--jobs-redis-url` | none | Instead of `--jobs-dir`: keeps the jobs in [Redis](#several-servers) |
 | `--jobs-ttl-hours` | 24 | How long a finished job is kept |
-| `--jobs-max-mb` | 10240 | Inputs of unfinished jobs on disk; above that, new jobs get a 429 |
+| `--jobs-max-mb` | 10240 | Inputs of unfinished jobs; above that, new jobs get a 429 |
 | `--jobs-concurrency` | two full batches | Most inputs of jobs computed at a time |
 | `--jobs-rpm` | no limit | Most inputs of jobs started per minute, evenly |
 
@@ -97,12 +100,49 @@ batch of a job that is already running, and shares its own batch with jobs.
 
 ## Storage
 
-Jobs are in a SQLite file in `--jobs-dir`, readable only by the user of the server.
+Without Redis, jobs are in a SQLite file in `--jobs-dir`, readable only by the user of the server.
 
 - An input is deleted once it is computed, and a finished job with its results after
   `--jobs-ttl-hours`.
 - After a restart, unfinished jobs continue, and finished inputs are not repeated. An input during
   which the server stopped three times is given up with an error.
 - Give every server its own directory. Only the server that accepted a job knows it, so behind a load
-  balancer a client must reach the same server again.
+  balancer a client must reach the same server again, unless the jobs are in Redis.
 - In a container, put the directory on a volume.
+
+## Several servers
+
+With the jobs in Redis, every server works on all of them and answers for all of them, so they can
+stand behind a load balancer:
+
+```bash
+pip install 'anybatch[redis]'
+export ANYBATCH_JOBS_REDIS_URL=redis://:password@redis.internal:6379/0
+anybatch serve easyocr --langs ru,en
+```
+
+Use `rediss://` for TLS. Set the address as a variable when it has a password: a command line is
+visible to other users of the machine, and a YAML file with a password is refused.
+
+- **Which servers share jobs:** those with the same model name, `--served-model-name`. Start them
+  with the same model, options, and [API keys](production.md#api-keys). Servers of other models can
+  use the same Redis.
+- **A server crashes:** after 30 seconds the others take over what it was computing. An orderly stop
+  hands it over at once.
+- **Redis is away:** requests about jobs are answered with 503, and ordinary requests work as usual.
+  Computed results are kept and stored when it is back.
+- **Limits:** `--jobs-max-mb` applies to all servers together, `--jobs-concurrency` and `--jobs-rpm`
+  to each one. `anybatch:jobs_unfinished` counts the jobs of all servers, so do not add it up.
+
+Three settings of Redis matter:
+
+- **Memory.** Redis keeps the inputs in memory, unlike SQLite. Set `--jobs-max-mb` well below the
+  memory it has, with room for the results.
+- **`maxmemory-policy noeviction`**, the default. With an `allkeys-…` policy, a full Redis would
+  delete unfinished jobs; the server warns about it at the start.
+- **`appendonly yes`**, if jobs have to survive a crash of Redis. It then loses the last second at
+  most, and otherwise everything since the last snapshot.
+
+Redis Cluster is not supported. SQLite is a little faster on one machine: a LightGBM model computed
+3170 inputs of a job per second with it, and 2570 with Redis. For slower models there is no difference
+to notice.

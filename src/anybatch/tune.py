@@ -29,9 +29,9 @@ MIN_GAIN = 0.10
 
 _ROUNDS = 3
 _FULL_BATCH = 0.7
-# A running server may use the same directory for its jobs, and nobody wants
+# A running server may use the same storage for its jobs, and nobody wants
 # the traces of a load test among those of clients.
-_NOT_FOR_TRIALS = ("ANYBATCH_JOBS_DIR", "ANYBATCH_OTLP_TRACES_ENDPOINT")
+_NOT_FOR_TRIALS = ("ANYBATCH_JOBS_DIR", "ANYBATCH_JOBS_REDIS_URL", "ANYBATCH_OTLP_TRACES_ENDPOINT")
 # Above this share of a core the load generator is what is being measured.
 _GENERATOR_BUSY = 0.9
 

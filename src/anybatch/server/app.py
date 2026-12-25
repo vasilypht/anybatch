@@ -36,7 +36,7 @@ from anybatch.model import InputT, ParamsT
 from anybatch.server.auth import Authenticator
 from anybatch.server.backend import Backend, JobService, LocalBackend
 from anybatch.server.entries import encode_json
-from anybatch.server.jobs import Job, JobStore, JobStoreFullError
+from anybatch.server.jobs import Job, JobStore, JobStoreFullError, JobStoreUnavailableError
 from anybatch.server.logs import ReportedError, exception_field
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.playground import add_playground
@@ -280,6 +280,24 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
     )
     app.add_middleware(_BodyLimit, max_bytes=settings.max_body_bytes)
 
+    @app.exception_handler(JobStoreUnavailableError)
+    async def store_error(request: Request, exc: JobStoreUnavailableError) -> Response:
+        """Tell a client that asks about a job to try again.
+
+        Parameters
+        ----------
+        request : Request
+            Request that failed.
+        exc : JobStoreUnavailableError
+            Error of the store.
+
+        Returns
+        -------
+        Response
+            JSON error.
+        """
+        return _error_response(503, str(exc))
+
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> Response:
         """Give errors of the framework, such as 404, the common shape.
@@ -377,7 +395,9 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
                 raise HTTPException(404, f"Model {parsed.model!r} is not served here; use {settings.model_name!r}.")
             if parsed.is_background:
                 if jobs is None:
-                    raise HTTPException(400, "Background jobs are off; the server needs the option --jobs-dir.")
+                    raise HTTPException(
+                        400, "Background jobs are off; the server needs the option --jobs-dir or --jobs-redis-url."
+                    )
                 job = await jobs.submit(record.request_id, client, parsed.inputs, parsed.params)
                 response = _job_response(job, status=202)
                 _report(record, client, 202, inputs, time.monotonic() - began, None, span)
@@ -408,6 +428,9 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
         except JobStoreFullError as exc:
             failure = exc
             response = _error_response(429, str(exc))
+        except JobStoreUnavailableError as exc:
+            failure = exc
+            response = _error_response(503, str(exc))
         except ClientDisconnect:
             response = Response(status_code=_CLIENT_CLOSED)
         except Exception as exc:

@@ -57,7 +57,7 @@ result.response.timings.queue_ms
 
 ## Background jobs
 
-For a pile of files nobody waits for. The server has to run with `--jobs-dir`:
+For a pile of files nobody waits for. The server has to run with `--jobs-dir` or `--jobs-redis-url`:
 
 ```python
 job = client.submit("ocr", ["page1.png", "page2.png"], min_score=0.5)
