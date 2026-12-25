@@ -233,6 +233,13 @@ uv run anybatch bench photos/*.jpg --concurrency 1,8,32
 | model busy | Near 100%: the model is the bottleneck. Lower: it waits for the CPU or for clients |
 | CPU cores | What decoding and postprocessing cost the server |
 
+To let it find the fastest options for your model, machine, and inputs, use
+[`anybatch tune`](https://github.com/vasilypht/anybatch/blob/main/docs/batching.md#tuning):
+
+```bash
+uv run anybatch tune yolo11n.pt photos/*.jpg --clients 32
+```
+
 To compare a preset with the naive way, calling the library for each request, run this on a
 machine with a GPU:
 
@@ -584,6 +591,7 @@ key, one request after another, and hands them over.
 | ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, text embeddings, BERT for classification and NER, scikit-learn and boosting |
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
+| ✅ | `anybatch tune`: the fastest options for a model, found by measuring |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
 | ✅ | Background jobs that survive a restart, stored in SQLite; `submit` in the Python client |
 | ✅ | Python client library: typed results and async calls instead of raw HTTP |
@@ -607,7 +615,8 @@ src/anybatch/
   config.py     settings from code, YAML, variables, and the command line
   loading.py    model class and options from the command line
   bench.py      load generator
-  cli.py        anybatch serve, anybatch bench
+  tune.py       search for the fastest options
+  cli.py        anybatch serve, bench, and tune
   server/       HTTP API, its processes, background jobs, API keys, logs, metrics, the playground
   context.py    per-request timings
   errors.py     errors a caller can handle

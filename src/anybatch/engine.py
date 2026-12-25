@@ -281,6 +281,7 @@ class Engine(Generic[InputT, ParamsT]):
             model=type(self._model).__name__,
             task=self._model.task,
             stages=list(self._batchers),
+            max_batch_size={name: self._config(name).max_batch_size for name in self._batchers},
             load_seconds=round(loop.time() - started_at, 3),
         )
 

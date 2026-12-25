@@ -34,6 +34,7 @@ service, one model per process.
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `src/anybatch/bench.py` | Load generator behind `anybatch bench`. |
+| `src/anybatch/tune.py` | `anybatch tune`: tries options of the server and keeps the fastest. |
 | `client/` | The package `anybatch-client`: `Client`, `AsyncClient`, typed results. Imports nothing from `anybatch`. |
 | `docs/` | Documentation for users, one page per topic; `docs/README.md` is the index. |
 | `benchmarks/` | `compare.py`: presets against calling the libraries for each request. |

@@ -1,8 +1,11 @@
-"""Command line: ``anybatch serve <model>`` and ``anybatch bench <files>``."""
+"""Command line: ``anybatch serve <model>``, ``bench <files>``, and ``tune <model> <files>``."""
 
 import asyncio
 import json
 import os
+import shlex
+import sys
+from collections.abc import Sequence
 from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
@@ -18,6 +21,7 @@ from anybatch.errors import AnyBatchError
 from anybatch.loading import parse_options, resolve_model
 from anybatch.server.logs import LogFormat, LogLevel, configure_logging
 from anybatch.serving import prepare_server
+from anybatch.tune import MIN_GAIN, Trial, Variant, measure_server, tune
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False)
 
@@ -147,11 +151,7 @@ def bench(
     settings and against one started with `--max-batch-size 1`.
     """  # noqa: DOC101, DOC103
     try:
-        params = dict(_split_param(value) for value in param or [])
-        payloads = [file_payload(path, params) for path in files or []]
-        payloads += [json_payload(value, params) for value in text or []]
-        if not payloads:
-            raise ValueError("Nothing to send; give files, or --input for models that take text or numbers.")
+        payloads = _payloads(files or [], text or [], param or [])
         levels = [int(level) for level in concurrency.split(",")]
         if min(levels) < 1:
             raise ValueError("--concurrency must be positive numbers, such as 1,8,32.")
@@ -162,6 +162,135 @@ def bench(
     Console().print(results_table(name, results))
     if output is not None:
         _ = output.write_text(json.dumps({"model": name, "levels": [asdict(result) for result in results]}, indent=2))
+
+
+@app.command("tune", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def tune_server(
+    model: Annotated[str, typer.Argument(help="What to serve, as for `anybatch serve`.")],
+    arguments: Annotated[
+        list[str] | None,
+        typer.Argument(metavar="[FILES]... [OPTIONS OF SERVE]...", help="Files to send, then options for the server."),
+    ] = None,
+    text: Annotated[
+        list[str] | None, typer.Option("--input", help="JSON or text to send instead of files; repeatable.")
+    ] = None,
+    param: Annotated[list[str] | None, typer.Option(help="Model parameter, name=value; repeatable.")] = None,
+    clients: Annotated[int, typer.Option(min=1, help="Clients that send at the same time.")] = 32,
+    seconds: Annotated[float, typer.Option(min=0.1, help="Duration of each measurement.")] = 3.0,
+    api_key: Annotated[str | None, typer.Option(envvar="ANYBATCH_API_KEY", help="Key of the server.")] = None,
+) -> None:
+    """Find the fastest options for a model on this machine.
+
+    Starts the model several times, with the engine in a process of its own,
+    with several API servers, and with larger batches, and prints the command
+    that answered the most requests. Nothing else should run meanwhile.
+
+    Use inputs and a number of clients like those you expect: a different
+    load has a different best answer.
+    """  # noqa: DOC101, DOC103
+    rest = arguments or []
+    count = next((index for index, value in enumerate(rest) if value.startswith("--")), len(rest))
+    files, options = [Path(value) for value in rest[:count]], rest[count:]
+    trials: list[Trial] = []
+
+    def measure(variant: Variant) -> Trial:
+        """Measure a variant and say how it went.
+
+        Parameters
+        ----------
+        variant : Variant
+            Options to try.
+
+        Returns
+        -------
+        Trial
+            The measurements.
+        """
+        typer.echo(f"{shlex.join(variant.options) or 'defaults'} ...", err=True)
+        return measure_server([model, *options], variant, payloads, clients=clients, seconds=seconds, api_key=api_key)
+
+    try:
+        payloads = _payloads(files, text or [], param or [])
+        # Each API server needs a core to be of use, and the engine one more.
+        cores = 0 if sys.platform == "win32" else max(1, (os.cpu_count() or 1) - 1)
+        best, trials = tune(measure, max_api_servers=cores)
+    except (AnyBatchError, OSError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    Console().print(trials_table(trials, clients))
+    if best is trials[0]:
+        typer.echo(f"The defaults are the best here: nothing else was at least {MIN_GAIN:.0%} faster.")
+    else:
+        typer.echo(f"The fastest with {clients} clients, {best.speed / trials[0].speed - 1:+.0%} requests per second:")
+    typer.echo(f"\n  {shlex.join(['anybatch', 'serve', model, *options, *best.variant.options])}\n")
+    if any(trial.is_generator_busy for trial in trials):
+        typer.echo("The load generator used a whole CPU core, so the fastest servers may be faster than shown.")
+
+
+def _payloads(files: Sequence[Path], texts: Sequence[str], params: Sequence[str]) -> list[Payload]:
+    """Build the requests that the command line describes.
+
+    Parameters
+    ----------
+    files : Sequence[Path]
+        Files to upload.
+    texts : Sequence[str]
+        Values of ``--input``.
+    params : Sequence[str]
+        Values of ``--param``.
+
+    Returns
+    -------
+    list[Payload]
+        One request for each file and text.
+
+    Raises
+    ------
+    ValueError
+        If there is nothing to send or a parameter is malformed.
+    """  # noqa: DOC502  (a malformed parameter is found by the helper)
+    by_name = dict(_split_param(value) for value in params)
+    payloads = [file_payload(path, by_name) for path in files]
+    payloads += [json_payload(value, by_name) for value in texts]
+    if not payloads:
+        raise ValueError("Nothing to send; give files, or --input for models that take text or numbers.")
+    return payloads
+
+
+def trials_table(trials: Sequence[Trial], clients: int) -> Table:
+    """Lay out what was tried for the terminal.
+
+    Parameters
+    ----------
+    trials : Sequence[Trial]
+        One row each; the first is the one to compare with.
+    clients : int
+        Number of clients.
+
+    Returns
+    -------
+    Table
+        The table.
+    """
+    table = Table(title=f"{clients} clients")
+    table.add_column("options")
+    for heading in ("req/s", "gain", "p95 ms", "mean batch", "alone, p50 ms"):
+        table.add_column(heading, justify="right")
+    for trial in trials:
+        name = " ".join(trial.variant.options) or "defaults"
+        if trial.loaded is None or trial.alone is None:
+            table.add_row(name, "failed")
+            typer.echo(f"{name}: {trial.problem}", err=True)
+            continue
+        table.add_row(
+            name,
+            f"{trial.speed:.3g}" if trial.speed < 100 else f"{trial.speed:.0f}",
+            f"{trial.speed / trials[0].speed - 1:+.0%}",
+            f"{trial.loaded.p95_ms:.1f}",
+            ", ".join(f"{stage} {load.mean_batch:.1f}" for stage, load in trial.loaded.stages.items()),
+            f"{trial.alone.p50_ms:.1f}",
+        )
+    return table
 
 
 async def _measure(
