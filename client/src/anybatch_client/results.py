@@ -4,10 +4,13 @@ Fields that a newer server adds are kept and readable as attributes, so an
 older client does not break on them.
 """
 
+import base64
+import sys
+from array import array
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, ValidationError, field_validator
 
 from anybatch_client.errors import InvalidResponseError
 
@@ -298,6 +301,34 @@ class EmbeddingsResult(Result):
     """
 
     embedding: list[float]
+
+    @field_validator("embedding", mode="before")
+    @classmethod
+    def _decode(cls, value: object) -> object:
+        """Read a vector sent as base64 of little-endian 32-bit floats.
+
+        Parameters
+        ----------
+        value : object
+            What the server sent.
+
+        Returns
+        -------
+        object
+            The numbers; a value that is not a string is returned as it is.
+
+        Raises
+        ------
+        ValueError
+            If the string is not such a vector.
+        """
+        if not isinstance(value, str):
+            return value
+        vector = array("f")
+        vector.frombytes(base64.b64decode(value, validate=True))
+        if sys.byteorder == "big":
+            vector.byteswap()
+        return vector.tolist()
 
 
 class Entity(Record):

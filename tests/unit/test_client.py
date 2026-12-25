@@ -1,5 +1,6 @@
 """The Python client: what it sends, what it returns, and when it repeats."""
 
+import base64
 import inspect
 import io
 import json
@@ -160,7 +161,11 @@ def test_entities_are_typed() -> None:
 def test_embeddings_carry_tokens() -> None:
     def reply(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/v1/embeddings"
-        assert json.loads(request.content) == {"input": ["a", "b"], "truncate": True}
+        assert json.loads(request.content) == {
+            "input": ["a", "b"],
+            "truncate": True,
+            "encoding_format": "base64",
+        }
         body = answer({"embedding": [0.5, 1]}, {"embedding": [1, 0]}).json()
         body["usage"] |= {"prompt_tokens": 6, "total_tokens": 6}
         return httpx2.Response(200, json=body)
@@ -169,6 +174,44 @@ def test_embeddings_carry_tokens() -> None:
         first, _ = client.embeddings_many(["a", "b"], truncate=True)
     assert first.embedding == [0.5, 1]
     assert first.response.usage.prompt_tokens == 6
+
+
+def test_base64_vector_becomes_the_same_numbers() -> None:
+    vector = np.array([0.1, -2.5, 3e-8], dtype="<f4")
+    encoded = base64.b64encode(vector.tobytes()).decode()
+    with FakeServerClient(lambda _: answer({"embedding": encoded})) as client:
+        assert client.embeddings("a").embedding == vector.tolist()
+
+
+@pytest.mark.parametrize("encoded", ["not base64!", "AAAA"], ids=["alphabet", "cut-number"])
+def test_broken_base64_vector_is_an_invalid_answer(encoded: str) -> None:
+    with (
+        FakeServerClient(lambda _: answer({"embedding": encoded})) as client,
+        pytest.raises(ac.InvalidResponseError, match="embedding"),
+    ):
+        _ = client.embeddings("a")
+
+
+def test_model_without_base64_is_asked_for_it_only_once() -> None:
+    bodies: list[dict[str, object]] = []
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        if "encoding_format" in bodies[-1]:
+            message = "Invalid parameters: encoding_format: Extra inputs are not permitted"
+            return httpx2.Response(400, json={"error": {"message": message}})
+        return answer({"embedding": [1, 0]})
+
+    with FakeServerClient(reply) as client:
+        assert client.embeddings("a").embedding == client.embeddings("b").embedding == [1, 0]
+    assert bodies == [{"input": ["a"], "encoding_format": "base64"}, {"input": ["a"]}, {"input": ["b"]}]
+
+
+def test_other_refusal_of_embeddings_is_not_repeated() -> None:
+    requests: list[httpx2.Request] = []
+    with FakeServerClient(recorder(requests, failure(400))) as client, pytest.raises(ac.BadRequestError):
+        _ = client.embeddings("a")
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize(
@@ -294,6 +337,16 @@ class Total(Model[list[float]]):
         return [sum(row) for row in rows]
 
 
+class Lengths(Model[str]):
+    """Embeddings of a user's own model, without parameters."""
+
+    task = "embeddings"
+
+    @batched(max_wait_ms=0)
+    def forward(self, texts: list[str]) -> list[dict[str, list[float]]]:
+        return [{"embedding": [float(len(text))]} for text in texts]
+
+
 class Painted(Result):
     red: float
     params: dict[str, object]
@@ -342,6 +395,13 @@ async def test_server_errors_reach_the_caller() -> None:
             _ = await client.predict(["x"])
         with pytest.raises(ac.NotFoundError, match=r"no /v1/detect; models\(\)"):
             _ = await client.detect(b"file")
+
+
+@pytest.mark.anyio
+async def test_model_without_base64_answers_with_numbers() -> None:
+    async with serving(Lengths()) as client:
+        assert (await client.embeddings("ab")).embedding == [2.0]
+        assert [result.embedding for result in await client.embeddings_many(["a", "abc"])] == [[1.0], [3.0]]
 
 
 @pytest.mark.anyio
