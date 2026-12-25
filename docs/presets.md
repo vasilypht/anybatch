@@ -25,9 +25,9 @@ below come on top of [those of the server](production.md#options). Responses sho
 not exist, such as `cuda:1`, is an error.
 
 > [!NOTE]
-> On a GPU, `yolo`, `easyocr`, `embeddings`, and `transformers` have been
-> [measured](batching.md#on-a-gpu), but their results have not been compared with the libraries there.
-> The other presets have not run on one yet.
+> On a GPU, all presets for images and texts have been [measured](batching.md#on-a-gpu). The results of
+> `embeddings`, `transformers`, and `timm` have been compared with the libraries there, those of the
+> others only on a CPU.
 
 JPEG files are decoded with OpenCV, which comes with `yolo`, `easyocr`, and `paddleocr`.
 Without it, Pillow decodes the same pixels more slowly, and the server logs `opencv_not_available` at
@@ -138,7 +138,7 @@ run on ONNX Runtime through [RapidOCR](https://github.com/RapidAI/RapidOCR), wit
 |---|---|---|
 | `--lang` | `en` | One language, such as `en`, `de`, `ch`, or `ru` |
 | `--size` | `small` | `tiny`, `small`, or `medium`. Russian has one recognizer, so there it only concerns finding lines |
-| `--device` | `auto` | `cpu`, `cuda`, or `cuda:1`; a GPU needs `onnxruntime-gpu`, as for [ONNX](#onnx) |
+| `--device` | `auto` | `cpu`, `cuda`, or `cuda:1`; a GPU needs [another package](#onnx) |
 | `--model-dir` | that of `rapidocr` | Folder with the weights; missing ones are downloaded from ModelScope |
 
 One model reads a group of languages: `--lang ru` knows Russian, Ukrainian, Belarusian, and English. The
@@ -292,7 +292,14 @@ Models exported to ONNX, on ONNX Runtime.
 | `--device` | `auto` | `cpu`, `cuda`, or `cuda:1`; `auto` takes a GPU if ONNX Runtime can use one |
 | `--imgsz` | size of the export | Longer side of the image, only for YOLO exported with dynamic sizes |
 
-To run on a GPU, replace the package `onnxruntime` with `onnxruntime-gpu`.
+To run on a GPU, replace the package `onnxruntime` with `onnxruntime-gpu` and the libraries of CUDA:
+
+```bash
+pip uninstall -y onnxruntime
+pip install "onnxruntime-gpu[cuda,cudnn]"
+```
+
+The extras matter even next to PyTorch, which does not bring all the libraries that ONNX Runtime needs.
 
 The first axis of every input and output must be the batch. A model exported for a batch of 1 works,
 but its requests are not batched, and the server logs `onnx_batching_disabled` at startup. A larger

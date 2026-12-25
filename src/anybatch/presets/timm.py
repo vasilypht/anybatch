@@ -76,7 +76,7 @@ class TimmClassifier(Model[Image, ClassifyParams]):
         if len(outputs) != len(self._names):
             raise PresetError(f"The model has {len(outputs)} classes, but there are {len(self._names)} labels.")
 
-    @batched(max_batch_size=32, max_wait_ms=5)
+    @batched(max_batch_size=32, max_wait_ms=0)
     def forward(self, images: list[torch.Tensor]) -> list[npt.NDArray[np.float32]]:
         """Classify a batch.
 
