@@ -63,6 +63,7 @@ easyocr = [
 ]
 embeddings = [
     { name = "sentence-transformers" },
+    { name = "transformers" },
 ]
 onnx = [
     { name = "onnxruntime" },
@@ -120,19 +121,20 @@ requires-dist = [
     { name = "pillow", specifier = ">=11.0" },
     { name = "prometheus-client", specifier = ">=0.21" },
     { name = "prompt-toolkit", specifier = ">=3.0.43" },
-    { name = "pydantic", specifier = ">=2.10" },
+    { name = "pydantic", specifier = ">=2.11" },
     { name = "python-multipart", specifier = ">=0.0.18" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "rapidocr", marker = "extra == 'paddleocr'", specifier = ">=3.10" },
+    { name = "pyyaml", specifier = ">=6.0.1" },
+    { name = "rapidocr", marker = "extra == 'paddleocr'", specifier = ">=3.9" },
     { name = "redis", marker = "extra == 'redis'", specifier = ">=5.2" },
     { name = "rich", specifier = ">=13.9" },
     { name = "scikit-learn", marker = "extra == 'sklearn'", specifier = ">=1.6" },
-    { name = "sentence-transformers", marker = "extra == 'embeddings'", specifier = ">=6.3" },
-    { name = "structlog", specifier = ">=24.4" },
+    { name = "sentence-transformers", marker = "extra == 'embeddings'", specifier = ">=5.6" },
+    { name = "structlog", specifier = ">=25.1" },
     { name = "timm", marker = "extra == 'timm'", specifier = ">=1.0.16" },
     { name = "torch", marker = "extra == 'transformers'", specifier = ">=2.6" },
-    { name = "transformers", marker = "extra == 'transformers'", specifier = ">=5.27" },
-    { name = "typer", specifier = ">=0.15" },
+    { name = "transformers", marker = "extra == 'embeddings'", specifier = ">=5.12" },
+    { name = "transformers", marker = "extra == 'transformers'", specifier = ">=5.12" },
+    { name = "typer", specifier = ">=0.16" },
     { name = "typing-extensions", specifier = ">=4.12" },
     { name = "ultralytics", marker = "extra == 'yolo'", specifier = ">=8.4" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
@@ -166,7 +168,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.6" },
-    { name = "httpx2", specifier = ">=2.18,<3" },
+    { name = "httpx2", specifier = ">=2.5,<3" },
     { name = "pydantic", specifier = ">=2.10" },
 ]
 

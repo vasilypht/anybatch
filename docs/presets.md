@@ -192,6 +192,8 @@ RapidOCR pads each line to the widest of its neighbors; anybatch pads to a width
 them. So scores can differ by a few hundredths, and an unclear line can get another character or space,
 as it does in RapidOCR itself when its batch size changes.
 
+RapidOCR before version 3.10 often misses that a long line is upside down, and then reads nonsense.
+
 ## timm
 
 Image classifiers from [timm](https://github.com/huggingface/pytorch-image-models), with the
