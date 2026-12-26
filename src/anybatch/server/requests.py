@@ -8,13 +8,13 @@ A reranker also takes the body that other servers have settled on, with
 ``query`` and ``documents`` in place of ``input``.
 """
 
-import json
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from pydantic_core import from_json
 from starlette.datastructures import UploadFile
-from starlette.formparsers import MultiPartException
+from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import Request
 
 from anybatch.errors import InvalidInputError
@@ -26,6 +26,19 @@ RERANK_TASK = "rerank"
 _RERANK_FIELDS = ("query", "documents")
 # A form can only carry text.
 _FLAGS: Mapping[object, bool] = {True: True, False: False, "true": True, "false": False}
+
+
+class _MemoryParser(MultiPartParser):
+    """Reads a form without temporary files.
+
+    Starlette writes files over 1 MB to the disk, which made reading a photo of
+    4 MB four times slower. They are read back into memory at once, and the
+    server limits the size of a request, so the disk saves nothing.
+    """
+
+    spool_max_size = sys.maxsize
+    # The name of the same setting in older versions.
+    max_file_size = sys.maxsize
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +90,7 @@ async def read_request(request: Request, input_format: InputFormat, task: str) -
         If the body is malformed or has no input.
     """
     is_bare = False
-    if request.headers.get("content-type", "").startswith("multipart/form-data"):
+    if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
         model, inputs, params = await _read_form(request)
     else:
         body = await _read_json(request)
@@ -152,16 +165,19 @@ async def _read_form(request: Request) -> tuple[object, list[object], dict[str, 
     inputs: list[object] = []
     fields: dict[str, list[object]] = {}
     try:
-        async with request.form() as form:
-            for name, value in form.multi_items():
-                if isinstance(value, UploadFile):
-                    if name != "file":
-                        raise InvalidInputError(f"Upload files in the field 'file', not {name!r}.")
-                    inputs.append(await value.read())
-                else:
-                    fields.setdefault(name, []).append(value if name == "model" else _parse_field(value))
+        form = await _MemoryParser(request.headers, request.stream()).parse()
     except MultiPartException as exc:
         raise InvalidInputError(f"The form is malformed: {exc.message}") from exc
+    try:
+        for name, value in form.multi_items():
+            if isinstance(value, UploadFile):
+                if name != "file":
+                    raise InvalidInputError(f"Upload files in the field 'file', not {name!r}.")
+                inputs.append(await value.read())
+            else:
+                fields.setdefault(name, []).append(value if name == "model" else _parse_field(value))
+    finally:
+        await form.close()
     params = {name: values[0] if len(values) == 1 else values for name, values in fields.items()}
     return params.pop("model", None), inputs, params
 
@@ -181,7 +197,9 @@ def _parse_field(value: str) -> object:
     """
     if value.startswith(("[", "{")):
         try:
-            return json.loads(value)
+            # Unlike json.loads, it refuses values nested so deeply that they
+            # could not be sent to the process of the engine.
+            return from_json(value)
         except ValueError:
             return value
     return value

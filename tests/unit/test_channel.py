@@ -124,3 +124,20 @@ def test_metrics_of_several_processes_are_added_up() -> None:
     assert 'anybatch:request_duration_seconds_bucket{le="+Inf"} 2.0' in text
     assert "anybatch:request_duration_seconds_sum 4.02" in text
     assert text.count("# TYPE anybatch:requests_total") == 1
+
+
+async def test_message_that_cannot_be_sent_does_not_take_others_along() -> None:
+    async def echo(value: object) -> object:
+        return value
+
+    async def unsendable() -> object:
+        return lambda: None
+
+    async with connected({"echo": echo, "unsendable": unsendable}) as (caller, _), asyncio.timeout(5):
+        # Sent within one step of the loop, so they share a frame.
+        calls = [caller.call("echo", 1), caller.call("echo", lambda: None), caller.call("unsendable")]
+        first, second, third = await asyncio.gather(*calls, return_exceptions=True)
+        assert first == 1
+        assert isinstance(second, Exception)
+        assert isinstance(third, ReportedError)
+        assert await caller.call("echo", 2) == 2
