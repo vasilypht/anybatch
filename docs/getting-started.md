@@ -179,10 +179,13 @@ anybatch serve yolo11n.pt --playground-examples samples/
 ```
 
 Every file in the directory, up to 50, becomes a button. For models that take text, a `.txt` file is one
-input; for tables and other JSON, a `.json` file is what goes into `input`. Anyone who can open the
-page can read these files, even if the server has API keys.
+input; for tables and other JSON, a `.json` file is what goes into `input`.
 
-<http://localhost:8000/docs> describes all endpoints and the parameters of the served model.
+> [!WARNING]
+> Anyone who can open the page can read these files, even if the server has API keys.
+
+> [!TIP]
+> <http://localhost:8000/docs> describes all endpoints and the parameters of the served model.
 
 ## Try it without weights
 

@@ -31,8 +31,10 @@ docker run -p 127.0.0.1:8000:8000 -v ./models:/models:ro anybatch:yolo /models/b
 docker run -p 127.0.0.1:8000:8000 -v anybatch:/data --gpus all anybatch:yolo-gpu yolo11n.pt
 ```
 
-- **The API is open** to everyone who can reach the port. Before you publish it with `-p 8000:8000`,
-  set [API keys](production.md#api-keys).
+> [!WARNING]
+> The API is open to everyone who can reach the port. Before you publish it with `-p 8000:8000`, set
+> [API keys](production.md#api-keys).
+
 - **Weights** that a preset downloads are kept in `/data`. With a volume there, as above, they are
   downloaded once.
 - **Settings** can be given as [variables](production.md#configuration) too, such as
@@ -69,5 +71,6 @@ CMD ["/app/my_model.py:Iris"]
 
 ## Licenses
 
-An image with the preset `yolo` contains [ultralytics](https://github.com/ultralytics/ultralytics)
-under AGPL-3.0. Passing such an image on is passing that library on, under its license.
+> [!IMPORTANT]
+> An image with the preset `yolo` contains [ultralytics](https://github.com/ultralytics/ultralytics)
+> under AGPL-3.0. Passing such an image on is passing that library on, under its license.

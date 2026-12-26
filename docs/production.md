@@ -6,15 +6,16 @@ One server runs one model on one port:
 anybatch serve my_model.py:Ocr --host 0.0.0.0 --port 8000 --api-keys-file clients.keys
 ```
 
-Before opening a server to a network:
-
-- Put a proxy with TLS in front of it. The server speaks plain HTTP and listens on `127.0.0.1` by
-  default.
-- Set [API keys](#api-keys). Without them the API is open.
-- Keep `/health` and `/metrics` internal. Keys protect only `/v1`.
-- Turn off `/docs` and `/playground` with `--no-docs` if clients do not need them; they are open to
-  everyone who can reach the server.
-- Serve only model files you trust. A model file is code.
+> [!WARNING]
+> Before opening a server to a network:
+>
+> - Put a proxy with TLS in front of it. The server speaks plain HTTP and listens on `127.0.0.1` by
+>   default.
+> - Set [API keys](#api-keys). Without them the API is open.
+> - Keep `/health` and `/metrics` internal. Keys protect only `/v1`.
+> - Turn off `/docs` and `/playground` with `--no-docs` if clients do not need them; they are open to
+>   everyone who can reach the server.
+> - Serve only model files you trust. A model file is code.
 
 ## Options
 
@@ -315,4 +316,5 @@ this option.
 
 For [background jobs](background-jobs.md#several-servers), the copies can share a Redis.
 
-Sending several rows in one request helps more than either.
+> [!TIP]
+> Sending several rows in one request helps more than several API servers or copies.

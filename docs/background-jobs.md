@@ -62,7 +62,8 @@ there, inputs fail one by one: a bad one has an `error` in place of its result.
 }
 ```
 
-So check `progress.failed` even if the job is `completed`.
+> [!IMPORTANT]
+> Check `progress.failed` even if the job is `completed`.
 
 To stop a job, send `POST /v1/jobs/<id>/cancel`. Results computed before stay available.
 
@@ -106,9 +107,11 @@ Without Redis, jobs are in a SQLite file in `--jobs-dir`, readable only by the u
   `--jobs-ttl-hours`.
 - After a restart, unfinished jobs continue, and finished inputs are not repeated. An input during
   which the server stopped three times is given up with an error.
-- Give every server its own directory. Only the server that accepted a job knows it, so behind a load
-  balancer a client must reach the same server again, unless the jobs are in Redis.
 - In a container, put the directory on a volume.
+
+> [!IMPORTANT]
+> Give every server its own directory. Only the server that accepted a job knows it, so behind a load
+> balancer a client must reach the same server again, unless the jobs are [in Redis](#several-servers).
 
 ## Several servers
 
@@ -121,8 +124,11 @@ export ANYBATCH_JOBS_REDIS_URL=redis://:password@redis.internal:6379/0
 anybatch serve easyocr --langs ru,en
 ```
 
-Use `rediss://` for TLS. Set the address as a variable when it has a password: a command line is
-visible to other users of the machine, and a YAML file with a password is refused.
+Use `rediss://` for TLS.
+
+> [!WARNING]
+> Set the address as a variable when it has a password: a command line is visible to other users of the
+> machine, and a YAML file with a password is refused.
 
 - **Which servers share jobs:** those with the same model name, `--served-model-name`. Start them
   with the same model, options, and [API keys](production.md#api-keys). Servers of other models can
