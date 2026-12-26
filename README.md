@@ -95,13 +95,18 @@ photo = client.detect("street.jpg", conf=0.5)
 print(sum(item.label == "person" for item in photo.detections))  # 4
 ```
 
-**Search by meaning.** `anybatch serve embeddings --weights intfloat/multilingual-e5-small`
+**Search by meaning.** E5 expects `query: ` or `passage: ` before a text:
+
+```bash
+anybatch serve embeddings --weights intfloat/multilingual-e5-small \
+  --prompts '{"query": "query: ", "passage": "passage: "}'
+```
 
 ```python
 notes = ["The bakery opens at 8", "Wi-Fi password: croissant", "Oven repair is on Tuesday"]
 
-question = client.embeddings("query: how do I get online?").embedding
-answers = client.embeddings_many([f"passage: {note}" for note in notes])
+question = client.embeddings("how do I get online?", prompt_name="query").embedding
+answers = client.embeddings_many(notes, prompt_name="passage")
 
 
 def similarity(index: int) -> float:

@@ -5,6 +5,7 @@ The network is a tiny BERT with random weights, so nothing is downloaded.
 
 import asyncio
 import base64
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,7 +15,9 @@ from sentence_transformers.sentence_transformer.modules import Normalize, Poolin
 from transformers import BertConfig, BertModel, BertTokenizer
 
 from anybatch import Engine, InvalidInputError
-from anybatch.presets.embeddings import create
+from anybatch.config import Given
+from anybatch.loading import ModelLoadError, create_model
+from anybatch.presets.embeddings import TextEmbedder, create
 from anybatch.presets.texts import pad
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -97,7 +100,7 @@ async def test_tokens_equal_those_of_the_library(weights: str, group: int) -> No
     texts = ["", " ", "Invoice, TOTAL: 42", "счёт [SEP] товар [PAD]", "order\nquery\t:", "goods " * 40]
     for name in (None, "query", "long"):
         prompt = reference.prompts[name] if name else None
-        found = [model._tokenize(text, name, truncate=False) for text in texts]  # pyright: ignore[reportPrivateUsage]
+        found = [model._tokenize(text, prompt or "", truncate=False) for text in texts]  # pyright: ignore[reportPrivateUsage]
         for text, tokens in zip(texts, found, strict=True):
             expected = reference.preprocess([text], prompt=prompt)
             assert tokens.fields == {
@@ -149,6 +152,78 @@ async def test_long_text_is_refused_or_cut(weights: str) -> None:
     expected = SentenceTransformer(weights, device="cpu").encode(text)
     np.testing.assert_allclose(result.output["embedding"], expected, atol=1e-5)
     assert result.tokens == 64
+
+
+async def test_prompts_of_requests_and_options_match_the_library(weights: str) -> None:
+    own = {"passage": "passage : ", "query": "order query : "}
+    texts = [f"{word} total goods" for word in WORDS] + ["", "invoice " * 40]
+    choices = [{"prompt": "delivery : "}, {"prompt": "счёт товар склад "}, {"prompt": ""}]
+    choices += [{"prompt_name": "passage"}, {"prompt_name": "query"}, {"prompt_name": "long"}]
+    pairs = [(text, choice) for text in texts for choice in choices]
+    async with Engine(create(weights, device="cpu", prompts=own)) as engine:
+        results = await asyncio.gather(*(engine.infer(text, choice) for text, choice in pairs))
+    assert max(result.stages["forward"].largest_batch for result in results) > 2
+    reference = SentenceTransformer(weights, device="cpu", prompts=own)
+    for (text, choice), result in zip(pairs, results, strict=True):
+        assert isinstance(result.output, dict)
+        np.testing.assert_allclose(
+            result.output["embedding"],
+            reference.encode(text, prompt=choice.get("prompt"), prompt_name=choice.get("prompt_name")),
+            atol=1e-5,
+        )
+
+
+async def test_empty_prompt_turns_off_the_default_one(weights: str, tmp_path: Path) -> None:
+    reference = SentenceTransformer(weights, device="cpu", default_prompt_name="query")
+    reference.save(str(tmp_path))
+    async with Engine(create(str(tmp_path), device="cpu")) as engine:
+        by_default = await engine.infer("invoice")
+        without = await engine.infer("invoice", {"prompt": ""})
+    assert isinstance(by_default.output, dict)
+    assert isinstance(without.output, dict)
+    np.testing.assert_allclose(by_default.output["embedding"], reference.encode("invoice"), atol=1e-5)
+    np.testing.assert_allclose(without.output["embedding"], reference.encode("invoice", prompt=""), atol=1e-5)
+    assert (by_default.tokens, without.tokens) == (5, 3)
+
+
+async def test_prompts_of_different_length_share_a_batch_if_they_are_averaged(weights: str, tmp_path: Path) -> None:
+    reference = SentenceTransformer(weights, device="cpu")
+    reference.set_pooling_include_prompt(include_prompt=True)
+    reference.save(str(tmp_path))
+    model = create(str(tmp_path), device="cpu")
+    model.load()
+    prompts = ("", "query : ", "query passage passage : ")
+    tokens = [model._tokenize("goods", prompt, truncate=False) for prompt in prompts]  # pyright: ignore[reportPrivateUsage]
+    assert {text.prompt_length for text in tokens} == {None}
+    expected = [reference.encode("goods", prompt=prompt) for prompt in prompts]
+    np.testing.assert_allclose(model.forward.direct(tokens), expected, atol=1e-5)
+
+
+def test_prompts_of_clients_do_not_pile_up(weights: str) -> None:
+    model = create(weights, device="cpu")
+    model.load()
+    for index in range(300):
+        tokens = model._tokenize("goods", "query " * (index % 30) + str(index), truncate=index % 2 == 0)  # pyright: ignore[reportPrivateUsage]
+        assert tokens.prompt_length is not None
+    assert len(model._prompt_lengths) <= 128  # pyright: ignore[reportPrivateUsage]
+    remembered = model._network[0]._prompt_length_mapping  # pyright: ignore[reportPrivateUsage]
+    assert isinstance(remembered, dict)
+    assert len(remembered) <= 1
+
+
+async def test_prompt_together_with_a_name_is_refused(weights: str) -> None:
+    async with Engine(create(weights, device="cpu")) as engine:
+        with pytest.raises(InvalidInputError, match="either prompt or prompt_name"):
+            _ = await engine.infer("invoice", {"prompt": "query : ", "prompt_name": "query"})
+
+
+def test_prompts_are_read_from_the_command_line() -> None:
+    given = Given('{"query": "query: ", "passage": "passage: "}', "--prompts")
+    model = create_model(create, {"weights": Given("unused", "--weights"), "prompts": given})
+    assert isinstance(model, TextEmbedder)
+    assert model._own_prompts == {"query": "query: ", "passage": "passage: "}  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(ModelLoadError, match="--prompts"):
+        _ = create_model(create, {"weights": Given("unused", "--weights"), "prompts": Given("query: ", "--prompts")})
 
 
 async def test_dimensions_and_base64(weights: str) -> None:
