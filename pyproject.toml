@@ -1,12 +1,33 @@
 [project]
 name = "anybatch"
-version = "0.0.2"
-description = "vLLM-style serving for non-LLM models: OCR, YOLO, classifiers and classic ML with async dynamic batching"
+version = "0.0.3"
+description = "Fast inference server for non-LLM models: YOLO, OCR, embeddings, rerankers, classifiers, NER and classic ML. Async dynamic batching, one command to serve. Like vLLM, but for everything else."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "vasilypht" }]
 requires-python = ">=3.12"
+keywords = [
+    "model-serving",
+    "inference-server",
+    "inference",
+    "dynamic-batching",
+    "mlops",
+    "machine-learning",
+    "deep-learning",
+    "pytorch",
+    "fastapi",
+    "yolo",
+    "object-detection",
+    "ocr",
+    "paddleocr",
+    "embeddings",
+    "reranker",
+    "sentence-transformers",
+    "huggingface",
+    "onnx",
+    "scikit-learn",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Framework :: FastAPI",
@@ -81,6 +102,7 @@ redis = [
 anybatch = "anybatch.cli:app"
 
 [project.urls]
+Homepage = "https://vasilypht.github.io/anybatch/"
 Repository = "https://github.com/vasilypht/anybatch"
 Documentation = "https://vasilypht.github.io/anybatch/"
 Issues = "https://github.com/vasilypht/anybatch/issues"
