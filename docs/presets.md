@@ -138,6 +138,10 @@ Takes `top_k`, 5 by default, and returns the best class with the runners-up unde
 
 Finds the lines of a page and reads them. Lines of all pages in flight are read together.
 
+On a CPU, EasyOCR by default reads with 8-bit numbers, and the score of a line would then depend on the
+lines read with it. anybatch uses 32-bit floats, so scores equal those of
+`easyocr.Reader(..., quantize=False)` and can differ from its default ones.
+
 | Option | Default | |
 |---|---|---|
 | `--langs` | `en` | [Language codes of EasyOCR](https://www.jaided.ai/easyocr/), such as `ru,en` |

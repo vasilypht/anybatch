@@ -10,7 +10,10 @@ the lines of all pages in flight share batches.
 
 On a CPU, EasyOCR pads every line to the next multiple of its own height and
 recognizes it alone. Lines are grouped by exactly that width here, so batching
-does not change the text.
+does not change the text. The recognizer uses 32-bit floats, as with
+``easyocr.Reader(quantize=False)``: 8-bit numbers, the default of EasyOCR on a
+CPU, are scaled by the largest one in the batch, so a score would depend on the
+other lines.
 """
 
 from collections.abc import Sequence
@@ -186,6 +189,7 @@ class EasyOcr(Model[Image, OcrParams]):
                 gpu=cast(bool, str(self._device)),
                 model_storage_directory=self._model_dir,
                 verbose=False,
+                quantize=False,
             ),
         )
         self._detector: torch.nn.Module = _unwrap(reader.detector)
