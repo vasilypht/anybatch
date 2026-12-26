@@ -193,10 +193,10 @@ def page(lines: list[str], *, size: tuple[int, int] = (640, 400), tilt: float = 
 
 # EasyOCR asks for pinned memory even without a GPU.
 @pytest.mark.filterwarnings("ignore:'pin_memory'")
-async def test_easyocr_matches_readtext(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # On a CPU EasyOCR uses 8-bit numbers, whose scale depends on the whole batch, and so do the scores.
-    # New versions of PyTorch warn about it, which is an error here, and EasyOCR then goes on without them.
-    monkeypatch.setattr("torch.quantization.quantize_dynamic", lambda model, **_: model)
+# As errors, these warnings would turn off the 8-bit numbers of EasyOCR, and the
+# test would pass even if the preset used them.
+@pytest.mark.filterwarnings("ignore:torch.ao.quantization is deprecated", "ignore:torch.quantize_per_tensor")
+async def test_easyocr_matches_readtext(tmp_path: Path) -> None:
     pages = [
         page(["Invoice 2041", "Total: 1250.00", "Thank you for your order"]),
         page(["One line"]),
@@ -212,7 +212,7 @@ async def test_easyocr_matches_readtext(tmp_path: Path, monkeypatch: pytest.Monk
         [{}] * len(pages),
         "recognize",
     )
-    reader = easyocr.Reader(["en"], gpu=False, verbose=False)
+    reader = easyocr.Reader(["en"], gpu=False, verbose=False, quantize=False)
     path = tmp_path / "page.png"
     for data, output in zip(pages, outputs, strict=True):
         _ = path.write_bytes(data)
