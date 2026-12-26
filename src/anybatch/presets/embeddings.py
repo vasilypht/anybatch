@@ -29,7 +29,15 @@ from anybatch.errors import InvalidInputError
 from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.devices import resolve_device
-from anybatch.presets.texts import check_length, length_group, pad
+from anybatch.presets.texts import (
+    SHORT_CHARACTERS,
+    check_length,
+    copy_backend,
+    length_group,
+    pad,
+    read_fields,
+    samples,
+)
 
 type Vector = npt.NDArray[np.float32]
 
@@ -37,10 +45,6 @@ type Vector = npt.NDArray[np.float32]
 # RTX 5060 Ti, 64 gave 16% more texts per second than 32 with 16-bit floats, and
 # as many with 32-bit ones. On a CPU padding costs more, so there is no such group.
 _SHORT_ON_GPU = 64
-# Tokenizing a text up to this long takes less time than a trip to another thread.
-_SHORT_CHARACTERS = 500
-# What tokenizers return for most models, and where to read it from an encoding.
-_FIELDS = {"input_ids": "ids", "token_type_ids": "type_ids", "attention_mask": "attention_mask"}
 # Clients send prompts of their own, so the lengths of only so many are kept.
 _MAX_PROMPT_LENGTHS = 128
 
@@ -213,7 +217,7 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
         if params.dimensions is not None and params.dimensions > self._size:
             raise InvalidInputError(f"dimensions: the model has only {self._size}.")
         prompt = self._choose_prompt(params)
-        if self._backend is not None and len(prompt) + len(item) <= _SHORT_CHARACTERS:
+        if self._backend is not None and len(prompt) + len(item) <= SHORT_CHARACTERS:
             tokens = self._tokenize(item, prompt, truncate=params.truncate)
         else:
             tokens = await self.offload(self._tokenize, item, prompt, truncate=params.truncate)
@@ -329,8 +333,7 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
             The same fields as from :meth:`_preprocess`, never cut.
         """
         assert self._backend is not None, "callers check it"
-        encoding = self._backend.encode(text)
-        return {name: cast(list[int], getattr(encoding, _FIELDS[name])) for name in self._names}
+        return read_fields(self._backend.encode(text), self._names)
 
     def _measure_prompt(self, prompt: str) -> int | None:
         """Count the tokens of a prompt, remembering those of recent prompts.
@@ -359,33 +362,19 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
     def _copy_backend(self) -> Tokenizer | None:
         """Copy the tokenizer written in Rust, if it alone gives the right tokens.
 
-        ``SentenceTransformer.preprocess`` spends most of its time in Python,
-        where it keeps the other threads waiting. The copy never truncates, so
-        threads can share it without a lock.
-
         Returns
         -------
         Tokenizer | None
             The copy, or ``None`` if the model needs the code around it.
         """
-        backend = cast(Tokenizer | None, getattr(self._tokenizer, "backend_tokenizer", None))
-        if backend is None or not set(self._names) <= _FIELDS.keys():
+        self._backend = copy_backend(self._tokenizer, self._names)
+        if self._backend is None:
             return None
-        try:
-            copy = Tokenizer.from_str(backend.to_str())
-        except Exception:  # The library raises nothing narrower for parts written in Python.
-            return None
-        copy.no_padding()
-        copy.no_truncation()
-        copy.encode_special_tokens = backend.encode_special_tokens
-        self._backend = copy
-        special = " ".join(cast(list[str], self._tokenizer.all_special_tokens))
-        samples = ("warm-up", "", "  Two  words,\n\tÜBER 42 \u4f60\u597d ", f"a {special} b")
         for prompt in ("", *filter(None, self._prompts.values())):
-            for sample in samples:
+            for sample in samples(self._tokenizer):
                 if self._encode(prompt + sample) != self._preprocess(sample, prompt, truncate=False)[0]:
                     return None
-        return copy
+        return self._backend
 
 
 def _needs_prompt_length(network: SentenceTransformer) -> bool:

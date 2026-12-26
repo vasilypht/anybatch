@@ -1,13 +1,20 @@
 """What the presets for texts have in common: limits, padding, and groups by length."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import cast
 
 import numpy as np
 import torch
+from tokenizers import Encoding, Tokenizer
 from transformers import PreTrainedTokenizerBase
 
 from anybatch.errors import InvalidInputError
+
+# Tokenizing a text up to this many characters takes less time than a trip to
+# another thread.
+SHORT_CHARACTERS = 500
+# What tokenizers return for most models, and where to read it from an encoding.
+_FIELDS = {"input_ids": "ids", "token_type_ids": "type_ids", "attention_mask": "attention_mask"}
 
 
 def length_group(count: int, shortest: int = 1) -> int:
@@ -38,6 +45,74 @@ def length_group(count: int, shortest: int = 1) -> int:
     (True, False)
     """
     return max(count, shortest - 1).bit_length()
+
+
+def copy_backend(tokenizer: PreTrainedTokenizerBase, names: Collection[str]) -> Tokenizer | None:
+    """Copy the part of a tokenizer that is written in Rust.
+
+    The Python code around it takes most of the time and holds the GIL. The
+    copy never truncates, so threads can share it without a lock. Some models
+    need that code: compare the tokens on :func:`samples` before using a copy.
+
+    Parameters
+    ----------
+    tokenizer : PreTrainedTokenizerBase
+        Tokenizer of the model.
+    names : Collection[str]
+        Fields the network takes.
+
+    Returns
+    -------
+    Tokenizer | None
+        The copy, or ``None`` if there is no such part, or it does not give
+        these fields.
+    """
+    backend = cast(Tokenizer | None, getattr(tokenizer, "backend_tokenizer", None))
+    if backend is None or not set(names) <= _FIELDS.keys():
+        return None
+    try:
+        copy = Tokenizer.from_str(backend.to_str())
+    except Exception:  # The library raises nothing narrower for parts written in Python.
+        return None
+    copy.no_padding()
+    copy.no_truncation()
+    copy.encode_special_tokens = backend.encode_special_tokens
+    return copy
+
+
+def read_fields(encoding: Encoding, names: Collection[str]) -> dict[str, list[int]]:
+    """Take the input of a network from what a copied tokenizer returned.
+
+    Parameters
+    ----------
+    encoding : Encoding
+        One text.
+    names : Collection[str]
+        Fields the network takes, as given to :func:`copy_backend`.
+
+    Returns
+    -------
+    dict[str, list[int]]
+        The fields.
+    """
+    return {name: cast(list[int], getattr(encoding, _FIELDS[name])) for name in names}
+
+
+def samples(tokenizer: PreTrainedTokenizerBase) -> list[str]:
+    """List texts that show whether two ways to tokenize are equal.
+
+    Parameters
+    ----------
+    tokenizer : PreTrainedTokenizerBase
+        Tokenizer of the model; its special tokens are among the texts.
+
+    Returns
+    -------
+    list[str]
+        An empty text, spaces, capitals, several alphabets, special tokens.
+    """
+    special = " ".join(cast(list[str], tokenizer.all_special_tokens))
+    return ["warm-up", "", "  Two  words,\n\tÜBER 42 \u4f60\u597d ", f"a {special} b"]
 
 
 def pad(
