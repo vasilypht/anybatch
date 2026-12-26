@@ -23,10 +23,10 @@ below come on top of [those of the server](production.md#options). Responses sho
 not exist, such as `cuda:1`, is an error.
 
 > [!NOTE]
-> On a GPU, all presets for images and texts except `rerank` have been [measured](batching.md#on-a-gpu). The results of
-> `embeddings`, `transformers`, `timm`, and `yolo`, also as an ONNX file, have been compared with the
-> libraries there. `paddleocr` has been compared with its own results on a CPU, for English only.
-> `easyocr` and `rerank` have been checked only on a CPU.
+> On a GPU, all presets for images and texts have been [measured](batching.md#on-a-gpu). The results of
+> `embeddings`, `rerank`, `transformers`, `timm`, and `yolo`, also as an ONNX file, have been compared with
+> the libraries there. `paddleocr` has been compared with its own results on a CPU, for English only.
+> The results of `easyocr` have been checked only on a CPU.
 
 ## Which preset serves a file
 
@@ -369,7 +369,7 @@ and `documents`, or a list of them, and `data` has an entry with `results` for e
 |---|---|---|
 | `--weights` | required | Name on Hugging Face, or a folder |
 | `--device` | `auto` | |
-| `--half` | off | 16-bit floats |
+| `--half` | off | 16-bit floats; on a GPU [1.6 to 4 times faster](batching.md#on-a-gpu) for MiniLM and BGE |
 
 > [!NOTE]
 > 16-bit models, such as Qwen3-Reranker, give a slightly different score when other documents share the
