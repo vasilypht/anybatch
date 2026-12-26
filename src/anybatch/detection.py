@@ -2,7 +2,7 @@
 
 ::
 
-    folder ── config.json, modules.json ─────────> transformers, embeddings, timm
+    folder ── config.json, modules.json ─────────> transformers, embeddings, rerank, timm
     file ──┬─ PyTorch ── names of the classes ───> yolo
            ├─ pickle ─── class of the object ────> sklearn
            ├─ .onnx ─────────────────────────────> onnx
@@ -123,14 +123,19 @@ def _detect_folder(path: Path) -> Detected:
     config = _read_object(path / "config.json")
     architectures = config.get("architectures")
     architecture = str(architectures[0]) if isinstance(architectures, list) and architectures else None
+    if architecture and _is_reranker(path, config, architecture):
+        return Detected("rerank", str(path), f"config.json names {architecture} with one score for a pair of texts")
     if architecture and architecture.endswith(("ForSequenceClassification", "ForTokenClassification")):
-        # Before modules.json: rerankers of sentence-transformers have both.
+        # Before modules.json: classifiers of sentence-transformers have both.
         return Detected("transformers", str(path), f"config.json names {architecture}")
     if (path / "modules.json").is_file():
         kind = _read_object(path / "config_sentence_transformers.json").get("model_type", "SentenceTransformer")
         if (path / "config_setfit.json").is_file():
             # Served as embeddings, it would silently lose its classifier.
             kind = "SetFit"
+        if kind == "CrossEncoder":
+            # A language model; a classifier has been recognized above.
+            return Detected("rerank", str(path), "config_sentence_transformers.json names a CrossEncoder")
         if kind != "SentenceTransformer":
             raise _unknown(path, f"is a {kind} model, which no preset serves")
         return Detected("embeddings", str(path), "modules.json is that of sentence-transformers")
@@ -139,6 +144,35 @@ def _detect_folder(path: Path) -> Detected:
     if architecture:
         raise _unknown(path, f"has a model {architecture}, which no preset is sure to fit")
     raise _unknown(path, "has no config.json or modules.json that names a model")
+
+
+def _is_reranker(path: Path, config: Mapping[str, object], architecture: str) -> bool:
+    """Tell a reranker from other models that score a whole text.
+
+    Parameters
+    ----------
+    path : Path
+        Folder of the model.
+    config : Mapping[str, object]
+        Its ``config.json``.
+    architecture : str
+        Class of the network.
+
+    Returns
+    -------
+    bool
+        Whether it gives one score and was not trained for regression with
+        transformers, which notes that in the configuration. A model saved as
+        a cross-encoder is taken at its word.
+    """
+    labels = config.get("id2label")
+    if not architecture.endswith("ForSequenceClassification") or not isinstance(labels, dict) or len(labels) != 1:
+        return False
+    is_cross_encoder = (
+        "sentence_transformers" in config
+        or _read_object(path / "config_sentence_transformers.json").get("model_type") == "CrossEncoder"
+    )
+    return is_cross_encoder or config.get("problem_type") is None
 
 
 def _detect_file(path: Path) -> Detected:

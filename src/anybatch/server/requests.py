@@ -3,6 +3,9 @@
 Both forms carry the same things. In JSON, ``model``, ``input``, and
 ``background`` sit next to the model's own parameters; in a form, the inputs
 are the files named ``file`` and every other field is a parameter.
+
+A reranker also takes the body that other servers have settled on, with
+``query`` and ``documents`` in place of ``input``.
 """
 
 import json
@@ -19,6 +22,8 @@ from anybatch.inputs import InputFormat
 
 # Names the server reads itself; a model cannot use them for parameters.
 RESERVED_FIELDS = frozenset({"model", "input", "file", "background"})
+RERANK_TASK = "rerank"
+_RERANK_FIELDS = ("query", "documents")
 # A form can only carry text.
 _FLAGS: Mapping[object, bool] = {True: True, False: False, "true": True, "false": False}
 
@@ -37,15 +42,19 @@ class InferenceRequest:
         Everything else in the body.
     is_background : bool
         Whether the client wants an id now and the result later.
+    is_bare : bool
+        Whether the only input was written without ``input``, as Cohere and
+        Jina do for rerankers. The answer then has no ``data`` either.
     """
 
     model: str | None
     inputs: list[object]
     params: Mapping[str, object]
     is_background: bool = False
+    is_bare: bool = False
 
 
-async def read_request(request: Request, input_format: InputFormat) -> InferenceRequest:
+async def read_request(request: Request, input_format: InputFormat, task: str) -> InferenceRequest:
     """Read the body in whichever format the client chose.
 
     Parameters
@@ -54,6 +63,8 @@ async def read_request(request: Request, input_format: InputFormat) -> Inference
         Incoming request.
     input_format : InputFormat
         Decides whether a list is one input or several.
+    task : str
+        Task of the model.
 
     Returns
     -------
@@ -65,10 +76,18 @@ async def read_request(request: Request, input_format: InputFormat) -> Inference
     InvalidInputError
         If the body is malformed or has no input.
     """
+    is_bare = False
     if request.headers.get("content-type", "").startswith("multipart/form-data"):
         model, inputs, params = await _read_form(request)
     else:
-        model, inputs, params = await _read_json(request, input_format)
+        body = await _read_json(request)
+        is_bare = task == RERANK_TASK and "input" not in body and not body.keys().isdisjoint(_RERANK_FIELDS)
+        if is_bare:
+            body["input"] = {name: body.pop(name) for name in _RERANK_FIELDS if name in body}
+        if "input" not in body:
+            raise InvalidInputError('The body must be a JSON object with an "input" field.')
+        inputs = input_format.split(body.pop("input"))
+        model, params = body.pop("model", None), body
     if model is not None and not isinstance(model, str):
         raise InvalidInputError("model must be a string.")
     if not inputs:
@@ -78,37 +97,36 @@ async def read_request(request: Request, input_format: InputFormat) -> Inference
     # lists, which cannot be looked up.
     if not isinstance(background, bool | str) or background not in _FLAGS:
         raise InvalidInputError("background must be true or false.")
-    return InferenceRequest(model=model, inputs=inputs, params=params, is_background=_FLAGS[background])
+    return InferenceRequest(
+        model=model, inputs=inputs, params=params, is_background=_FLAGS[background], is_bare=is_bare
+    )
 
 
-async def _read_json(request: Request, input_format: InputFormat) -> tuple[object, list[object], dict[str, object]]:
+async def _read_json(request: Request) -> dict[str, object]:
     """Read a JSON body.
 
     Parameters
     ----------
     request : Request
         Incoming request.
-    input_format : InputFormat
-        Splits the ``input`` field.
 
     Returns
     -------
-    tuple[object, list[object], dict[str, object]]
-        Model, inputs, and parameters.
+    dict[str, object]
+        The body.
 
     Raises
     ------
     InvalidInputError
-        If the body is not a JSON object with an ``input``.
+        If the body is not a JSON object.
     """
     try:
         body: object = from_json(await request.body())
     except ValueError as exc:
         raise InvalidInputError("The body is not valid JSON; for files use multipart/form-data.") from exc
-    if not isinstance(body, dict) or "input" not in body:
+    if not isinstance(body, dict):
         raise InvalidInputError('The body must be a JSON object with an "input" field.')
-    inputs = input_format.split(body.pop("input"))
-    return body.pop("model", None), inputs, body
+    return body
 
 
 async def _read_form(request: Request) -> tuple[object, list[object], dict[str, object]]:

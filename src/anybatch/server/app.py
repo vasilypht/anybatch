@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, override
 import structlog
 from fastapi import FastAPI, Request, Response
 from fastapi.openapi.utils import get_openapi
+from pydantic_core import from_json
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -40,7 +41,7 @@ from anybatch.server.jobs import Job, JobStore, JobStoreFullError, JobStoreUnava
 from anybatch.server.logs import ReportedError, exception_field
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.playground import add_playground
-from anybatch.server.requests import read_request
+from anybatch.server.requests import RERANK_TASK, read_request
 from anybatch.server.tracing import RequestTracer, trace_id
 
 if TYPE_CHECKING:
@@ -389,7 +390,7 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
                 client = _identify(request, settings.authenticator)
                 if client is None:
                     raise HTTPException(401, "Invalid API key.")
-            parsed = await read_request(request, backend.input_format)
+            parsed = await read_request(request, backend.input_format, task)
             inputs = len(parsed.inputs)
             if parsed.model not in (None, settings.model_name):
                 raise HTTPException(404, f"Model {parsed.model!r} is not served here; use {settings.model_name!r}.")
@@ -416,7 +417,8 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
                     "usage": _usage(inputs, record.tokens),
                     "timings": _timings(record, time.monotonic() - began),
                 }
-                response = Response(_with_entries(head, entries, tail), media_type="application/json")
+                body = _with_fields(head, entries[0], tail) if parsed.is_bare else _with_entries(head, entries, tail)
+                response = Response(body, media_type="application/json")
                 metrics.inputs.inc(inputs)
                 metrics.tokens.inc(record.tokens or 0)
         except HTTPException as exc:
@@ -615,7 +617,7 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
             for part in (params, one_input):
                 definitions.update(part.pop("$defs", {}))
             schema["paths"][path]["post"]["requestBody"] = _request_body(
-                settings.model_name, one_input, params, has_jobs=jobs is not None
+                settings.model_name, one_input, params, has_jobs=jobs is not None, is_reranker=task == RERANK_TASK
             )
             if settings.authenticator is not None:
                 # Adds the "Authorize" button to /docs.
@@ -773,6 +775,27 @@ def _with_entries(head: Mapping[str, object], entries: Sequence[bytes], tail: Ma
     return b"".join((encode_json(head)[:-1], b',"data":[', b",".join(entries), b"],", encode_json(tail)[1:]))
 
 
+def _with_fields(head: Mapping[str, object], entry: bytes, tail: Mapping[str, object]) -> bytes:
+    """Write a body that has the fields of the only result itself, not in ``data``.
+
+    Parameters
+    ----------
+    head : Mapping[str, object]
+        First fields of the body.
+    entry : bytes
+        JSON entry of ``data``.
+    tail : Mapping[str, object]
+        Last fields of the body.
+
+    Returns
+    -------
+    bytes
+        JSON object. ``index`` and ``object`` of the entry are left out.
+    """
+    fields = {name: value for name, value in from_json(entry).items() if name not in ("index", "object")}
+    return encode_json({**head, **fields, **tail})
+
+
 def _usage(inputs: int, tokens: int | None) -> dict[str, int]:
     """Count what a request consumed.
 
@@ -857,7 +880,7 @@ def _error_response(status: int, message: str) -> Response:
 
 
 def _request_body(
-    model_name: str, one_input: Mapping[str, object], params: Mapping[str, object], *, has_jobs: bool
+    model_name: str, one_input: Mapping[str, object], params: Mapping[str, object], *, has_jobs: bool, is_reranker: bool
 ) -> dict[str, object]:
     """Describe the body of an inference request for OpenAPI.
 
@@ -871,6 +894,8 @@ def _request_body(
         Schema of the model's parameter class.
     has_jobs : bool
         Whether the server accepts background jobs.
+    is_reranker : bool
+        Whether to show that ``query`` and ``documents`` may replace ``input``.
 
     Returns
     -------
@@ -906,7 +931,13 @@ def _request_body(
 
     many_inputs = {"anyOf": [one_input, {"type": "array", "items": one_input}]}
     files = {"type": "array", "items": {"type": "string", "format": "binary"}}
-    return {
-        "required": True,
-        "content": {"application/json": body("input", many_inputs), "multipart/form-data": body("file", files)},
-    }
+    json_body = body("input", many_inputs)
+    if is_reranker:
+        one = {"query": "What is the capital of France?", "documents": ["Berlin is in Germany.", "Paris is a capital."]}
+        # As examples: a schema with two forms would leave the page at
+        # /playground without a single list of fields.
+        json_body["examples"] = {
+            "one query": {"summary": "One query, as in the APIs of Cohere and Jina", "value": one},
+            "several queries": {"summary": "Any number of queries", "value": {"input": [one, one]}},
+        }
+    return {"required": True, "content": {"application/json": json_body, "multipart/form-data": body("file", files)}}

@@ -15,8 +15,8 @@ This is the core, which is enough for [your own models](writing-models.md). Each
 pip install "anybatch[yolo]"
 ```
 
-The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `transformers`, `sklearn`,
-and `onnx`. Combine them with commas: `anybatch[yolo,sklearn]`.
+The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`,
+`transformers`, `sklearn`, and `onnx`. Combine them with commas: `anybatch[yolo,sklearn]`.
 
 If your company only allows packages of a certain age, pip and uv choose older versions of the
 dependencies themselves: all of them have one that was released by June 2026. The lowest versions are in

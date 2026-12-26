@@ -111,6 +111,13 @@ def similarity(index: int) -> float:
 print(notes[max(range(len(notes)), key=similarity)])  # Wi-Fi password: croissant
 ```
 
+**Pick the best answers from what a search found.** `anybatch serve rerank --weights BAAI/bge-reranker-v2-m3`
+
+```python
+ranking = client.rerank("When will the oven be fixed?", notes, top_n=1)
+print(notes[ranking.results[0].index])  # Oven repair is on Tuesday
+```
+
 **Find names and places in a text.** `anybatch serve transformers --weights dslim/bert-base-NER`
 
 ```python
@@ -228,6 +235,7 @@ the embeddings.
 | `easyocr` | `anybatch serve easyocr --langs ru,en` | Text in images |
 | `timm` | `anybatch serve timm --weights resnet50.a1_in1k` | Classes of images |
 | `embeddings` | `anybatch serve embeddings --weights intfloat/multilingual-e5-small` | Vectors of texts |
+| `rerank` | `anybatch serve rerank --weights BAAI/bge-reranker-v2-m3` | Documents ordered by relevance to a query |
 | `transformers` | `anybatch serve transformers --weights dslim/bert-base-NER` | Classes of texts, or names in them, by the weights |
 | `sklearn` | `anybatch serve model.joblib` | Predictions for rows of a table; XGBoost, LightGBM, and CatBoost too |
 | `onnx` | `anybatch serve model.onnx` | Whatever the model returns; an exported YOLO answers like its `.pt` file |

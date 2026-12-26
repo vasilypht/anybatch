@@ -48,7 +48,7 @@ def serve(
     model: Annotated[
         str | None,
         typer.Argument(
-            help="Preset (yolo, easyocr, paddleocr, timm, embeddings, transformers, sklearn, onnx), file or folder with weights, which chooses the preset itself (best.pt, model.joblib, ./my-bert), or file.py:Class."
+            help="Preset (yolo, easyocr, paddleocr, timm, embeddings, rerank, transformers, sklearn, onnx), file or folder with weights, which chooses the preset itself (best.pt, model.joblib, ./my-bert), or file.py:Class."
         ),
     ] = None,
     config: Annotated[Path | None, typer.Option(help="YAML file with these settings.")] = None,

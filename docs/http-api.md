@@ -48,6 +48,9 @@ They share the parameters and succeed or fail together, except in a
 [background job](background-jobs.md). If one row is itself a list, `[1, 2]` is one
 input and `[[1, 2], [3, 4]]` are two.
 
+**Rerankers** also take `query` and `documents` in place of `input`, and then answer with `results` in
+place of `data`, as Cohere and Jina do: see [presets](presets.md#rerank).
+
 **API keys**, if the server has them, are sent as `Authorization: Bearer <key>`.
 
 ## Response
@@ -78,7 +81,7 @@ input and `[[1, 2], [3, 4]]` are two.
 | `created` | Unix time in seconds |
 | `data` | One entry per input, in order. `index` and `object` are always there, the rest depends on the model: see [presets](presets.md) |
 | `usage.inputs` | Number of inputs processed: images, texts, or rows |
-| `usage.prompt_tokens`, `usage.total_tokens` | Tokens the model read. Only for models that count them, such as [embeddings](presets.md#embeddings) and [BERT](presets.md#transformers) |
+| `usage.prompt_tokens`, `usage.total_tokens` | Tokens the model read. Only for models that count them, such as [embeddings](presets.md#embeddings), [rerankers](presets.md#rerank), and [BERT](presets.md#transformers) |
 | `timings` | Where the time went, in milliseconds |
 
 In `timings`, `decode_ms` is the decoding of the inputs, `queue_ms` the wait for a batch, and

@@ -65,6 +65,7 @@ PRESETS = {
         Preset("paddleocr", "anybatch.presets.paddleocr"),
         Preset("timm", "anybatch.presets.timm"),
         Preset("embeddings", "anybatch.presets.embeddings"),
+        Preset("rerank", "anybatch.presets.rerank"),
         Preset("transformers", "anybatch.presets.transformers"),
         Preset("sklearn", "anybatch.presets.sklearn"),
         Preset("onnx", "anybatch.presets.onnx"),

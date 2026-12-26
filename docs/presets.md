@@ -10,6 +10,7 @@ A preset is a ready-made model. It returns what the library it is built on retur
 | [`paddleocr`](#paddleocr) | `anybatch serve paddleocr --lang ru` | `/v1/ocr` |
 | [`timm`](#timm) | `anybatch serve timm --weights resnet50.a1_in1k` | `/v1/classify` |
 | [`embeddings`](#embeddings) | `anybatch serve embeddings --weights intfloat/multilingual-e5-small` | `/v1/embeddings` |
+| [`rerank`](#rerank) | `anybatch serve rerank --weights BAAI/bge-reranker-v2-m3` | `/v1/rerank` |
 | [`transformers`](#transformers) | `anybatch serve transformers --weights dslim/bert-base-NER` | `/v1/classify` or `/v1/ner` |
 | [`sklearn`](#scikit-learn) | `anybatch serve model.joblib` | `/v1/classify` or `/v1/predict` |
 | [`onnx`](#onnx) | `anybatch serve model.onnx` | those of `yolo` for YOLO, else `/v1/predict` |
@@ -22,10 +23,10 @@ below come on top of [those of the server](production.md#options). Responses sho
 not exist, such as `cuda:1`, is an error.
 
 > [!NOTE]
-> On a GPU, all presets for images and texts have been [measured](batching.md#on-a-gpu). The results of
+> On a GPU, all presets for images and texts except `rerank` have been [measured](batching.md#on-a-gpu). The results of
 > `embeddings`, `transformers`, `timm`, and `yolo`, also as an ONNX file, have been compared with the
 > libraries there. `paddleocr` has been compared with its own results on a CPU, for English only.
-> `easyocr` has been checked only on a CPU.
+> `easyocr` and `rerank` have been checked only on a CPU.
 
 ## Which preset serves a file
 
@@ -41,8 +42,9 @@ anybatch serve ./my-bert
 | A `.pt` file with a model of ultralytics | `yolo` |
 | A pickle or joblib file with a model of scikit-learn, XGBoost, LightGBM, or CatBoost; any other pickle named `.joblib`, `.pkl`, or `.pickle` | `sklearn` |
 | A file named `.onnx` | `onnx` |
+| A folder with a reranker: a text classifier with a single score, or a language model saved as a `CrossEncoder` | `rerank` |
 | A folder whose `config.json` names a text classifier or a model for entities | `transformers` |
-| A folder saved by sentence-transformers | `embeddings` |
+| Any other folder saved by sentence-transformers | `embeddings` |
 | A folder saved by timm for Hugging Face | `timm` |
 
 The server logs `preset_chosen` with the preset and the reason. Choosing runs no code from the file, but
@@ -249,6 +251,63 @@ client.embeddings.create(model="embeddings", input=["first text", "second text"]
 
 E5 expects `query: ` or `passage: ` before the text but does not declare them as prompts, so write them
 into the text yourself.
+
+## Rerank
+
+```bash
+anybatch serve rerank --weights BAAI/bge-reranker-v2-m3
+```
+
+Orders documents by relevance to a query, usually the 20 to 100 that a search by `embeddings` has found.
+Serves cross-encoders that sentence-transformers can load: BGE, `cross-encoder/ms-marco-*`, and language
+models such as `Qwen/Qwen3-Reranker-0.6B`. Models that need code of their own (`trust_remote_code`) are
+not supported.
+
+The request is the one of Cohere, Jina, and vLLM, so their clients work with it, such as `Client` of the
+`cohere` package or LiteLLM with the provider `jina_ai`. `ClientV2` of `cohere` does not: it calls `/v2/rerank`.
+
+```bash
+curl localhost:8000/v1/rerank -H "Content-Type: application/json" -d '{
+  "query": "What is the capital of France?",
+  "documents": ["Berlin is the capital of Germany.", "Paris is the capital of France."],
+  "top_n": 1
+}'
+```
+
+```json
+{
+  "id": "rerank-…", "object": "list", "created": 1798282965, "model": "rerank",
+  "results": [{"index": 1, "relevance_score": 0.9998}],
+  "usage": {"inputs": 1, "prompt_tokens": 36, "total_tokens": 36},
+  "timings": {"decode_ms": 0.0, "queue_ms": 0.41, "infer_ms": 71.6, "total_ms": 73.2}
+}
+```
+
+`index` is the position of the document in the request. **The scale of `relevance_score`** is that of the
+model: BGE gives 0 to 1, while `cross-encoder/ms-marco-*` and Qwen3-Reranker give unbounded numbers. The order is
+what matters; choose a threshold for each model separately.
+
+| Parameter | Default | |
+|---|---|---|
+| `top_n` | all | Return only this many best documents |
+| `return_documents` | `false` | Add the text to each result, as `"document": {"text": …}` |
+| `prompt` | that of the model | Instruction in place of the model's own, such as "Given a question, find the paragraph of the contract that answers it". Useful for Qwen3-Reranker; models without a chat template get it in front of the query |
+| `prompt_name` | that of the model | A prompt stored with the model, by name |
+| `truncate` | `false` | Cut a document that is too long together with the query. Without it such a document is an error |
+
+**Several queries** fit into one request in the form of all other models: `input` is an object with `query`
+and `documents`, or a list of them, and `data` has an entry with `results` for each.
+[Background jobs](background-jobs.md) return their results in this form too.
+
+| Option | Default | |
+|---|---|---|
+| `--weights` | required | Name on Hugging Face, or a folder |
+| `--device` | `auto` | |
+| `--half` | off | 16-bit floats |
+
+**16-bit models**, such as Qwen3-Reranker, give a slightly different score when other documents share the
+batch, in sentence-transformers as well: by up to 0.3 on a scale of about -12 to 8. Documents with nearly equal
+scores may change places.
 
 ## transformers
 
