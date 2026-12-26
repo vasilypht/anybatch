@@ -20,7 +20,7 @@ The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`,
 
 If your company only allows packages of a certain age, pip and uv choose older versions of the
 dependencies themselves: all of them have one that was released by June 2026. The lowest versions are in
-[`pyproject.toml`](../pyproject.toml), and the tests pass on them.
+[`pyproject.toml`](https://github.com/vasilypht/anybatch/blob/main/pyproject.toml), and the tests pass on them.
 
 To work on anybatch itself or run the examples, clone the repository and use
 [uv](https://docs.astral.sh/uv/). Commands then start with `uv run`:
@@ -145,7 +145,7 @@ curl localhost:8000/v1/detect -F file=@photo.jpg -F conf=0.8
 
 Two more people were found in this photo; they are left out here.
 
-The [Python client](../client/README.md) sends the same request and returns typed results:
+The [Python client](https://vasilypht.github.io/anybatch/python-client/) sends the same request and returns typed results:
 
 ```python
 from anybatch_client import Client

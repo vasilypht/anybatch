@@ -66,7 +66,7 @@ So check `progress.failed` even if the job is `completed`.
 
 To stop a job, send `POST /v1/jobs/<id>/cancel`. Results computed before stay available.
 
-The [Python client](../client/README.md#background-jobs) does all this with `client.submit(...)` and
+The [Python client](https://vasilypht.github.io/anybatch/python-client/#background-jobs) does all this with `client.submit(...)` and
 `job.wait()`.
 
 With [separate API keys](production.md#api-keys), clients see only their own jobs. An unknown, expired,

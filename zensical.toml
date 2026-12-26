@@ -1,0 +1,78 @@
+# The site at https://vasilypht.github.io/anybatch: the pages of docs/, and a home page of its own.
+# Preview it with `uv run --group docs zensical serve`.
+[project]
+site_name = "anybatch"
+site_url = "https://vasilypht.github.io/anybatch/"
+site_description = "Serve OCR, YOLO, BERT, embeddings, and classic ML with batching built in"
+repo_url = "https://github.com/vasilypht/anybatch"
+repo_name = "vasilypht/anybatch"
+edit_uri = "edit/main/docs/"
+copyright = '<a href="https://github.com/vasilypht/anybatch/blob/main/LICENSE">Apache-2.0</a>'
+extra_css = ["assets/site.css"]
+
+# docs/README.md is the index on GitHub; here this menu and the home page replace it.
+nav = [
+  { "Home" = "index.md" },
+  { "Getting started" = "getting-started.md" },
+  { "Guides" = [
+    { "Writing a model" = "writing-models.md" },
+    { "Background jobs" = "background-jobs.md" },
+    { "Batching and tuning" = "batching.md" },
+    { "Running in production" = "production.md" },
+    { "Docker" = "docker.md" },
+  ] },
+  { "Reference" = [
+    { "Presets" = "presets.md" },
+    { "HTTP API" = "http-api.md" },
+    { "Python client" = "python-client.md" },
+  ] },
+]
+
+[project.theme]
+custom_dir = "website"
+language = "en"
+logo = "assets/logo.svg"
+favicon = "assets/logo.svg"
+font.text = "Inter"
+font.code = "JetBrains Mono"
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.tabs.sticky",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+# GitHub renders the same files, so only what it understands too may be used in them.
+[project.markdown_extensions]
+attr_list = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.magiclink = {}
+# > [!NOTE]
+pymdownx.quotes.callouts = true
+pymdownx.superfences = {}

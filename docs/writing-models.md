@@ -176,7 +176,7 @@ class Ocr(ab.Model):
         return {"lines": [text for text in texts if len(text) >= params.min_length]}
 ```
 
-This toy reads a string instead of an image; [examples/two_stages.py](../examples/two_stages.py) is a
+This toy reads a string instead of an image; [examples/two_stages.py](https://github.com/vasilypht/anybatch/blob/main/examples/two_stages.py) is a
 commented version of it.
 
 | In `run` | |
