@@ -235,4 +235,4 @@ if __name__ == "__main__":
             process.kill()
     assert response.json()["model"] == "doubler"
     assert response.json()["data"][0]["output"] == 42
-    assert '"event": "engine_stopped"' in rest
+    assert "engine_stopped" in rest

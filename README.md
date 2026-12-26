@@ -213,7 +213,7 @@ anybatch already has:
 | **Overload** | A full queue answers 429 at once, slow requests time out, and work of clients that left is dropped |
 | **Background jobs** | Send a pile of files, get an id, collect the results later |
 | **API keys** | One per client, revoked without a restart |
-| **Monitoring** | Prometheus metrics for every step, JSON logs without client data, OpenTelemetry traces |
+| **Monitoring** | Prometheus metrics for every step, logs without client data, readable or in JSON, OpenTelemetry traces |
 | **Tuning** | `anybatch tune` tries options on your machine and prints the fastest command |
 
 The API follows the style of OpenAI's: `model` and `input` in, `data` out. OpenAI's own client works with
@@ -231,6 +231,9 @@ the embeddings.
 | `transformers` | `anybatch serve transformers --weights dslim/bert-base-NER` | Classes of texts, or names in them, by the weights |
 | `sklearn` | `anybatch serve model.joblib` | Predictions for rows of a table; XGBoost, LightGBM, and CatBoost too |
 | `onnx` | `anybatch serve model.onnx` | Whatever the model returns; an exported YOLO answers like its `.pt` file |
+
+For a file or a folder of your own, `anybatch serve best.pt` or `anybatch serve ./my-bert`,
+[the contents choose the preset](https://github.com/vasilypht/anybatch/blob/main/docs/presets.md#which-preset-serves-a-file).
 
 Install the extra of the model you need, such as `pip install "anybatch[yolo]"`. Missing weights are
 downloaded on the first start. [Tests](https://github.com/vasilypht/anybatch/tree/main/tests/integration)
@@ -285,6 +288,7 @@ and shows how to measure your own model with `anybatch bench`.
 > HTTP, so put a proxy with TLS in front of it. A model file is code: serve only files you trust.
 
 [Running in production](https://github.com/vasilypht/anybatch/blob/main/docs/production.md) covers
+| [Docker](https://github.com/vasilypht/anybatch/blob/main/docs/docker.md) | build an image for the CPU or a GPU |
 settings from YAML and variables, keys, logs, metrics, tracing, and several API servers for light models.
 
 ## Documentation
@@ -304,7 +308,7 @@ settings from YAML and variables, keys, logs, metrics, tracing, and several API 
 | | |
 |---|---|
 | ✅ | Batching engine and the model API |
-| ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, JSON logs |
+| ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, logs for people or in JSON |
 | ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, text embeddings, BERT for classification and NER, scikit-learn and boosting |
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
@@ -317,8 +321,8 @@ settings from YAML and variables, keys, logs, metrics, tracing, and several API 
 | ✅ | Playground: try the served model by hand in the browser |
 | ✅ | `anybatch run`: a console for trying a model without a server, and results in JSONL |
 | ✅ | An engine in a process of its own, with one or several API servers: `--engine process`, `--api-server-count` |
+| ✅ | A Dockerfile for CPU and GPU images |
 | ⏳ | Several GPUs |
-| ⏳ | Docker images for CPU and GPU |
 
 ## Development
 

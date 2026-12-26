@@ -32,6 +32,7 @@ service, one model per process.
 | `src/anybatch/server/processes.py`, `channel.py` | `--engine process`, `--api-server-count`: the processes and the calls between them. |
 | `src/anybatch/server/playground/` | The page at `/playground`: plain HTML, CSS, and JS, no build step. |
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
+| `src/anybatch/detection.py` | Choosing a preset by the contents of a file or a folder, without unpickling it. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `src/anybatch/console/` | `anybatch run`: a model in the terminal, without a server; prompt, progress bars, saved results. |
 | `src/anybatch/banner.py` | The logo and addresses that `serve` and `run` show on a terminal, never in a log or a pipe. |
@@ -39,6 +40,7 @@ service, one model per process.
 | `src/anybatch/tune.py` | `anybatch tune`: tries options of the server and keeps the fastest. |
 | `client/` | The package `anybatch-client`: `Client`, `AsyncClient`, typed results. Imports nothing from `anybatch`. |
 | `docs/` | Documentation for users, one page per topic; `docs/README.md` is the index. |
+| `Dockerfile` | Images with chosen presets, for the CPU or NVIDIA GPUs; `docs/docker.md`. |
 | `benchmarks/` | `compare.py`: presets against calling the libraries for each request. |
 | `examples/` | Models that run without weights; `tests/unit/test_examples.py` runs them. |
 | `tests/integration/` | Presets on real weights, compared with the original libraries. |
@@ -52,12 +54,13 @@ service, one model per process.
 | Task | Command |
 | --- | --- |
 | Set up | `uv sync --all-extras` (without the extras, Pyright cannot check the presets) |
-| Run locally | `uv run anybatch serve examples/two_stages.py --log-format console` |
+| Run locally | `uv run anybatch serve examples/two_stages.py` |
 | Try a model without a server | `uv run anybatch run examples/two_stages.py` |
 | Format and lint | `uv run ruff format && uv run ruff check` |
 | Type check | `uv run pyright` |
 | Docstring check | `uv run pydoclint src client/src examples tools benchmarks` |
 | Tests and doctests | `uv run pytest` |
+| Tests on the lowest versions of dependencies | `uv venv /tmp/lowest && uv pip install -p /tmp/lowest --resolution lowest-direct --all-extras --group dev -r pyproject.toml && uv pip install -p /tmp/lowest --no-deps -e .`, then `/tmp/lowest/bin/python -m pytest -W default`, also with `-m integration`. Run it when raising or lowering a version in `pyproject.toml` |
 | Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
 | Benchmark on a GPU | `uv run --all-extras python benchmarks/compare.py yolo` (or `easyocr`, `paddleocr`, `embeddings`, `transformers`) |
 | Release | Set the same version in both `pyproject.toml` files, run `uv lock`, merge, and publish a GitHub release with the tag `v<version>` |
@@ -88,7 +91,8 @@ Implemented:
   the model.
 - Queued images stay compressed, and the number of decoded images is bounded: a 12 MP photo
   takes 36 MB decoded.
-- Logs are JSON on stdout via structlog. Errors, 429s and slow requests are always logged,
+- Logs go to stdout via structlog: readable lines by default, JSON with `--log-format json` for
+  production. Errors, 429s and slow requests are always logged,
   successful ones are sampled at 1% (`--access-log-sample`). Never log images, recognized text,
   or keys; exception messages only at debug level. `request_id` is never a metric label.
 - `box` is always `[x1, y1, x2, y2]`; four-point OCR regions use `polygon`.

@@ -11,6 +11,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated
 
+import structlog
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -24,6 +25,8 @@ from anybatch.loading import create_model, parse_options, resolve_model
 from anybatch.server.logs import LogFormat, LogLevel, configure_logging
 from anybatch.serving import prepare_server
 from anybatch.tune import MIN_GAIN, Trial, Variant, measure_server, tune
+
+_logger = structlog.get_logger("anybatch.server")
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False)
 
@@ -45,7 +48,7 @@ def serve(
     model: Annotated[
         str | None,
         typer.Argument(
-            help="Preset (yolo, easyocr, paddleocr, timm, embeddings, transformers, sklearn, onnx), file (yolo11n.pt, model.onnx), or file.py:Class."
+            help="Preset (yolo, easyocr, paddleocr, timm, embeddings, transformers, sklearn, onnx), file or folder with weights, which chooses the preset itself (best.pt, model.joblib, ./my-bert), or file.py:Class."
         ),
     ] = None,
     config: Annotated[Path | None, typer.Option(help="YAML file with these settings.")] = None,
@@ -92,7 +95,9 @@ def serve(
         float | None, typer.Option(min=0.001, help="Inputs of jobs started per minute, evenly. Default: no limit.")
     ] = None,
     log_level: Annotated[LogLevel, typer.Option(help="debug also logs every batch.")] = LogLevel.INFO,
-    log_format: Annotated[LogFormat, typer.Option(help="json or console.")] = LogFormat.JSON,
+    log_format: Annotated[
+        LogFormat, typer.Option(help="console for people, json for log collectors.")
+    ] = LogFormat.CONSOLE,
     access_log_sample: Annotated[float, typer.Option(min=0, max=1, help="Share of successful requests to log.")] = 0.01,
     slow_request_ms: Annotated[float, typer.Option(min=0, help="Always log requests this slow.")] = 1000,
     docs: Annotated[
@@ -134,6 +139,8 @@ def serve(
             raise ConfigError("Name a model: anybatch serve yolo11n.pt, ANYBATCH_MODEL, or model in the config.")
         target = resolve_model(settings.server.model)
         configure_logging(settings.server.log_level, settings.server.log_format)
+        if target.preset is not None:
+            _logger.info("preset_chosen", preset=target.preset, reason=target.reason)
         run_server = prepare_server(target.factory, settings, name=target.name, implied=target.options)
     except (AnyBatchError, OSError, TypeError, ValueError) as exc:
         if log_level is LogLevel.DEBUG:

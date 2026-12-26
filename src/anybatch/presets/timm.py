@@ -35,7 +35,8 @@ class TimmClassifier(Model[Image, ClassifyParams]):
     Parameters
     ----------
     weights : str
-        Name in timm, such as ``resnet50.a1_in1k``, or ``hf-hub:user/model``.
+        Name in timm, such as ``resnet50.a1_in1k``, ``hf-hub:user/model``, or
+        ``local-dir:path`` for a folder.
     checkpoint : str | None
         File with the weights of a fine-tuned model. Nothing is downloaded
         then, and `weights` only names the architecture.
@@ -127,7 +128,7 @@ def create(
     Parameters
     ----------
     weights : str
-        Name in timm, or ``hf-hub:user/model``.
+        Name in timm, ``hf-hub:user/model``, or ``local-dir:path``.
     checkpoint : str | None
         File with fine-tuned weights.
     labels : list[str] | None

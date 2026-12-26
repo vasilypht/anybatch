@@ -14,9 +14,6 @@ A preset is a ready-made model. It returns what the library it is built on retur
 | [`sklearn`](#scikit-learn) | `anybatch serve model.joblib` | `/v1/classify` or `/v1/predict` |
 | [`onnx`](#onnx) | `anybatch serve model.onnx` | those of `yolo` for YOLO, else `/v1/predict` |
 
-A file selects its preset by suffix: `.pt` is `yolo`; `.joblib`, `.pkl`, and `.pickle` are
-`sklearn`; `.onnx` is `onnx`. The long form is the same: `anybatch serve yolo --weights yolo11n.pt`.
-
 Every preset is installed with [an extra of the same name](getting-started.md#install). The options
 below come on top of [those of the server](production.md#options). Responses show one entry of
 `data`; [the rest of the response](http-api.md#response) is the same for all models.
@@ -29,6 +26,43 @@ not exist, such as `cuda:1`, is an error.
 > `embeddings`, `transformers`, `timm`, and `yolo`, also as an ONNX file, have been compared with the
 > libraries there. `paddleocr` has been compared with its own results on a CPU, for English only.
 > `easyocr` has been checked only on a CPU.
+
+## Which preset serves a file
+
+Give a file or a folder instead of a preset, and anybatch looks inside to choose one:
+
+```bash
+anybatch serve best.pt
+anybatch serve ./my-bert
+```
+
+| What it finds | Preset |
+|---|---|
+| A `.pt` file with a model of ultralytics | `yolo` |
+| A pickle or joblib file with a model of scikit-learn, XGBoost, LightGBM, or CatBoost; any other pickle named `.joblib`, `.pkl`, or `.pickle` | `sklearn` |
+| A file named `.onnx` | `onnx` |
+| A folder whose `config.json` names a text classifier or a model for entities | `transformers` |
+| A folder saved by sentence-transformers | `embeddings` |
+| A folder saved by timm for Hugging Face | `timm` |
+
+The server logs `preset_chosen` with the preset and the reason. Choosing runs no code from the file, but
+serving a `.pt` or a pickle does, so serve only files you trust.
+
+If the contents do not settle it, the server does not guess: it stops, says what it found, and asks for a
+preset. That happens most often with a PyTorch file that holds only weights, because it does not say which
+network they belong to.
+
+A preset you name yourself always wins, whatever the file looks like:
+
+```bash
+anybatch serve yolo --weights best.pt
+anybatch serve transformers --weights ./my-bert
+```
+
+Name it also for weights on Hugging Face, such as `--weights dslim/bert-base-NER`. A missing `.pt` file is
+taken for YOLO, so that ultralytics can download `yolo11n.pt`.
+
+## Decoding of images
 
 JPEG files are decoded with OpenCV, which comes with `yolo`, `easyocr`, and `paddleocr`.
 Without it, Pillow decodes the same pixels more slowly, and the server logs `opencv_not_available` at
@@ -158,6 +192,8 @@ RapidOCR pads each line to the widest of its neighbors; anybatch pads to a width
 them. So scores can differ by a few hundredths, and an unclear line can get another character or space,
 as it does in RapidOCR itself when its batch size changes.
 
+RapidOCR before version 3.10 often misses that a long line is upside down, and then reads nonsense.
+
 ## timm
 
 Image classifiers from [timm](https://github.com/huggingface/pytorch-image-models), with the
@@ -165,7 +201,7 @@ preprocessing timm keeps for the weights.
 
 | Option | Default | |
 |---|---|---|
-| `--weights` | required | A name in timm, such as `resnet50.a1_in1k`, or `hf-hub:user/model` |
+| `--weights` | required | A name in timm, such as `resnet50.a1_in1k`, `hf-hub:user/model`, or `local-dir:path` for a folder |
 | `--checkpoint` | none | File with fine-tuned weights; `--weights` then only names the architecture |
 | `--labels` | from the weights | Class names, `cat,dog`, or a `.txt` file with one per line. Required with `--checkpoint` |
 | `--device` | `auto` | PyTorch device |
