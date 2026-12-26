@@ -95,6 +95,8 @@ Implemented:
   production. Errors, 429s and slow requests are always logged,
   successful ones are sampled at 1% (`--access-log-sample`). Never log images, recognized text,
   or keys; exception messages only at debug level. `request_id` is never a metric label.
+- `/v1/rerank` takes `query` and `documents` and answers with `results`, as Cohere and Jina do,
+  because existing clients expect it.
 - `box` is always `[x1, y1, x2, y2]`; four-point OCR regions use `polygon`.
 - A preset must give the same results as the library it is built on. Its test compares them, with
   several requests in a batch.
