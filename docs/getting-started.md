@@ -18,18 +18,27 @@ pip install "anybatch[yolo]"
 The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`,
 `transformers`, `sklearn`, and `onnx`. Combine them with commas: `anybatch[yolo,sklearn]`.
 
-If your company only allows packages of a certain age, pip and uv choose older versions of the
-dependencies themselves: all of them have one that was released by June 2026. The lowest versions are in
+<details markdown>
+<summary>Your company only allows packages of a certain age</summary>
+
+pip and uv choose older versions of the dependencies themselves: all of them have one that was released
+by June 2026. The lowest versions are in
 [`pyproject.toml`](https://github.com/vasilypht/anybatch/blob/main/pyproject.toml), and the tests pass on them.
 
-To work on anybatch itself or run the examples, clone the repository and use
-[uv](https://docs.astral.sh/uv/). Commands then start with `uv run`:
+</details>
+
+<details markdown>
+<summary>You want to work on anybatch itself or run the examples</summary>
+
+Clone the repository and use [uv](https://docs.astral.sh/uv/). Commands then start with `uv run`:
 
 ```bash
 git clone https://github.com/vasilypht/anybatch && cd anybatch
 uv sync --all-extras
 uv run anybatch --help
 ```
+
+</details>
 
 ## Try a model in the terminal
 
@@ -114,11 +123,26 @@ Logs are written for people. Add `--log-format json` if a program collects them;
 
 ## Send a request
 
-Upload a file. Parameters of the model are ordinary form fields:
+Upload a file. In a form, parameters of the model are ordinary fields. The
+[Python client](https://vasilypht.github.io/anybatch/python-client/) sends the same request and returns typed results:
 
-```bash
+<div class="tabs" markdown>
+
+```bash title="curl"
 curl localhost:8000/v1/detect -F file=@photo.jpg -F conf=0.8
 ```
+
+```python title="Python"
+from anybatch_client import Client
+
+with Client("http://localhost:8000") as client:
+    for detection in client.detect("photo.jpg", conf=0.8).detections:
+        print(detection.label, detection.score, detection.box)
+```
+
+</div>
+
+The server answers with JSON:
 
 ```json
 {
@@ -145,16 +169,6 @@ curl localhost:8000/v1/detect -F file=@photo.jpg -F conf=0.8
 
 Two more people were found in this photo; they are left out here.
 
-The [Python client](https://vasilypht.github.io/anybatch/python-client/) sends the same request and returns typed results:
-
-```python
-from anybatch_client import Client
-
-with Client("http://localhost:8000") as client:
-    for detection in client.detect("photo.jpg", conf=0.8).detections:
-        print(detection.label, detection.score, detection.box)
-```
-
 ## Try it in the browser
 
 Open <http://localhost:8000/playground>, choose or paste an image, and move the thresholds. The page
@@ -179,10 +193,13 @@ anybatch serve yolo11n.pt --playground-examples samples/
 ```
 
 Every file in the directory, up to 50, becomes a button. For models that take text, a `.txt` file is one
-input; for tables and other JSON, a `.json` file is what goes into `input`. Anyone who can open the
-page can read these files, even if the server has API keys.
+input; for tables and other JSON, a `.json` file is what goes into `input`.
 
-<http://localhost:8000/docs> describes all endpoints and the parameters of the served model.
+> [!WARNING]
+> Anyone who can open the page can read these files, even if the server has API keys.
+
+> [!TIP]
+> <http://localhost:8000/docs> describes all endpoints and the parameters of the served model.
 
 ## Try it without weights
 
@@ -200,6 +217,22 @@ curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
 
 ## Next steps
 
-- [Presets](presets.md): the options and responses of each ready-made model.
-- [Writing a model](writing-models.md): from one method to several batched stages.
-- [Running in production](production.md): what to set before opening a server to others.
+<div class="grid cards" markdown>
+
+- **[Examples](examples.md)**
+
+    Small tasks from start to finish.
+
+- **[Presets](presets.md)**
+
+    The options and responses of each ready-made model.
+
+- **[Writing a model](writing-models.md)**
+
+    From one method to several batched stages.
+
+- **[Running in production](production.md)**
+
+    What to set before opening a server to others.
+
+</div>

@@ -25,12 +25,18 @@ A request is JSON or a file upload. Both carry the same things:
 
 An unknown parameter is an error, not ignored. So is a `model` other than the served one.
 
-```bash
-curl localhost:8000/v1/detect -F file=@photo.jpg -F conf=0.4
+<div class="tabs" markdown>
 
+```bash title="File"
+curl localhost:8000/v1/detect -F file=@photo.jpg -F conf=0.4
+```
+
+```bash title="JSON"
 curl localhost:8000/v1/classify -H "Content-Type: application/json" \
   -d '{"input": [5.1, 3.5, 1.4, 0.2], "top_k": 2}'
 ```
+
+</div>
 
 **Images** are JPEG, PNG, WebP, BMP, TIFF, or GIF, of up to 50 megapixels. In JSON they are base64,
 with or without a `data:` prefix. URLs are not supported. The EXIF rotation is applied, so
@@ -44,9 +50,11 @@ coordinates refer to the image as people see it.
 curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg
 ```
 
-They share the parameters and succeed or fail together, except in a
-[background job](background-jobs.md). If one row is itself a list, `[1, 2]` is one
-input and `[[1, 2], [3, 4]]` are two.
+If one row is itself a list, `[1, 2]` is one input and `[[1, 2], [3, 4]]` are two.
+
+> [!NOTE]
+> Inputs of one request share the parameters and succeed or fail together, except in a
+> [background job](background-jobs.md).
 
 **Rerankers** also take `query` and `documents` in place of `input`, and then answer with `results` in
 place of `data`, as Cohere and Jina do: see [presets](presets.md#rerank).
@@ -83,6 +91,14 @@ place of `data`, as Cohere and Jina do: see [presets](presets.md#rerank).
 | `usage.inputs` | Number of inputs processed: images, texts, or rows |
 | `usage.prompt_tokens`, `usage.total_tokens` | Tokens the model read. Only for models that count them, such as [embeddings](presets.md#embeddings), [rerankers](presets.md#rerank), and [BERT](presets.md#transformers) |
 | `timings` | Where the time went, in milliseconds |
+
+```mermaid
+flowchart LR
+    request["request"] --> decode["decode_ms<br/>decoding"]
+    decode --> queue["queue_ms<br/>wait for a batch"]
+    queue --> infer["infer_ms<br/>run of the batch"]
+    infer --> response["response"]
+```
 
 In `timings`, `decode_ms` is the decoding of the inputs, `queue_ms` the wait for a batch, and
 `infer_ms` the run time of the batches the request was in. The last two are summed over the stages of

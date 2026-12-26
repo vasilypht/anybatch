@@ -13,7 +13,7 @@ anybatch does not care what runs inside a method: PyTorch, ONNX Runtime, scikit-
 
 ## One stage
 
-```python
+```python title="spam.py" hl_lines="12 13"
 import re
 
 import anybatch as ab
@@ -48,10 +48,12 @@ works too: `anybatch serve my_package.models:Spam`.
 
 - Write a plain `def`, not `async def`. All batched methods of a model run in one thread, one batch
   at a time, so they need no locks.
-- A method that fails is called again with parts of the batch, to find the item at fault. It must be
-  safe to repeat.
 - Items of one batch come from different requests and may have different parameters. Apply parameters
   in `run`, or send them along with each item.
+
+> [!IMPORTANT]
+> A method that fails is called again with parts of the batch, to find the item at fault. It must be
+> safe to repeat.
 
 ## Inputs
 
@@ -145,7 +147,15 @@ curl localhost:8000/v1/classify -H "Content-Type: application/json" \
 `run` reads top to bottom, like code for one request. The stages it awaits are batched separately, so
 the lines of different pages are recognized together:
 
-```python
+```mermaid
+flowchart LR
+    page["page"] --> detect["detect<br/>batch of pages"]
+    detect --> cut["offload(cut_out)<br/>CPU pool"]
+    cut --> recognize["recognize.map<br/>batch of lines"]
+    recognize --> text["text"]
+```
+
+```python hl_lines="24 25 26 27 28"
 class OcrParams(ab.Params):
     min_length: int = 1
 
@@ -186,9 +196,10 @@ commented version of it.
 | `await self.offload(func, *args)` | Runs CPU work, such as cropping or NMS, in a thread pool |
 | `self.count_tokens(n)` | Adds the tokens of this input to `usage` of the response |
 
-`run` shares the event loop with all other requests. Move anything that computes for more than about a
-millisecond into a stage or into `offload`. The latter helps with code that releases the GIL, as NumPy,
-OpenCV, and Pillow do for large arrays.
+> [!WARNING]
+> `run` shares the event loop with all other requests. Move anything that computes for more than about a
+> millisecond into a stage or into `offload`. The latter helps with code that releases the GIL, as NumPy,
+> OpenCV, and Pillow do for large arrays.
 
 `key` decides which items may share a batch. Use it when a batch must have one shape,
 `key=lambda image: image.shape`, or to keep items of similar size together. It runs for every item, so
@@ -284,10 +295,12 @@ site = FastAPI(lifespan=app.router.lifespan_context)
 site.mount("/ocr", app)  # POST /ocr/v1/ocr
 ```
 
-The lifespan loads the model. A mounted application does not get it by itself, and without it
-requests are answered with 503.
+> [!IMPORTANT]
+> The lifespan loads the model. A mounted application does not get it by itself, and without it
+> requests are answered with 503.
 
-Keep one worker process per GPU: each worker of the ASGI server loads its own copy of the model.
+> [!TIP]
+> Keep one worker process per GPU: each worker of the ASGI server loads its own copy of the model.
 
 Arguments have the names of the [options](production.md#options) with underscores, such as
 `max_pending=512` or `max_batch_size={"recognize": 64}`. They are defaults: YAML and variables

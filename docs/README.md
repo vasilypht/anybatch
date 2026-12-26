@@ -1,11 +1,13 @@
 # anybatch documentation
 
 anybatch serves models that are not LLMs: OCR, detection, classifiers, classic ML. One server runs
-one model and batches the requests that are in flight.
+one model and batches the requests that are in flight. These pages are easier to read on
+[the site](https://vasilypht.github.io/anybatch/), which has a search.
 
 | Page | Read it to |
 |---|---|
 | [Getting started](getting-started.md) | install anybatch, try a model in the terminal, serve it, and send the first request |
+| [Examples](examples.md) | see small tasks from start to finish |
 | [Presets](presets.md) | serve YOLO, EasyOCR, PaddleOCR, timm, sentence-transformers, scikit-learn, or ONNX models without writing code |
 | [Writing a model](writing-models.md) | serve a model of your own |
 | [HTTP API](http-api.md) | look up requests, responses, and errors |
@@ -14,6 +16,7 @@ one model and batches the requests that are in flight.
 | [Docker](docker.md) | build an image for the CPU or a GPU |
 | [Batching and tuning](batching.md) | understand how batches form, measure a server, and tune it |
 | [Python client](https://github.com/vasilypht/anybatch/blob/main/client/README.md) | call a server from Python with typed results |
+| [Roadmap](roadmap.md) | see what is done and what comes next |
 
 Models that run without weights are in [examples](https://github.com/vasilypht/anybatch/tree/main/examples). A running server documents the
 parameters of its own model at `/docs`, and has a page for trying it at `/playground`.

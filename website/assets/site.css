@@ -8,6 +8,7 @@
   --ab-a: light-dark(#1f4ed8, #86a5ff);
   --ab-b: light-dark(#d9541e, #ff9a6b);
   --ab-c: light-dark(#12875d, #5fd0a3);
+  --ab-violet: light-dark(#7a3fd1, #b795f5);
   --ab-on: light-dark(#ffffff, #0d1220);
   --md-primary-fg-color: var(--ab-a);
   --md-accent-fg-color: var(--ab-a);
@@ -18,6 +19,26 @@
 
 /* Names of presets are short enough to stay whole. */
 .md-typeset td a code { white-space: nowrap; }
+
+.md-typeset table:not([class]) th { background: var(--ab-frame); }
+.md-typeset table:not([class]) tbody tr:hover { background: color-mix(in srgb, var(--ab-a) 5%, transparent); }
+
+/* What one must not miss gets a color of its own; the theme shows it as a note. */
+.md-typeset .admonition.important { background: color-mix(in srgb, var(--ab-violet) 10%, transparent); }
+.md-typeset .important > .admonition-title::before { background: var(--ab-violet); mask-image: url("important.svg"); -webkit-mask-image: url("important.svg"); }
+.md-typeset .admonition, .md-typeset details { font-size: 0.7rem; }
+
+.md-typeset .grid.cards > ul > li { background: var(--ab-panel); }
+.md-typeset .grid.cards > ul > li:hover { border-color: var(--ab-a); }
+.md-typeset .mermaid { margin-block: 1.4rem; }
+
+.tabs { margin-block: 1em; }
+.tabs__bar { display: flex; gap: 0.2rem; overflow-x: auto; margin-bottom: 0.5rem; border-bottom: 1px solid var(--ab-line); }
+.tabs__bar button { flex: none; padding: 0.45rem 0.7rem; font-size: 0.7rem; font-weight: 600; color: var(--ab-muted); border-bottom: 2px solid transparent; cursor: pointer; }
+.tabs__bar button:hover { color: var(--ab-ink); }
+.tabs__bar button[aria-selected="true"] { color: var(--ab-a); border-color: var(--ab-a); }
+.tabs__bar button:focus-visible { outline: 2px solid var(--ab-a); outline-offset: -2px; }
+.tabs--on > .highlight { margin-block: 0; }
 
 /* ------------------------------------------------------------- home page */
 
@@ -35,15 +56,12 @@
 .ab-hero g rect { fill: var(--c); }
 .ab-hero g .ab-page { fill-opacity: 0.1; }
 .ab-hero g path { fill: none; stroke: var(--c); stroke-width: 2.2; stroke-opacity: 0.5; }
-.ab-hero g .ab-flow { stroke-width: 5; stroke-linecap: round; stroke-opacity: 0; stroke-dasharray: 5 200; animation: ab-flow 3.6s ease-in-out infinite; }
+/* Two dashes per line, half a line apart: moved by that half, the picture repeats without a seam. */
+.ab-hero g .ab-flow { stroke-width: 5; stroke-linecap: round; stroke-opacity: 1; stroke-dasharray: 6 44; animation: ab-flow 2.4s linear infinite; }
 .ab-hero text { fill: var(--ab-ink); font-size: 18px; font-weight: 700; }
 .ab-hero .ab-name { fill: var(--c); font-size: 26px; }
 .ab-hero .ab-slot { fill: var(--ab-on); font-size: 17px; }
-@keyframes ab-flow {
-  0% { stroke-dashoffset: 0; stroke-opacity: 1; }
-  35% { stroke-dashoffset: -95; stroke-opacity: 1; }
-  40%, 100% { stroke-dashoffset: -95; stroke-opacity: 0; }
-}
+@keyframes ab-flow { to { stroke-dashoffset: -50; } }
 @media (prefers-reduced-motion: reduce) { .ab-hero g .ab-flow { animation: none; } }
 
 .ab-home .ab-band + .ab-band { border-top: 1px solid var(--ab-line); }
@@ -58,14 +76,22 @@
 .ab-bars i { flex: none; width: calc(var(--w) * 0.82); height: 1.1rem; border-radius: 0.2rem; background: color-mix(in srgb, var(--ab-muted) 45%, transparent); }
 .ab-bars .ab-fast { font-weight: 700; color: var(--ab-ink); }
 .ab-bars .ab-fast i { background: var(--ab-a); }
-.ab-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 1.4rem 2rem; }
-.ab-facts p { margin: 0; }
-.ab-facts strong { display: block; }
+.ab-facts li > p:first-child { margin: 0 0 0.4rem; }
+.ab-facts .twemoji { display: inline-grid; place-items: center; width: 1.8rem; height: 1.8rem; border-radius: 0.4rem; color: var(--ab-a); background: color-mix(in srgb, var(--ab-a) 12%, transparent); }
+.ab-facts .twemoji svg { width: 1rem; height: 1rem; }
+.ab-facts li p + p { margin: 0.2rem 0 0; }
+.ab-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.8rem; }
+.ab-pair[hidden] { display: none; }
+/* Four in a row, so that eight leave no hole. */
+.md-typeset .ab-facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5rem), 1fr)); }
+.md-typeset .ab-pair > .highlight { display: flex; flex-direction: column; margin: 0; }
+.ab-pair pre { flex: 1; }
+.ab-pair pre > code { height: 100%; }
 
 /* The width at which the theme turns its menu into a drawer. */
 @media (min-width: 76.25em) { .ab-drawer { display: none; } }
 @media (max-width: 52em) {
-  .ab-hero__inner, .ab-split { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
+  .ab-hero__inner, .ab-split, .ab-pair { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
   .ab-hero__inner, .ab-band { padding: 2rem 0.8rem; }
   .ab-bars i { width: calc(var(--w) * 0.62); }
 }
