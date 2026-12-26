@@ -1,16 +1,27 @@
 """Pipelines of the client: order, branches, retries, and mistakes found early."""
 
-# pyright: reportUnusedExpression=false
-# An arrow between steps, a >> b, is a statement here.
-
+import ast
 import asyncio
+import sys
 from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
 from typing import Literal, override
 
 import httpx2
 import pytest
-from anybatch_client import AsyncClient, OverloadedError
-from anybatch_client.pipeline import Branch, Callback, Event, Node, Outcome, Pipeline, PipelineError, StepError
+from anybatch_client import AsyncClient, OverloadedError, _pipeline_graph, _pipeline_run
+from anybatch_client.pipeline import (
+    Branch,
+    Callback,
+    Chain,
+    Component,
+    Event,
+    Outcome,
+    Pipeline,
+    PipelineError,
+    StepError,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -20,7 +31,7 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-class QuickPipeline[InputT](Pipeline[InputT]):
+class QuickPipeline(Pipeline):
     """Records the waits before retries instead of sleeping."""
 
     waits: list[float]
@@ -30,27 +41,31 @@ class QuickPipeline[InputT](Pipeline[InputT]):
         self.waits = [*getattr(self, "waits", []), seconds]
 
 
-class Split(Node):
+class Split(Component):
     async def run(self, line: str) -> list[str]:
         return line.split()
 
 
-class Upper(Node):
+class Upper(Component):
     def run(self, word: str) -> str:
         return word.upper()
 
 
-class Join(Node):
+class Length(Component):
+    async def run(self, text: str) -> int:
+        return len(text)
+
+
+class Join(Component):
     async def run(self, words: list[str], louder: str = "") -> str:
         return "-".join(words) + louder
 
 
-class Flaky(Node):
+class Flaky(Component):
     """Fails with the given errors, one per call, and then works."""
 
-    def __init__(self, *errors: Exception) -> None:
-        self.errors: list[Exception] = list(errors)
-        self.calls: int = 0
+    errors: list[Exception]
+    calls: int = 0
 
     async def run(self, line: str) -> str:
         self.calls += 1
@@ -80,7 +95,7 @@ class Recorder(Callback):
         self.seen.append(("error", event.step, event.attempt))
 
     @override
-    def on_finish(self, outcome: Outcome[object]) -> None:
+    def on_finish(self, outcome: Outcome) -> None:
         self.seen.append(("finish", str(outcome.input), outcome.index))
 
 
@@ -92,50 +107,71 @@ def kind_of(line: str) -> Literal["a", "b"]:
     return "a" if line.startswith("a") else "b"
 
 
-async def test_step_with_each_keeps_the_order_of_elements() -> None:
-    flow = Pipeline("line", str)
-    split = flow.add(Split(), out="parts")
-    upper = flow.add(Upper(), each="parts", out="words")
-    join = flow.add(Join())
-    flow.start >> split >> upper >> join
-    outcome = await flow.run("to be or not")
-    assert outcome[upper] == ["TO", "BE", "OR", "NOT"]
+async def test_component_with_each_keeps_the_order_of_elements() -> None:
+    split, upper, join = Split(out="parts"), Upper(each="parts", out="words"), Join()
+    outcome = await Pipeline(split >> upper >> join).run("to be or not")
+    assert outcome.all(upper) == ["TO", "BE", "OR", "NOT"]
     assert outcome[join] == "TO-BE-OR-NOT"
-    assert outcome.data == {"line": "to be or not", "parts": ["to", "be", "or", "not"], "words": outcome[upper]}
+    assert outcome.data == {"line": "to be or not", "parts": ["to", "be", "or", "not"], "words": outcome.all(upper)}
+    with pytest.raises(TypeError, match="use all"):
+        _ = outcome[upper]
 
 
-async def test_branches_meet_again_and_a_missing_value_keeps_its_default() -> None:
-    flow = Pipeline("line", str)
-    split = flow.add(Split(), out="words")
-    shout = flow.add(Upper(), inputs={"word": "line"}, out="louder")
-    join = flow.add(Join())
-    flow.start >> split
-    split >> Branch(is_long, yes=shout, no=join)
-    shout >> join
+async def test_what_follows_a_branch_runs_after_every_way() -> None:
+    split, join = Split(out="words"), Join()
+    shout = Upper(inputs={"word": "line"}, out="louder")
+    flow = Pipeline(split >> Branch(is_long, yes=shout, no=None) >> join)
     long, short = await flow.run("a b"), await flow.run("a")
     assert (long[join], short[join]) == ("a-bA B", "a")
     assert short.get(shout) is None
-    with pytest.raises(KeyError, match="Upper did not run"):
+    with pytest.raises(KeyError, match="Upper> did not run"):
         _ = short[shout]
 
 
-async def test_branch_may_end_the_pipeline() -> None:
-    flow = Pipeline("line", str)
-    upper = flow.add(Upper(), inputs={"word": "line"})
-    flow.start >> Branch(kind_of, a=upper, b=None)
-    assert [outcome.get(upper) async for outcome in flow.stream(["ab", "ba"])] == ["AB", None]
+async def test_branch_may_come_first_and_contain_another() -> None:
+    def is_short(line: str) -> bool:
+        return len(line) < 3
+
+    upper = Upper(inputs={"word": "line"})
+    flow = Pipeline(Branch(kind_of, a=Branch(is_short, yes=upper, no=None), b=None))
+    assert [outcome.get(upper) async for outcome in flow.stream(["ab", "abc", "ba"])] == ["AB", None, None]
+
+
+async def test_chain_works_like_a_component_in_several_pipelines() -> None:
+    upper, join = Upper(each="parts", out="words"), Join(out="text")
+    shout = upper >> join
+    split, length = Split(out="parts"), Length()
+    assert (await Pipeline(split >> shout).run("a b"))[join] == "A-B"
+    assert (await Pipeline(split >> shout >> length).run("a b"))[length] == 3
+
+
+async def test_parts_in_a_list_run_side_by_side() -> None:
+    met = asyncio.Barrier(2)
+
+    class Meet(Component):
+        async def run(self, line: str) -> str:
+            _ = await met.wait()
+            return line
+
+    class Both(Component):
+        async def run(self, first: str, second: str) -> str:
+            return first + second
+
+    both = Both()
+    flow = Pipeline([Meet(out="first"), Meet(out="second")] >> both)
+    async with asyncio.timeout(5):
+        assert (await flow.run("x"))[both] == "xx"
 
 
 async def test_failed_input_does_not_stop_others_and_order_is_kept() -> None:
-    class Slow(Node):
+    class Slow(Component):
         async def run(self, delay: int) -> int:
             for _ in range(delay):
                 await asyncio.sleep(0)
             return 10 // delay
 
-    flow = Pipeline("delay", int, concurrency=2)
-    slow = flow.add(Slow())
-    flow.start >> slow
+    slow = Slow()
+    flow = Pipeline(slow, concurrency=2)
     outcomes = [outcome async for outcome in flow.stream([5, 0, 1, 2])]
     assert [outcome.input for outcome in outcomes] == [5, 0, 1, 2]
     assert [outcome.error is None for outcome in outcomes] == [True, False, True, True]
@@ -148,7 +184,7 @@ async def test_no_more_inputs_run_at_once_than_allowed_and_leaving_early_stops_t
     active: set[int] = set()
     peak = 0
 
-    class Work(Node):
+    class Work(Component):
         async def run(self, number: int) -> None:
             nonlocal peak
             active.add(number)
@@ -158,8 +194,7 @@ async def test_no_more_inputs_run_at_once_than_allowed_and_leaving_early_stops_t
             finally:
                 active.remove(number)
 
-    flow = Pipeline("number", int, concurrency=3)
-    flow.start >> flow.add(Work())
+    flow = Pipeline(Work(), concurrency=3)
     stream = flow.stream(range(100))
     _ = await anext(stream)
     await asyncio.sleep(0)
@@ -171,7 +206,7 @@ async def test_no_more_inputs_run_at_once_than_allowed_and_leaving_early_stops_t
 async def test_step_limit_is_shared_by_all_inputs() -> None:
     active = peak = 0
 
-    class Work(Node):
+    class Work(Component):
         async def run(self, word: str) -> str:
             nonlocal active, peak
             active += 1
@@ -180,16 +215,14 @@ async def test_step_limit_is_shared_by_all_inputs() -> None:
             active -= 1
             return word
 
-    flow = Pipeline("line", str)
-    flow.start >> flow.add(Split(), out="words") >> flow.add(Work(), each="words", concurrency=2)
+    flow = Pipeline(Split(out="words") >> Work(each="words", concurrency=2))
     assert all([outcome.error is None async for outcome in flow.stream(["a b c d"] * 5)])
     assert peak == 2
 
 
 async def test_callbacks_hear_every_attempt() -> None:
-    heard, node = Recorder(), Flaky(OverloadedError(429, "Full."))
-    flow = QuickPipeline("line", str, callbacks=[heard])
-    flow.start >> flow.add(node, retries=1)
+    heard, node = Recorder(), Flaky([OverloadedError(429, "Full.")], retries=1)
+    flow = QuickPipeline(node, callbacks=[heard])
     assert (await flow.run("x")).error is None
     assert heard.seen == [("start", "Flaky", 1), ("retry", "Flaky", 1), ("success", "Flaky", 1), ("finish", "x", 0)]
 
@@ -206,9 +239,8 @@ async def test_callbacks_hear_every_attempt() -> None:
 async def test_only_passing_errors_are_retried(
     error: Exception, retry_on: tuple[type[Exception], ...], calls: int
 ) -> None:
-    node = Flaky(*[error] * 9)
-    flow = QuickPipeline("line", str)
-    flow.start >> flow.add(node, retries=2, retry_on=retry_on)
+    node = Flaky([error] * 9, retries=2, retry_on=retry_on)
+    flow = QuickPipeline(node)
     assert (await flow.run("x")).error is not None
     assert node.calls == calls
 
@@ -235,16 +267,14 @@ class BusyClient(AsyncClient):
 
 @pytest.mark.parametrize(("retries", "requests"), [(3, 4), (0, 1), (None, 3)])
 async def test_retries_of_step_and_client_do_not_multiply(retries: int | None, requests: int) -> None:
-    class Ask(Node):
-        def __init__(self, client: AsyncClient) -> None:
-            self.client: AsyncClient = client
+    class Ask(Component):
+        client: AsyncClient
 
         async def run(self, line: str) -> object:
             return await self.client.infer("any", line)
 
     async with BusyClient() as client:
-        flow = QuickPipeline("line", str)
-        flow.start >> flow.add(Ask(client), retries=retries)
+        flow = QuickPipeline(Ask(client, retries=retries))
         assert (await flow.run("x")).error is not None
         assert client.requests == requests
         # What the server asked for in Retry-After is respected.
@@ -255,12 +285,11 @@ async def test_retries_of_step_and_client_do_not_multiply(retries: int | None, r
 
 
 async def test_timeout_is_an_error_of_the_step() -> None:
-    class Stuck(Node):
+    class Stuck(Component):
         async def run(self, line: str) -> None:
             await asyncio.sleep(60)
 
-    flow = Pipeline("line", str)
-    flow.start >> flow.add(Stuck(), timeout=0.001)
+    flow = Pipeline(Stuck(timeout=0.001))
     assert "Stuck failed: TimeoutError: no result within 0.001 s" in str((await flow.run("x")).error)
 
 
@@ -270,76 +299,83 @@ async def test_broken_callback_does_not_break_the_pipeline() -> None:
         def on_start(self, event: Event) -> None:
             raise RuntimeError
 
-    flow = Pipeline("line", str, callbacks=[Broken()])
-    flow.start >> flow.add(Split())
+    flow = Pipeline(Split(), callbacks=[Broken()])
     assert (await flow.run("x")).error is None
 
 
-def lonely(flow: Pipeline[str]) -> None:
-    _ = flow.add(Split())
-
-
-def circle(flow: Pipeline[str]) -> None:
-    first, second = flow.add(Split()), flow.add(Split())
-    flow.start >> first >> second >> first
-
-
-def missing(flow: Pipeline[str]) -> None:
-    flow.start >> flow.add(Upper())
-
-
-def missing_on_one_branch(flow: Pipeline[str]) -> None:
-    split, join = flow.add(Split(), out="words"), flow.add(Join())
-    flow.start >> Branch(kind_of, a=split, b=join)
-    split >> join
-
-
-def wrong_type(flow: Pipeline[str]) -> None:
-    flow.start >> flow.add(Split(), out="word") >> flow.add(Upper())
-
-
-def same_name(flow: Pipeline[str]) -> None:
-    flow.start >> flow.add(Split(), out="words")
-    flow.start >> flow.add(Split(), out="words")
-
-
-def result_of_a_parallel_step(flow: Pipeline[str]) -> None:
-    flow.start >> flow.add(Split(), out="words")
-    flow.start >> flow.add(Join())
+def circle() -> Chain:
+    first, second = Split(), Split()
+    return first >> second >> first
 
 
 @pytest.mark.parametrize(
     ("build", "message"),
     [
-        (lonely, "No arrow leads to Split"),
         (circle, "circle"),
-        (missing, "Upper needs 'word', but before it there are only: line"),
-        (missing_on_one_branch, "Join needs 'words'"),
-        (wrong_type, "Upper takes word: str, but 'word' is list"),
-        (same_name, "Split and Split 2 can both run"),
-        (result_of_a_parallel_step, "Join needs 'words'"),
+        (lambda: Split(out="words") >> Join(inputs={"words": "wrds"}), "several: 'line' .Split., 'wrds' .Join."),
+        (lambda: Split() >> Branch(kind_of, a=Split(out="words"), b=None) >> Join(), "Join needs 'words'"),
+        (lambda: Split(out="word") >> Upper(), "Upper takes word: str, but 'word' is list"),
+        (lambda: [Split(out="words"), Split(out="words")], "Split 2 and Split can both run"),
+        (lambda: [Split(out="words"), Join()], "Join needs 'words', but before it"),
+        (lambda: Split(inputs={"lin": "x"}), "Split.run has no parameter lin"),
+        (lambda: [], "not \\[\\]"),
     ],
+    ids=["circle", "typo", "missing on one way", "type", "same name", "parallel", "unknown parameter", "empty"],
 )
-def test_mistake_is_found_before_the_start(build: Callable[[Pipeline[str]], None], message: str) -> None:
-    flow = Pipeline("line", str)
-    build(flow)
+def test_mistake_is_found_when_the_pipeline_is_built(build: Callable[[], Chain], message: str) -> None:
     with pytest.raises(PipelineError, match=message):
-        flow.check()
+        _ = Pipeline(build())
 
 
-def test_branches_must_cover_what_the_function_returns() -> None:
+def test_branch_must_cover_what_the_function_returns() -> None:
     with pytest.raises(PipelineError, match="kind_of chooses between"):
         _ = Branch(kind_of, a=None)
 
 
-def test_drawing_shows_steps_and_branches() -> None:
-    flow = Pipeline("line", str)
-    upper = flow.add(Upper(), inputs={"word": "line"})
-    flow.start >> Branch(kind_of, a=upper, b=None)
-    assert flow.draw().splitlines()[2:] == [
-        '    s1["<b>Upper</b>"]',
-        '    b1{"kind_of?"}',
-        "    start --> b1",
-        '    b1 -- "a" --> s1',
-        '    b1 -- "b" --> e1_b(["end"])',
+def test_component_cannot_redefine_a_setting() -> None:
+    with pytest.raises(TypeError, match="retries"):
+
+        class Wrong(Component):
+            retries = 3  # Would be ignored: the constructor sets it.
+
+        _ = Wrong
+
+
+async def test_component_may_inherit_from_another_and_have_its_own_constructor() -> None:
+    class Louder(Upper):
+        def __init__(self, sign: str, *, out: str) -> None:
+            super().__init__(inputs={"word": "line"}, out=out)
+            self.sign: str = sign
+
+        @override
+        def run(self, word: str) -> str:
+            return super().run(word) + self.sign
+
+    louder = Louder("!", out="text")
+    assert (await Pipeline(louder).run("a"))[louder] == "A!"
+
+
+def test_drawing_shows_components_and_ways() -> None:
+    flow = Pipeline(Branch(kind_of, a=Upper(inputs={"word": "line"}), b=None))
+    assert flow.draw().splitlines() == [
+        "flowchart TD",
+        '    start(["line"])',
+        '    n1{"kind_of?"}',
+        '    n2["<b>Upper</b>"]',
+        "    start --> n1",
+        '    n1 -- "a" --> n2',
+        '    n1 -- "b" --> n1_b(["end"])',
     ]
+
+
+@pytest.mark.parametrize(
+    ("module", "allowed"),
+    [(_pipeline_graph, {"_pipeline_run"}), (_pipeline_run, {"_pipeline_graph"})],
+    ids=["graph", "run"],
+)
+def test_core_knows_nothing_of_anybatch(module: ModuleType, allowed: set[str]) -> None:
+    tree = ast.parse(Path(str(module.__file__)).read_text(encoding="utf-8"))
+    names = {name.name for node in ast.walk(tree) if isinstance(node, ast.Import) for name in node.names}
+    names |= {node.module or "." for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    others = {name for name in names if name.split(".")[0] not in sys.stdlib_module_names}
+    assert others == {f"anybatch_client.{name}" for name in allowed}

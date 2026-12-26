@@ -9,9 +9,6 @@ A photo without objects is read as a whole::
 Without photos it only prints the diagram.
 """
 
-# pyright: reportUnusedExpression=false
-# An arrow between steps, a >> b, is a statement here.
-
 import asyncio
 import io
 import sys
@@ -19,21 +16,20 @@ from pathlib import Path
 from typing import override
 
 from anybatch_client import AsyncClient, Detection
-from anybatch_client.pipeline import Branch, Callback, Event, Node, Outcome, Pipeline, Step
+from anybatch_client.pipeline import Branch, Callback, Component, Event, Outcome, Pipeline
 from PIL import Image
 
 
-class Detect(Node):
+class Detect(Component):
     """Finds objects in a photo.
 
-    Parameters
+    Attributes
     ----------
     client : AsyncClient
         Server with a detector.
     """
 
-    def __init__(self, client: AsyncClient) -> None:
-        self.client: AsyncClient = client
+    client: AsyncClient
 
     async def run(self, photo: Path) -> list[Detection]:
         """Find the objects.
@@ -51,7 +47,7 @@ class Detect(Node):
         return (await self.client.detect(photo)).detections
 
 
-class Crop(Node):
+class Crop(Component):
     """Cuts objects out of a photo; CPU work, so it is not ``async``."""
 
     def run(self, photo: Path, boxes: list[Detection]) -> list[bytes]:
@@ -79,17 +75,16 @@ class Crop(Node):
         return crops
 
 
-class Read(Node):
+class Read(Component):
     """Reads the text of an image.
 
-    Parameters
+    Attributes
     ----------
     client : AsyncClient
         Server with OCR.
     """
 
-    def __init__(self, client: AsyncClient) -> None:
-        self.client: AsyncClient = client
+    client: AsyncClient
 
     async def run(self, image: Path | bytes) -> str:
         """Read the text.
@@ -122,12 +117,12 @@ class Log(Callback):
         print(f"  {event.step}: attempt {event.attempt} failed, trying again: {event.error}")
 
     @override
-    def on_finish(self, outcome: Outcome[object]) -> None:
+    def on_finish(self, outcome: Outcome) -> None:
         """Print a finished photo.
 
         Parameters
         ----------
-        outcome : Outcome[object]
+        outcome : Outcome
             Its results.
         """
         print(f"  {outcome.input}: {outcome.error or 'done'} in {outcome.seconds:.2f} s")
@@ -149,47 +144,24 @@ def has_boxes(boxes: list[Detection]) -> bool:
     return bool(boxes)
 
 
-def build(
-    yolo: AsyncClient, ocr: AsyncClient, callbacks: list[Callback]
-) -> tuple[Pipeline[Path], Step[list[str]], Step[str]]:
-    """Put the pipeline together.
-
-    Parameters
-    ----------
-    yolo : AsyncClient
-        Server with a detector.
-    ocr : AsyncClient
-        Server with OCR.
-    callbacks : list[Callback]
-        Told about the progress.
-
-    Returns
-    -------
-    tuple[Pipeline[Path], Step[list[str]], Step[str]]
-        The pipeline and its two last steps.
-    """
-    flow = Pipeline("photo", Path, concurrency=32, callbacks=callbacks)
-
-    find = flow.add(Detect(yolo), out="boxes", retries=3)
-    crop = flow.add(Crop(), out="crops")
-    read = flow.add(Read(ocr), each="crops", out="texts", retries=2)
-    whole = flow.add(Read(ocr), inputs={"image": "photo"}, out="text", name="ReadWhole")
-
-    flow.start >> find
-    find >> Branch(has_boxes, yes=crop, no=whole)
-    crop >> read
-
-    return flow, read, whole
-
-
 async def main() -> None:
     """Draw the pipeline, then read the photos from the command line."""
     async with AsyncClient("http://localhost:8001") as yolo, AsyncClient("http://localhost:8002") as ocr:
-        flow, read, whole = build(yolo, ocr, [Log()])
+        find = Detect(yolo, out="boxes", retries=3)
+        crop = Crop(out="crops")
+        read = Read(ocr, each="crops", out="texts", retries=2)
+        whole = Read(ocr, inputs={"image": "photo"}, out="text", name="ReadWhole")
+
+        flow = Pipeline(
+            find >> Branch(has_boxes, yes=crop >> read, no=whole),
+            concurrency=32,
+            callbacks=[Log()],
+        )
+
         print(flow.draw())
         async for outcome in flow.stream(map(Path, sys.argv[1:])):
             if outcome.error is None:
-                print(outcome.input, outcome.get(read) or outcome.get(whole))
+                print(outcome.input, outcome.all(read) or outcome.get(whole))
 
 
 if __name__ == "__main__":
