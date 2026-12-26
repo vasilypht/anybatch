@@ -255,6 +255,20 @@ answer means loading, 200 means ready.
 On SIGTERM or Ctrl+C the server takes no new connections, finishes the requests it has, and then
 exits.
 
+### Under a long load
+
+`yolo11n.pt` on a GPU was loaded for 25 minutes, and for 10 more with `--api-server-count 2`: 32 steady
+clients, and for more than half of the time also bursts of 300 clients, broken files, clients that hung
+up, and stalled uploads.
+
+- All 957,293 answers to the steady clients had the objects expected for their photo.
+- Broken requests got a 4xx, requests above `--max-pending` got a 429, and nothing got a 5xx.
+- Throughput was the same before and after the trouble. The memory grew by 0.2 and 0.4 GB, to
+  2.5 and 2.8 GB, mostly when the trouble began, and not after it. The memory of the GPU stopped growing
+  within the first two minutes.
+- Six stops with SIGTERM under the load of 64 clients took 0.3 to 0.7 seconds. Every accepted request
+  was answered.
+
 ## Scaling
 
 One process answers HTTP, forms the batches, and runs the model. Python then keeps most of the work

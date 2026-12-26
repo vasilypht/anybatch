@@ -188,6 +188,26 @@ the embeddings, 1.7 times more for DistilBERT, and 1.15 times more for `resnet50
 with them. `yolo11n.onnx` gained little from batches, 404 without them and 403 to 437 with them, so on a GPU serve
 the `.pt` file: 683. Its boxes were those of the library, except for 1 of 651.
 
+**Photos of many sizes** share fewer batches, because only images of one shape fit into one. With 128 photos
+of COCO, which have 20 shapes after resizing, and 32 clients:
+
+| Model | Requests per second | With `--half` |
+|---|---:|---:|
+| `yolo11n.pt`, photos of one shape | 627 | not measured |
+| `yolo11n.pt`, 20 shapes | 548 | 467 |
+| `yolo11n-seg.pt`, 20 shapes | 223 | not measured |
+| `yolo11m.pt`, photos of one shape | 139 | not measured |
+| `yolo11m.pt`, 20 shapes | 139 | 226 |
+
+The 548 are from 25 minutes of load. The others were measured for 6 seconds soon after the start, when
+`yolo11n.pt` with 20 shapes gave only 458, so 467 is probably too low as well: with 64 clients, measured
+later in the same run, it was 639. Padding every photo to a square fills the batches, but changes about
+11% of the boxes against the library, so the preset does not do it.
+
+**Large photos** are limited by decoding, not by the GPU: with 12 megapixels `yolo11n.pt` answered 162
+requests per second for 8 clients, 158 for 32, and 127 for 64. The network sees 640 pixels anyway, so
+shrink photos before sending them if you can.
+
 **PaddleOCR** is slower with batches than without them, at any load. Pages per second for drawn English
 pages:
 
