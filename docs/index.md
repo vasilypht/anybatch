@@ -28,6 +28,89 @@ trying the model by hand. [All options and responses](presets.md)
 
 </section>
 
+<section class="ab-band" markdown>
+
+## What you send, what you get
+
+<div class="tabs" markdown>
+
+<div class="ab-pair" data-title="Read text" markdown>
+
+```bash title="anybatch serve paddleocr"
+curl localhost:8000/v1/ocr \
+  -F file=@receipt.png
+```
+
+```json title="Response, shortened"
+{"text": "Corner Bakery\n25 December 2026, 09:41\n…",
+ "lines": [
+   {"text": "Corner Bakery", "score": 0.99995,
+    "polygon": [[267, 52], [732, 57],
+                [731, 130], [266, 125]]}
+ ]}
+```
+
+</div>
+
+<div class="ab-pair" data-title="Find objects" markdown>
+
+```bash title="anybatch serve yolo11n.pt"
+curl localhost:8000/v1/detect \
+  -F file=@photo.jpg -F conf=0.8
+```
+
+```json title="Response, shortened"
+{"width": 810, "height": 1080,
+ "detections": [
+   {"label": "bus", "score": 0.9402,
+    "box": [3.83, 229.36, 796.19, 728.41]}
+ ]}
+```
+
+</div>
+
+<div class="ab-pair" data-title="Find names" markdown>
+
+```bash title="anybatch serve transformers --weights dslim/bert-base-NER"
+curl localhost:8000/v1/ner \
+  -H "Content-Type: application/json" \
+  -d '{"input": "Anna lives in Berlin"}'
+```
+
+```json title="Response, shortened"
+{"entities": [
+   {"label": "PER", "score": 0.9945, "text": "Anna"},
+   {"label": "LOC", "score": 0.9992, "text": "Berlin"}
+ ]}
+```
+
+</div>
+
+<div class="ab-pair" data-title="Rank documents" markdown>
+
+```bash title="anybatch serve rerank --weights BAAI/bge-reranker-v2-m3"
+curl localhost:8000/v1/rerank \
+  -H "Content-Type: application/json" -d '{
+  "query": "What is the capital of France?",
+  "documents": ["Berlin is the capital of Germany.",
+                "Paris is the capital of France."],
+  "top_n": 1}'
+```
+
+```json title="Response, shortened"
+{"results": [
+   {"index": 1, "relevance_score": 0.9998}
+ ]}
+```
+
+</div>
+
+</div>
+
+[More examples](examples.md)
+
+</section>
+
 <section class="ab-band ab-split" markdown>
 
 <div markdown>
@@ -44,7 +127,7 @@ PyTorch, ONNX Runtime, scikit-learn, or plain Python, anything that runs inside 
 
 </div>
 
-```python title="churn.py"
+```python title="churn.py" hl_lines="19 20"
 import anybatch as ab
 import joblib
 import pandas as pd
@@ -93,30 +176,55 @@ your own model with `anybatch bench`.
 
 ## What you would otherwise add to FastAPI
 
-<div class="ab-facts" markdown>
+<div class="grid cards ab-facts" markdown>
 
-**Batches across requests.** A batch is put together when the model becomes free, so batches
-[grow with the load](batching.md) by themselves.
+- :lucide-layers:
 
-**Fairness.** Requests take turns inside a batch: a document of 500 lines does not hold back a receipt
-of 5.
+    **Batches across requests**
 
-**One bad input fails alone.** A failed batch is split until the culprit is found; its neighbors get
-their results.
+    A batch is put together when the model becomes free, so batches [grow with the load](batching.md) by themselves.
 
-**Overload.** A full queue answers 429 at once, slow requests time out, and work of clients that left
-is dropped.
+- :lucide-scale:
 
-**Background jobs.** Send a pile of files, get an id, and [collect the results](background-jobs.md)
-later, even after a restart.
+    **Fairness**
 
-**API keys.** [One per client](production.md#api-keys), revoked without a restart.
+    Requests take turns inside a batch: a document of 500 lines does not hold back a receipt of 5.
 
-**Monitoring.** Prometheus metrics for every step, logs without client data, and
-[OpenTelemetry traces](production.md#tracing).
+- :lucide-shield-check:
 
-**Tuning.** `anybatch tune` tries options on your machine and prints the
-[fastest command](batching.md#tuning).
+    **One bad input fails alone**
+
+    A failed batch is split until the culprit is found; its neighbors get their results.
+
+- :lucide-gauge:
+
+    **Overload**
+
+    A full queue answers 429 at once, slow requests time out, and work of clients that left is dropped.
+
+- :lucide-clock:
+
+    **Background jobs**
+
+    Send a pile of files, get an id, and [collect the results](background-jobs.md) later, even after a restart.
+
+- :lucide-key-round:
+
+    **API keys**
+
+    [One per client](production.md#api-keys), revoked without a restart.
+
+- :lucide-activity:
+
+    **Monitoring**
+
+    Prometheus metrics for every step, logs without client data, and [OpenTelemetry traces](production.md#tracing).
+
+- :lucide-sliders-horizontal:
+
+    **Tuning**
+
+    `anybatch tune` tries options on your machine and prints the [fastest command](batching.md#tuning).
 
 </div>
 

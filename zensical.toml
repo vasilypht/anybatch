@@ -9,6 +9,7 @@ repo_name = "vasilypht/anybatch"
 edit_uri = "edit/main/docs/"
 copyright = '<a href="https://github.com/vasilypht/anybatch/blob/main/LICENSE">Apache-2.0</a>'
 extra_css = ["assets/site.css"]
+extra_javascript = ["assets/site.js"]
 
 # docs/README.md is the index on GitHub; here this menu and the home page replace it.
 nav = [
@@ -75,6 +76,9 @@ toc.permalink = true
 pymdownx.highlight.pygments_lang_class = true
 pymdownx.inlinehilite = {}
 pymdownx.magiclink = {}
+# Icons such as :lucide-timer:, for docs/index.md alone: GitHub shows them as text.
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
 # > [!NOTE]
 pymdownx.quotes.callouts = true
 pymdownx.superfences.custom_fences = [

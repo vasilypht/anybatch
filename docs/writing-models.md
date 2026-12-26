@@ -13,7 +13,7 @@ anybatch does not care what runs inside a method: PyTorch, ONNX Runtime, scikit-
 
 ## One stage
 
-```python
+```python title="spam.py" hl_lines="12 13"
 import re
 
 import anybatch as ab
@@ -147,7 +147,15 @@ curl localhost:8000/v1/classify -H "Content-Type: application/json" \
 `run` reads top to bottom, like code for one request. The stages it awaits are batched separately, so
 the lines of different pages are recognized together:
 
-```python
+```mermaid
+flowchart LR
+    page["page"] --> detect["detect<br/>batch of pages"]
+    detect --> cut["offload(cut_out)<br/>CPU pool"]
+    cut --> recognize["recognize.map<br/>batch of lines"]
+    recognize --> text["text"]
+```
+
+```python hl_lines="24 25 26 27 28"
 class OcrParams(ab.Params):
     min_length: int = 1
 
@@ -291,7 +299,8 @@ site.mount("/ocr", app)  # POST /ocr/v1/ocr
 > The lifespan loads the model. A mounted application does not get it by itself, and without it
 > requests are answered with 503.
 
-Keep one worker process per GPU: each worker of the ASGI server loads its own copy of the model.
+> [!TIP]
+> Keep one worker process per GPU: each worker of the ASGI server loads its own copy of the model.
 
 Arguments have the names of the [options](production.md#options) with underscores, such as
 `max_pending=512` or `max_batch_size={"recognize": 64}`. They are defaults: YAML and variables

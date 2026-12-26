@@ -117,7 +117,8 @@ The file is read again when it changes, and an edit applies from the next reques
   file has a mistake, it logs `api_keys_not_reloaded` with the number of the line, and the previous
   keys stay valid.
 
-The two options exclude each other: move a shared key into the file.
+> [!NOTE]
+> The two options exclude each other: move a shared key into the file.
 
 ## Logs
 
@@ -268,9 +269,13 @@ anybatch serve model.joblib --api-server-count 2
 
 HTTP gets processes of its own, and the model stays in one process that serves all of them:
 
-```
-clients ──> port 8000 ──┬──> API server 1 ──┐
-                        └──> API server 2 ──┴──> queue, batches, model
+```mermaid
+flowchart LR
+    clients["clients"] --> port["port 8000"]
+    port --> api1["API server 1"]
+    port --> api2["API server 2"]
+    api1 --> model["one process<br/>queue, batches, model"]
+    api2 --> model
 ```
 
 The weights are in memory once, and batches still form from the requests of all clients. The API,

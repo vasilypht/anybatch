@@ -47,8 +47,10 @@ anybatch serve ./my-bert
 | Any other folder saved by sentence-transformers | `embeddings` |
 | A folder saved by timm for Hugging Face | `timm` |
 
-The server logs `preset_chosen` with the preset and the reason. Choosing runs no code from the file, but
-serving a `.pt` or a pickle does, so serve only files you trust.
+The server logs `preset_chosen` with the preset and the reason.
+
+> [!WARNING]
+> Choosing runs no code from the file, but serving a `.pt` or a pickle does. Serve only files you trust.
 
 If the contents do not settle it, the server does not guess: it stops, says what it found, and asks for a
 preset. That happens most often with a PyTorch file that holds only weights, because it does not say which
@@ -96,9 +98,17 @@ the endpoint. Other tasks, such as pose, are rejected at startup.
 | `max_det` | 300 | Most detections per image, up to 3000 |
 | `classes` | all | Return only these class ids |
 
-```bash
+<div class="tabs" markdown>
+
+```bash title="curl"
 curl localhost:8000/v1/detect -F file=@photo.jpg -F 'classes=[0,5]'
 ```
+
+```python title="Python"
+client.detect("photo.jpg", classes=[0, 5]).detections
+```
+
+</div>
 
 In a form, write `classes` as a JSON list, also for a single class: `classes=[5]`.
 
@@ -198,7 +208,8 @@ RapidOCR pads each line to the widest of its neighbors; anybatch pads to a width
 them. So scores can differ by a few hundredths, and an unclear line can get another character or space,
 as it does in RapidOCR itself when its batch size changes.
 
-RapidOCR before version 3.10 often misses that a long line is upside down, and then reads nonsense.
+> [!WARNING]
+> RapidOCR before version 3.10 often misses that a long line is upside down, and then reads nonsense.
 
 ## timm
 
@@ -254,8 +265,11 @@ client.embeddings.create(model="embeddings", input=["first text", "second text"]
 ### Prompts
 
 Many models are trained to see a short prompt before the text, often one for questions and another, or
-none, for documents. Without it the search gets worse, and no error tells you. The card of the model says
-which prompts it needs.
+none, for documents.
+
+> [!IMPORTANT]
+> Without its prompt the search gets worse, and no error tells you. The card of the model says which
+> prompts it needs.
 
 **The weights declare them**, as those of Qwen3-Embedding do. Choose one by name:
 
@@ -306,13 +320,22 @@ not supported.
 The request is the one of Cohere, Jina, and vLLM, so their clients work with it, such as `Client` of the
 `cohere` package or LiteLLM with the provider `jina_ai`. `ClientV2` of `cohere` does not: it calls `/v2/rerank`.
 
-```bash
+<div class="tabs" markdown>
+
+```bash title="curl"
 curl localhost:8000/v1/rerank -H "Content-Type: application/json" -d '{
   "query": "What is the capital of France?",
   "documents": ["Berlin is the capital of Germany.", "Paris is the capital of France."],
   "top_n": 1
 }'
 ```
+
+```python title="Python"
+documents = ["Berlin is the capital of Germany.", "Paris is the capital of France."]
+client.rerank("What is the capital of France?", documents, top_n=1).results
+```
+
+</div>
 
 ```json
 {
@@ -323,9 +346,12 @@ curl localhost:8000/v1/rerank -H "Content-Type: application/json" -d '{
 }
 ```
 
-`index` is the position of the document in the request. **The scale of `relevance_score`** is that of the
-model: BGE gives 0 to 1, while `cross-encoder/ms-marco-*` and Qwen3-Reranker give unbounded numbers. The order is
-what matters; choose a threshold for each model separately.
+`index` is the position of the document in the request.
+
+> [!IMPORTANT]
+> The scale of `relevance_score` is that of the model: BGE gives 0 to 1, while `cross-encoder/ms-marco-*`
+> and Qwen3-Reranker give unbounded numbers. The order is what matters; choose a threshold for each model
+> separately.
 
 | Parameter | Default | |
 |---|---|---|
@@ -345,9 +371,10 @@ and `documents`, or a list of them, and `data` has an entry with `results` for e
 | `--device` | `auto` | |
 | `--half` | off | 16-bit floats |
 
-**16-bit models**, such as Qwen3-Reranker, give a slightly different score when other documents share the
-batch, in sentence-transformers as well: by up to 0.3 on a scale of about -12 to 8. Documents with nearly equal
-scores may change places.
+> [!NOTE]
+> 16-bit models, such as Qwen3-Reranker, give a slightly different score when other documents share the
+> batch, in sentence-transformers as well: by up to 0.3 on a scale of about -12 to 8. Documents with nearly
+> equal scores may change places.
 
 ## transformers
 
@@ -389,8 +416,10 @@ each score stands alone. For a regression model, `score` is its output.
 }
 ```
 
-`start` and `end` count characters of the input, so that `text` is `input[start:end]` in Python. In
-languages whose strings are UTF-16, such as JavaScript, emoji before the entity shift these positions.
+`start` and `end` count characters of the input, so that `text` is `input[start:end]` in Python.
+
+> [!NOTE]
+> In languages whose strings are UTF-16, such as JavaScript, emoji before the entity shift these positions.
 
 ## scikit-learn
 
@@ -409,10 +438,18 @@ are served at `/v1/classify`, everything else at `/v1/predict`.
 One input is a row: a list of values in the order of the training data. If the model was trained on a
 data frame, an object with the column names works too. `null` is a missing value.
 
-```bash
+<div class="tabs" markdown>
+
+```bash title="curl"
 curl localhost:8000/v1/classify -H "Content-Type: application/json" \
   -d '{"input": [[5.1, 3.5, 1.4, 0.2], [6.2, 2.9, 4.3, 1.3]], "top_k": 1}'
 ```
+
+```python title="Python"
+client.classify_many([[5.1, 3.5, 1.4, 0.2], [6.2, 2.9, 4.3, 1.3]], top_k=1)
+```
+
+</div>
 
 A classifier answers as in [YOLO classification](#classification) and takes `top_k`. For a model
 without probabilities, such as `LinearSVC`, `score` is `null`. Other models take no parameters and
@@ -441,9 +478,10 @@ pip install "onnxruntime-gpu[cuda,cudnn]"
 
 The extras matter even next to PyTorch, which does not bring all the libraries that ONNX Runtime needs.
 
-The first axis of every input and output must be the batch. A model exported for a batch of 1 works,
-but its requests are not batched, and the server logs `onnx_batching_disabled` at startup. A larger
-fixed batch is refused.
+> [!IMPORTANT]
+> The first axis of every input and output must be the batch. A model exported for a batch of 1 works,
+> but its requests are not batched, and the server logs `onnx_batching_disabled` at startup. A larger
+> fixed batch is refused.
 
 ### Exported YOLO
 
@@ -476,4 +514,5 @@ curl localhost:8000/v1/predict -H "Content-Type: application/json" \
 {"index": 0, "object": "prediction", "output": {"label": 0, "probabilities": [0.98, 0.02, 0.0]}}
 ```
 
-Only items of equal shapes share a batch, so pad texts to a few lengths rather than to any length.
+> [!TIP]
+> Only items of equal shapes share a batch, so pad texts to a few lengths rather than to any length.

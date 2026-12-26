@@ -16,9 +16,17 @@ Several servers can share their jobs [in Redis](#several-servers) instead.
 
 Add `background=true` to an [ordinary request](http-api.md#request), as a form field or a JSON key:
 
-```bash
+<div class="tabs" markdown>
+
+```bash title="curl"
 curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg -F background=true
 ```
+
+```python title="Python"
+job = client.submit("ocr", ["page1.jpg", "page2.jpg"])
+```
+
+</div>
 
 The answer has the status 202 and the id of the job:
 
@@ -30,12 +38,34 @@ The answer has the status 202 and the id of the job:
 }
 ```
 
-`--max-body-mb` limits the size of one request here too. Split a larger archive into several jobs.
+> [!TIP]
+> `--max-body-mb` limits the size of one request here too. Split a larger archive into several jobs.
 
 ## Get the results
 
-```bash
+<div class="tabs" markdown>
+
+```bash title="curl"
 curl localhost:8000/v1/jobs/ocr-2541f63c1b5d40d49216de6905ef76e9
+```
+
+```python title="Python"
+outcome = job.wait()
+outcome.results  # one per input, None where it failed
+outcome.errors
+```
+
+</div>
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> queued
+    queued --> in_progress
+    in_progress --> completed: a result
+    in_progress --> failed: only errors
+    queued --> cancelled
+    in_progress --> cancelled
 ```
 
 | `status` | |
@@ -67,8 +97,7 @@ there, inputs fail one by one: a bad one has an `error` in place of its result.
 
 To stop a job, send `POST /v1/jobs/<id>/cancel`. Results computed before stay available.
 
-The [Python client](https://vasilypht.github.io/anybatch/python-client/#background-jobs) does all this with `client.submit(...)` and
-`job.wait()`.
+The [Python client](https://vasilypht.github.io/anybatch/python-client/#background-jobs) has `job.cancel()` for it.
 
 With [separate API keys](production.md#api-keys), clients see only their own jobs. An unknown, expired,
 or foreign id is answered with 404.
