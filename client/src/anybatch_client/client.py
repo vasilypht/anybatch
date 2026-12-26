@@ -28,7 +28,15 @@ from anybatch_client._protocol import (
 )
 from anybatch_client.errors import APIConnectionError, APITimeoutError, BadRequestError
 from anybatch_client.jobs import AsyncJob, Job, job_path
-from anybatch_client.params import ClassifyParams, DetectParams, EmbeddingsParams, NerParams, OcrParams, SegmentParams
+from anybatch_client.params import (
+    ClassifyParams,
+    DetectParams,
+    EmbeddingsParams,
+    NerParams,
+    OcrParams,
+    RerankParams,
+    SegmentParams,
+)
 from anybatch_client.results import (
     ClassifyResult,
     DetectResult,
@@ -37,6 +45,7 @@ from anybatch_client.results import (
     NerResult,
     OcrResult,
     PredictResult,
+    RerankResult,
     Result,
     SegmentResult,
     parse_models,
@@ -59,6 +68,7 @@ _RESULT_TYPES: Mapping[str, type[Result]] = {
     "classify": ClassifyResult,
     "embeddings": EmbeddingsResult,
     "ner": NerResult,
+    "rerank": RerankResult,
     "predict": PredictResult,
 }
 
@@ -429,6 +439,25 @@ class Client(_BaseClient):
         """
         return self._run("ner", texts, params, NerResult)
 
+    def rerank(self, query: str, documents: Sequence[str], /, **params: Unpack[RerankParams]) -> RerankResult:
+        """Order documents by relevance to a query.
+
+        Parameters
+        ----------
+        query : str
+            What is searched for.
+        documents : Sequence[str]
+            Texts to score; at least one.
+        **params : Unpack[RerankParams]
+            Parameters of the model; see ``RerankParams``.
+
+        Returns
+        -------
+        RerankResult
+            The result, with the best document first.
+        """
+        return self._run("rerank", [{"query": query, "documents": documents}], params, RerankResult)[0]
+
     def predict(self, item: object, /) -> PredictResult:
         """Predict a value for one input.
 
@@ -556,6 +585,17 @@ class Client(_BaseClient):
     def submit(
         self, task: Literal["ner"], items: Sequence[str], /, *, result_type: None = None, **params: object
     ) -> Job[NerResult]: ...
+
+    @overload
+    def submit(
+        self,
+        task: Literal["rerank"],
+        items: Sequence[Mapping[str, object]],
+        /,
+        *,
+        result_type: None = None,
+        **params: object,
+    ) -> Job[RerankResult]: ...
 
     @overload
     def submit(
@@ -1060,6 +1100,25 @@ class AsyncClient(_BaseClient):
         """
         return await self._run("ner", texts, params, NerResult)
 
+    async def rerank(self, query: str, documents: Sequence[str], /, **params: Unpack[RerankParams]) -> RerankResult:
+        """Order documents by relevance to a query.
+
+        Parameters
+        ----------
+        query : str
+            What is searched for.
+        documents : Sequence[str]
+            Texts to score; at least one.
+        **params : Unpack[RerankParams]
+            Parameters of the model; see ``RerankParams``.
+
+        Returns
+        -------
+        RerankResult
+            The result, with the best document first.
+        """
+        return (await self._run("rerank", [{"query": query, "documents": documents}], params, RerankResult))[0]
+
     async def predict(self, item: object, /) -> PredictResult:
         """Predict a value for one input.
 
@@ -1189,6 +1248,17 @@ class AsyncClient(_BaseClient):
     async def submit(
         self, task: Literal["ner"], items: Sequence[str], /, *, result_type: None = None, **params: object
     ) -> AsyncJob[NerResult]: ...
+
+    @overload
+    async def submit(
+        self,
+        task: Literal["rerank"],
+        items: Sequence[Mapping[str, object]],
+        /,
+        *,
+        result_type: None = None,
+        **params: object,
+    ) -> AsyncJob[RerankResult]: ...
 
     @overload
     async def submit(

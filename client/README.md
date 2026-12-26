@@ -26,6 +26,7 @@ pip install anybatch-client
 | `classify` | row, text, or file | `label`, `score`, `top` |
 | `embeddings` | text | `embedding` |
 | `ner` | text | `entities` with `label`, `score`, `text`, `start`, `end` |
+| `rerank` | query and a list of texts | `results` with `index` and `relevance_score`, the best first |
 | `predict` | row, text, or file | `output` |
 | `infer(task, ...)` | row, text, or file | whatever your model returns |
 
@@ -45,6 +46,13 @@ client.classify({"age": 31, "city": "Kazan"})
 ```python
 client.ocr_many(["page1.png", "page2.png"], min_score=0.5)
 client.predict_many([[5.1, 3.5], [6.2, 2.9]])
+```
+
+**Several queries** for a reranker are requests of their own; sent at the same time, they share batches
+on the server. As one request or a [background job](#background-jobs), they are objects:
+
+```python
+client.infer_many("rerank", [{"query": "...", "documents": ["...", "..."]}], result_type=RerankResult)
 ```
 
 **Vectors** travel as base64, which is several times shorter than numbers in JSON; `embedding` is a

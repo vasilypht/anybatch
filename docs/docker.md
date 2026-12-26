@@ -12,7 +12,7 @@ docker build -t anybatch:yolo-gpu --build-arg PRESETS=yolo --build-arg DEVICE=gp
 
 | Argument | Default | |
 |---|---|---|
-| `PRESETS` | none | [Presets](presets.md) to install, separated by commas: `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `transformers`, `sklearn`, `onnx` |
+| `PRESETS` | none | [Presets](presets.md) to install, separated by commas: `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`, `transformers`, `sklearn`, `onnx` |
 | `DEVICE` | `cpu` | `cpu` or `gpu` |
 
 Versions of packages come from `uv.lock`. Every image can also keep

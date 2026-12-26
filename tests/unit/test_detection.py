@@ -19,6 +19,7 @@ import pytest
 from anybatch.detection import Detected, UnknownModelError, detect_model
 
 OLD_TORCH_NUMBER = 0x1950A86A20F9469CFC6C
+CLASSIFIER = {"architectures": ["BertForSequenceClassification"]}
 
 
 class Trap:
@@ -170,8 +171,26 @@ def test_safetensors_point_to_their_folder(tmp_path: Path) -> None:
     [
         ({"config": {"architectures": ["BertForSequenceClassification"]}}, "transformers"),
         ({"config": {"architectures": ["BertForTokenClassification"]}}, "transformers"),
-        # A reranker of sentence-transformers.
+        # A classifier of pairs of sentence-transformers.
         ({"config": {"architectures": ["BertForSequenceClassification"]}, "modules": []}, "transformers"),
+        ({"config": {**CLASSIFIER, "id2label": {"0": "LABEL_0"}}}, "rerank"),
+        ({"config": {**CLASSIFIER, "id2label": {"0": "no", "1": "yes"}}}, "transformers"),
+        ({"config": {**CLASSIFIER, "id2label": {"0": "price"}, "problem_type": "regression"}}, "transformers"),
+        (
+            {
+                "config": {**CLASSIFIER, "id2label": {"0": "LABEL_0"}, "problem_type": "regression"},
+                "config_sentence_transformers": {"model_type": "CrossEncoder"},
+            },
+            "rerank",
+        ),
+        (
+            {
+                "config": {"architectures": ["Qwen3ForCausalLM"]},
+                "modules": [],
+                "config_sentence_transformers": {"model_type": "CrossEncoder"},
+            },
+            "rerank",
+        ),
         ({"config": {"architectures": ["BertModel"]}, "modules": []}, "embeddings"),
         ({"config": {"architecture": "resnet18", "pretrained_cfg": {}}}, "timm"),
     ],

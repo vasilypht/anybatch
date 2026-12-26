@@ -18,7 +18,15 @@ from anybatch_client.errors import (
     ServerError,
 )
 from anybatch_client.jobs import AsyncJob, InputFailure, Job, JobOutcome, JobProgress
-from anybatch_client.params import ClassifyParams, DetectParams, EmbeddingsParams, NerParams, OcrParams, SegmentParams
+from anybatch_client.params import (
+    ClassifyParams,
+    DetectParams,
+    EmbeddingsParams,
+    NerParams,
+    OcrParams,
+    RerankParams,
+    SegmentParams,
+)
 from anybatch_client.results import (
     ClassifyResult,
     ClassScore,
@@ -32,6 +40,9 @@ from anybatch_client.results import (
     OcrResult,
     PolygonMask,
     PredictResult,
+    RankedDocument,
+    RankedText,
+    RerankResult,
     ResponseInfo,
     Result,
     RleMask,
@@ -76,6 +87,10 @@ __all__ = [
     "PermissionDeniedError",
     "PolygonMask",
     "PredictResult",
+    "RankedDocument",
+    "RankedText",
+    "RerankParams",
+    "RerankResult",
     "ResponseInfo",
     "Result",
     "RleMask",

@@ -158,6 +158,19 @@ def test_entities_are_typed() -> None:
     assert result.entities == [ac.Entity(label="PER", score=0.9, text="Анна", start=2, end=6)]
 
 
+def test_ranking_is_typed() -> None:
+    requests: list[httpx2.Request] = []
+    best = {"index": 1, "relevance_score": 0.9, "document": {"text": "b"}}
+    with FakeServerClient(recorder(requests, answer({"results": [best]}))) as client:
+        result = client.rerank("q", ["a", "b"], top_n=1, return_documents=True)
+    assert json.loads(requests[0].content) == {
+        "input": [{"query": "q", "documents": ["a", "b"]}],
+        "top_n": 1,
+        "return_documents": True,
+    }
+    assert result.results == [ac.RankedDocument(index=1, relevance_score=0.9, document=ac.RankedText(text="b"))]
+
+
 def test_embeddings_carry_tokens() -> None:
     def reply(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/v1/embeddings"

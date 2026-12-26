@@ -1,0 +1,308 @@
+"""Rerankers: cross-encoders of sentence-transformers, which score documents for a query.
+
+::
+
+    anybatch serve rerank --weights BAAI/bge-reranker-v2-m3
+
+Each document is read together with the query, so a request with 50 documents
+is 50 items for the network, and they share batches with other requests. Both
+kinds of rerankers work: classifiers with one output, such as BGE, and language
+models that answer "yes" or "no", such as Qwen3-Reranker.
+"""
+
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import ClassVar, cast, override
+
+import torch
+from pydantic import BaseModel, ConfigDict, Field
+from sentence_transformers import CrossEncoder
+from transformers import PreTrainedTokenizerBase
+from transformers.utils.logging import disable_progress_bar
+
+from anybatch.errors import InvalidInputError
+from anybatch.model import Model, Params, batched
+from anybatch.presets import PresetError
+from anybatch.presets.devices import resolve_device
+from anybatch.presets.texts import length_group, pad
+
+
+class RerankInput(BaseModel):
+    """A query and the documents to order by relevance to it.
+
+    Attributes
+    ----------
+    query : str
+        What is searched for.
+    documents : list[str]
+        Texts to score; at least one.
+    """
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
+
+    query: str
+    documents: list[str] = Field(min_length=1)
+
+
+class RerankParams(Params):
+    """Request parameters.
+
+    Attributes
+    ----------
+    top_n : int | None
+        Return only this many best documents; all of them by default.
+    return_documents : bool
+        Repeat the text of each document in the results.
+    prompt : str | None
+        Instruction for the model, in place of its own. Models without a chat
+        template get it in front of the query.
+    prompt_name : str | None
+        Prompt of the model to use, by name.
+    truncate : bool
+        Cut a pair over the limit of the model. Without it such a pair is an
+        error.
+    """
+
+    top_n: int | None = Field(None, ge=1, description="Return only this many best documents.")
+    return_documents: bool = False
+    prompt: str | None = Field(None, description="Instruction for the model, in place of its own.")
+    prompt_name: str | None = None
+    truncate: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _Pair:
+    """The query and one document, ready for the network.
+
+    Attributes
+    ----------
+    fields : Mapping[str, list[int]]
+        ``input_ids``, ``attention_mask``, and whatever else the tokenizer
+        returns for each token.
+    """
+
+    fields: Mapping[str, list[int]]
+
+    def __len__(self) -> int:
+        """Count the tokens.
+
+        Returns
+        -------
+        int
+            Their number, special ones included.
+        """
+        return len(self.fields["input_ids"])
+
+
+def _batch_key(pair: _Pair) -> int:
+    """Group pairs of similar length.
+
+    Parameters
+    ----------
+    pair : _Pair
+        Item of a batch.
+
+    Returns
+    -------
+    int
+        Group of its length.
+    """
+    return length_group(len(pair))
+
+
+class Reranker(Model[RerankInput, RerankParams]):
+    """Orders documents by relevance to a query.
+
+    Parameters
+    ----------
+    weights : str
+        Name on Hugging Face, or a folder.
+    device : str
+        PyTorch device, or ``"auto"``.
+    half : bool
+        Use 16-bit floats.
+    """
+
+    task = "rerank"
+
+    def __init__(self, weights: str, *, device: str, half: bool) -> None:
+        self._weights: str = weights
+        self._device: torch.device = resolve_device(device)
+        self._half: bool = half
+        # Tokenizers keep the truncation setting inside, so two threads must
+        # not use one with different settings.
+        self._lock: threading.Lock = threading.Lock()
+
+    @override
+    def load(self) -> None:
+        """Load the weights and score two documents.
+
+        Raises
+        ------
+        PresetError
+            If the model is not a reranker for texts.
+        """
+        disable_progress_bar()
+        network = CrossEncoder(self._weights, device=str(self._device))
+        if network.num_labels != 1:
+            raise PresetError(
+                f"{self._weights} gives {network.num_labels} scores for a pair of texts, but a reranker gives one."
+            )
+        self._network: CrossEncoder = network.half() if self._half else network
+        _ = self._network.eval()
+        self._activation: Callable[[torch.Tensor], torch.Tensor] = network.activation_fn or torch.nn.Identity()
+        self._limit: int | None = network.max_seq_length
+        self._prompts: Mapping[str, str | None] = network.prompts
+        self._default_prompt: str | None = self._prompts.get(network.default_prompt_name or "")
+        self._tokenizer: PreTrainedTokenizerBase = cast(PreTrainedTokenizerBase, network.tokenizer)
+        features = network.preprocess([("warm-up", "warm-up")])
+        if not {"input_ids", "attention_mask"} <= features.keys():
+            raise PresetError(f"{self._weights} is not a transformer for text, so it cannot be served as a reranker.")
+        self._modality: object = features["modality"]
+        warm_up = RerankInput(query="warm-up", documents=["short", "a longer one"])
+        _ = self.forward.direct(self._tokenize(warm_up, self._default_prompt, truncate=True))
+
+    @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
+    def forward(self, pairs: list[_Pair]) -> list[float]:
+        """Score a batch.
+
+        Parameters
+        ----------
+        pairs : list[_Pair]
+            Pairs of similar length.
+
+        Returns
+        -------
+        list[float]
+            One score for each pair, higher for a more relevant document.
+        """
+        features = pad(self._tokenizer, [pair.fields for pair in pairs], self._device)
+        with torch.inference_mode():
+            scores = self._network({**features, "modality": self._modality})["scores"]
+            # In 16 bits the sigmoid would make close scores equal.
+            return self._activation(scores.float()).reshape(-1).tolist()
+
+    @override
+    async def run(self, item: RerankInput, params: RerankParams) -> dict[str, object]:
+        """Order the documents of one query.
+
+        Parameters
+        ----------
+        item : RerankInput
+            The query and its documents.
+        params : RerankParams
+            Parameters of the request.
+
+        Returns
+        -------
+        dict[str, object]
+            ``results``, the best document first. ``index`` is the position of
+            the document in the request.
+
+        Raises
+        ------
+        InvalidInputError
+            If a document is too long together with the query, or the model has
+            no such prompt.
+        """
+        if params.prompt is not None and params.prompt_name is not None:
+            raise InvalidInputError("Pass prompt or prompt_name, not both.")
+        if params.prompt_name is not None and params.prompt_name not in self._prompts:
+            known = ", ".join(self._prompts) or "none"
+            raise InvalidInputError(f"prompt_name: the model has no prompt {params.prompt_name!r}. Known: {known}.")
+        prompt = params.prompt
+        if prompt is None:
+            prompt = self._prompts[params.prompt_name] if params.prompt_name is not None else self._default_prompt
+        pairs = await self.offload(self._tokenize, item, prompt, truncate=params.truncate)
+        self.count_tokens(sum(map(len, pairs)))
+        scores = await self.forward.map(pairs)
+        order = sorted(range(len(scores)), key=lambda index: -scores[index])[: params.top_n]
+        results: list[dict[str, object]] = [{"index": index, "relevance_score": scores[index]} for index in order]
+        if params.return_documents:
+            for result, index in zip(results, order, strict=True):
+                result["document"] = {"text": item.documents[index]}
+        return {"results": results}
+
+    def _tokenize(self, item: RerankInput, prompt: str | None, *, truncate: bool) -> list[_Pair]:
+        """Split the pairs of one request into tokens, as ``CrossEncoder.predict`` does.
+
+        Parameters
+        ----------
+        item : RerankInput
+            The query and its documents.
+        prompt : str | None
+            Instruction for the model.
+        truncate : bool
+            Cut pairs over the limit.
+
+        Returns
+        -------
+        list[_Pair]
+            One pair for each document, in order.
+
+        Raises
+        ------
+        InvalidInputError
+            If a pair is over the limit; says which one.
+        """
+        query = item.query
+        if prompt and self._modality == "text":
+            # What the library does too. But it also keeps the length of every
+            # prompt it has seen, and here prompts come from clients.
+            query, prompt = prompt + query, None
+        # "verbose" is off because the tokenizer warns about texts over the limit.
+        settings = {"text": {"truncation": "longest_first" if truncate else False, "verbose": False}}
+        with self._lock:
+            features = self._network.preprocess(
+                [(query, document) for document in item.documents], prompt=prompt, processing_kwargs=settings
+            )
+        kept = cast(torch.Tensor, features["attention_mask"]).bool()
+        columns = {name: value for name, value in features.items() if isinstance(value, torch.Tensor)}
+        # The padding is dropped: a batch mixes documents of several requests.
+        pairs = [
+            _Pair({name: cast(list[int], value[row][mask].tolist()) for name, value in columns.items()})
+            for row, mask in enumerate(kept)
+        ]
+        self._check_lengths(pairs)
+        return pairs
+
+    def _check_lengths(self, pairs: Sequence[_Pair]) -> None:
+        """Refuse a document that the model cannot read in full.
+
+        Parameters
+        ----------
+        pairs : Sequence[_Pair]
+            Pairs of one request.
+
+        Raises
+        ------
+        InvalidInputError
+            If a pair is over the limit.
+        """
+        for index, pair in enumerate(pairs):
+            if self._limit is not None and len(pair) > self._limit:
+                raise InvalidInputError(
+                    f"documents[{index}] has {len(pair)} tokens together with the query, but the model reads at most "
+                    + f"{self._limit}. Split it, or pass truncate=true to drop the end."
+                )
+
+
+def create(weights: str, *, device: str = "auto", half: bool = False) -> Reranker:
+    """Create the preset.
+
+    Parameters
+    ----------
+    weights : str
+        Name on Hugging Face, such as ``BAAI/bge-reranker-v2-m3``, or a folder.
+    device : str
+        PyTorch device; ``"auto"`` takes a GPU if there is one.
+    half : bool
+        Use 16-bit floats.
+
+    Returns
+    -------
+    Reranker
+        Model, not loaded.
+    """
+    return Reranker(weights, device=device, half=half)

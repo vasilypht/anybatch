@@ -125,7 +125,7 @@ anybatch serve easyocr --max-batch-size recognize=128 --max-batch-size detect=2 
 | `easyocr` | `detect` 4, `recognize` 64 | 5 |
 | `paddleocr` | `detect`, `orient`, `recognize` 1: [batches were slower](#on-a-gpu) | 0 |
 | `timm` | `forward` 32 | 0 |
-| `embeddings`, `transformers` | `forward` 32 texts of similar length; on a GPU, all short texts count as similar: under 64 tokens for `embeddings`, under 32 for `transformers` with `--half` | 0 |
+| `embeddings`, `rerank`, `transformers` | `forward` 32 texts of similar length, for `rerank` each a document with its query; on a GPU, all short texts count as similar: under 64 tokens for `embeddings`, under 32 for `transformers` with `--half` | 0 |
 | `sklearn` | `forward` 1024 | 0 |
 | `onnx` | `forward` 32, or that of `yolo`; 1 if the file allows no more | 5; 0 if one at a time, or for YOLO |
 

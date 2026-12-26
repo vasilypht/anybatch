@@ -367,6 +367,49 @@ class NerResult(Result):
     entities: list[Entity]
 
 
+class RankedText(Record):
+    """Text of a document in the results of a reranker.
+
+    Attributes
+    ----------
+    text : str
+        The document as it was sent.
+    """
+
+    text: str
+
+
+class RankedDocument(Record):
+    """A document with its relevance to the query.
+
+    Attributes
+    ----------
+    index : int
+        Position of the document in the request.
+    relevance_score : float
+        Higher for a more relevant document. The scale depends on the model:
+        many give 0 to 1, some an unbounded number.
+    document : RankedText | None
+        The text, if ``return_documents`` asked for it.
+    """
+
+    index: int
+    relevance_score: float
+    document: RankedText | None = None
+
+
+class RerankResult(Result):
+    """Documents ordered by relevance to one query.
+
+    Attributes
+    ----------
+    results : list[RankedDocument]
+        The best document first; at most ``top_n``.
+    """
+
+    results: list[RankedDocument]
+
+
 class PredictResult(Result):
     """Prediction for one input.
 

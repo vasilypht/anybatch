@@ -115,3 +115,27 @@ class NerParams(TypedDict, total=False):
 
     aggregation: Literal["simple", "first", "average", "max"] | None
     truncate: bool | None
+
+
+class RerankParams(TypedDict, total=False):
+    """Parameters of ``rerank``.
+
+    Attributes
+    ----------
+    top_n : int | None
+        Return only this many best documents.
+    return_documents : bool | None
+        Repeat the text of each document in the results.
+    prompt : str | None
+        Instruction for the model, in place of its own.
+    prompt_name : str | None
+        Prompt of the model to use, by name.
+    truncate : bool | None
+        Cut documents over the limit of the model instead of refusing them.
+    """
+
+    top_n: int | None
+    return_documents: bool | None
+    prompt: str | None
+    prompt_name: str | None
+    truncate: bool | None
