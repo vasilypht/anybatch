@@ -91,13 +91,18 @@ class EmbeddingsParams(TypedDict, total=False):
     ----------
     dimensions : int | None
         Return only this many first numbers, scaled to length 1.
+    prompt : str | None
+        Text to put before each input, such as an instruction. An empty string
+        turns off the default prompt of the model.
     prompt_name : str | None
-        Prompt to put before the text, such as ``query``.
+        Prompt that the server knows by this name, such as ``query``. Not
+        together with ``prompt``.
     truncate : bool | None
         Cut texts over the limit of the model instead of refusing them.
     """
 
     dimensions: int | None
+    prompt: str | None
     prompt_name: str | None
     truncate: bool | None
 

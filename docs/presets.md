@@ -230,12 +230,14 @@ normalization, and prompts come with the weights.
 | `--weights` | required | A name on Hugging Face, or a folder |
 | `--device` | `auto` | PyTorch device |
 | `--half` | off | 16-bit floats, meant for GPUs |
+| `--prompts` | those of the weights | More [prompts](#prompts) by name, as JSON: `'{"query": "query: "}'` |
 
 | Parameter | Default | |
 |---|---|---|
 | `dimensions` | all | Return only this many first numbers, scaled to length 1. For models trained for it |
 | `encoding_format` | `float` | `base64` returns little-endian 32-bit floats as one string |
-| `prompt_name` | that of the model | Prompt from the weights to put before the text, such as `query` |
+| `prompt` | none | Your own text to put before the input. An empty string turns off the default prompt of the model |
+| `prompt_name` | that of the model | Name of a [prompt](#prompts) to put before the text, such as `query`. Not together with `prompt` |
 | `truncate` | `false` | Cut a text over the limit of the model instead of answering 400 |
 
 ```json
@@ -249,8 +251,46 @@ client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")
 client.embeddings.create(model="embeddings", input=["first text", "second text"])
 ```
 
-E5 expects `query: ` or `passage: ` before the text but does not declare them as prompts, so write them
-into the text yourself.
+### Prompts
+
+Many models are trained to see a short prompt before the text, often one for questions and another, or
+none, for documents. Without it the search gets worse, and no error tells you. The card of the model says
+which prompts it needs.
+
+**The weights declare them**, as those of Qwen3-Embedding do. Choose one by name:
+
+```python
+client.embeddings("how do I return an order?", prompt_name="query")
+client.embeddings("Returns are accepted within 14 days")  # Qwen3 takes documents without a prompt
+```
+
+**The weights do not declare them**, as with E5. Name them when you start the server:
+
+```bash
+anybatch serve embeddings --weights intfloat/multilingual-e5-small \
+  --prompts '{"query": "query: ", "passage": "passage: "}'
+```
+
+```python
+client.embeddings("how do I return an order?", prompt_name="query")
+client.embeddings("Returns are accepted within 14 days", prompt_name="passage")
+```
+
+> [!NOTE]
+> sentence-transformers gives every model the names `query` and `document`, with empty texts if the
+> weights say nothing else. So without `--prompts`, `prompt_name="query"` changes nothing for E5. Any other
+> unknown name is answered with 400 and the list of known ones.
+
+**The prompt depends on the request.** Send it as `prompt`. Qwen3-Embedding, for example, takes a
+description of the task:
+
+```python
+task = "Instruct: Find the support article that answers the question\nQuery:"
+client.embeddings("how do I return an order?", prompt=task)
+```
+
+The prompt counts toward the limit of tokens and `usage`. OpenAI's client sends both parameters in
+`extra_body={"prompt_name": "query"}`.
 
 ## Rerank
 
