@@ -40,6 +40,7 @@ service, one model per process.
 | `src/anybatch/tune.py` | `anybatch tune`: tries options of the server and keeps the fastest. |
 | `client/` | The package `anybatch-client`: `Client`, `AsyncClient`, typed results. Imports nothing from `anybatch`. |
 | `docs/` | Documentation for users, one page per topic; `docs/README.md` is the index. |
+| `docs/index.md`, `website/`, `zensical.toml` | The site at https://vasilypht.github.io/anybatch: its home page, look, and menu. The other pages are those of `docs/`; add a new one to the menu. |
 | `Dockerfile` | Images with chosen presets, for the CPU or NVIDIA GPUs; `docs/docker.md`. |
 | `benchmarks/` | `compare.py`: presets against calling the libraries for each request. |
 | `examples/` | Models that run without weights; `tests/unit/test_examples.py` runs them. |
@@ -48,6 +49,7 @@ service, one model per process.
 | `tools/readme_banner.py` | Draws `docs/images/banner.png` and `banner-dark.png`. |
 | `tools/check_wheels.py` | Checks built wheels in a clean environment; run by the release workflow. |
 | `.github/workflows/release.yml` | Publishes both packages to PyPI when a GitHub release is published. |
+| `.github/workflows/site.yml` | Publishes the site after a merge to `main`. |
 
 ## Commands
 
@@ -64,6 +66,7 @@ service, one model per process.
 | Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
 | Benchmark on a GPU | `uv run --all-extras python benchmarks/compare.py yolo` (or `easyocr`, `paddleocr`, `embeddings`, `transformers`) |
 | Release | Set the same version in both `pyproject.toml` files, run `uv lock`, merge, and publish a GitHub release with the tag `v<version>` |
+| Preview the site | `uv run --group docs zensical serve`; `zensical build --strict` checks the links between pages |
 | Redraw the banner | `uv run python tools/readme_banner.py` |
 
 ## Project decisions

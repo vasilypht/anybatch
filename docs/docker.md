@@ -1,6 +1,6 @@
 # Docker
 
-The [Dockerfile](../Dockerfile) builds an image with the presets you choose, for the CPU or for
+The [Dockerfile](https://github.com/vasilypht/anybatch/blob/main/Dockerfile) builds an image with the presets you choose, for the CPU or for
 NVIDIA GPUs. There are no ready-made images yet, so the first step is to build one:
 
 ```bash

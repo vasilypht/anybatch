@@ -1,7 +1,7 @@
 # Presets
 
 A preset is a ready-made model. It returns what the library it is built on returns; the
-[integration tests](../tests/integration) compare the two, with several requests in a batch.
+[integration tests](https://github.com/vasilypht/anybatch/tree/main/tests/integration) compare the two, with several requests in a batch.
 
 | Preset | Serve | Endpoint |
 |---|---|---|

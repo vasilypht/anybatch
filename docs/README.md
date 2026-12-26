@@ -13,7 +13,7 @@ one model and batches the requests that are in flight.
 | [Running in production](production.md) | look up options, and set up API keys, logs, metrics, tracing, and scaling |
 | [Docker](docker.md) | build an image for the CPU or a GPU |
 | [Batching and tuning](batching.md) | understand how batches form, measure a server, and tune it |
-| [Python client](../client/README.md) | call a server from Python with typed results |
+| [Python client](https://github.com/vasilypht/anybatch/blob/main/client/README.md) | call a server from Python with typed results |
 
-Models that run without weights are in [examples](../examples). A running server documents the
+Models that run without weights are in [examples](https://github.com/vasilypht/anybatch/tree/main/examples). A running server documents the
 parameters of its own model at `/docs`, and has a page for trying it at `/playground`.
