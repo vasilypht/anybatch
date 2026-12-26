@@ -60,6 +60,7 @@ service, one model per process.
 | Type check | `uv run pyright` |
 | Docstring check | `uv run pydoclint src client/src examples tools benchmarks` |
 | Tests and doctests | `uv run pytest` |
+| Tests on the lowest versions of dependencies | `uv venv /tmp/lowest && uv pip install -p /tmp/lowest --resolution lowest-direct --all-extras --group dev -r pyproject.toml && uv pip install -p /tmp/lowest --no-deps -e .`, then `/tmp/lowest/bin/python -m pytest -W default`, also with `-m integration`. Run it when raising or lowering a version in `pyproject.toml` |
 | Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
 | Benchmark on a GPU | `uv run --all-extras python benchmarks/compare.py yolo` (or `easyocr`, `paddleocr`, `embeddings`, `transformers`) |
 | Release | Set the same version in both `pyproject.toml` files, run `uv lock`, merge, and publish a GitHub release with the tag `v<version>` |

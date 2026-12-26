@@ -18,6 +18,10 @@ pip install "anybatch[yolo]"
 The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `transformers`, `sklearn`,
 and `onnx`. Combine them with commas: `anybatch[yolo,sklearn]`.
 
+If your company only allows packages of a certain age, pip and uv choose older versions of the
+dependencies themselves: all of them have one that was released by June 2026. The lowest versions are in
+[`pyproject.toml`](../pyproject.toml), and the tests pass on them.
+
 To work on anybatch itself or run the examples, clone the repository and use
 [uv](https://docs.astral.sh/uv/). Commands then start with `uv run`:
 

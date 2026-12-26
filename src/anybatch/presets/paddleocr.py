@@ -18,7 +18,7 @@ rounded up to a fixed step instead: a line gets the same result in any batch.
 """
 
 import math
-from collections.abc import Callable
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, cast, override
 
@@ -27,12 +27,15 @@ import numpy as np
 import numpy.typing as npt
 import onnxruntime as ort
 from pydantic import Field
-from rapidocr import RapidOCR
 from rapidocr.ch_ppocr_cls import TextClassifier
 from rapidocr.ch_ppocr_det import TextDetector
-from rapidocr.ch_ppocr_det.utils import DBPostProcess
+from rapidocr.ch_ppocr_det.utils import DBPostProcess, DetPreProcess
 from rapidocr.ch_ppocr_rec import TextRecognizer
+from rapidocr.inference_engine.base import InferSession
+from rapidocr.main import DEFAULT_CFG_PATH
 from rapidocr.utils.log import logger as rapidocr_logger
+from rapidocr.utils.model_resolver import list_supported_langs
+from rapidocr.utils.parse_parameters import ParseParams
 from rapidocr.utils.process_img import (
     ResizeImgError,
     apply_vertical_padding,
@@ -40,7 +43,7 @@ from rapidocr.utils.process_img import (
     map_boxes_to_original,
     resize_image_within_bounds,
 )
-from rapidocr.utils.typings import ModelType, OCRVersion
+from rapidocr.utils.typings import EngineType, ModelType, OCRVersion, TaskType
 from rapidocr.utils.utils import reorder_bidi_for_display
 
 from anybatch.errors import InvalidInputError
@@ -135,21 +138,6 @@ class _Network(Protocol):
         """
         ...
 
-    def infer_argmax(self, inputs: npt.NDArray[np.float32]) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float32]]:
-        """Run a batch, and keep only the best class of the last axis.
-
-        Parameters
-        ----------
-        inputs : npt.NDArray[np.float32]
-            Batch axis first.
-
-        Returns
-        -------
-        tuple[npt.NDArray[np.int64], npt.NDArray[np.float32]]
-            Best classes and their probabilities.
-        """
-        ...
-
 
 def _shape(pixels: npt.NDArray[np.float32]) -> tuple[int, ...]:
     """Group inputs that fit into one array.
@@ -195,6 +183,11 @@ class PaddleOcr(Model[Image, OcrParams]):
             part.model_root_dir = self._config.Global.model_root_dir
         self._config.Rec.font_path = None
         self._detector: TextDetector = TextDetector(self._config.Det)
+        # Every version of rapidocr has its own way to get this from the detector.
+        settings = self._config.Det
+        self._normalize: DetPreProcess = DetPreProcess(
+            settings.limit_side_len, settings.limit_type, settings.mean, settings.std
+        )
         self._classifier: TextClassifier = TextClassifier(self._config.Cls)
         self._recognizer: TextRecognizer = TextRecognizer(self._config.Rec)
         # rapidocr types them for every runtime; the settings choose ONNX Runtime.
@@ -260,8 +253,8 @@ class PaddleOcr(Model[Image, OcrParams]):
             For each line, the best character at every step and its
             probability.
         """
-        characters, scores = self._recognize.infer_argmax(np.stack(lines))
-        return list(zip(characters, scores, strict=True))
+        probabilities = self._recognize(np.stack(lines))
+        return list(zip(probabilities.argmax(axis=-1), probabilities.max(axis=-1), strict=True))
 
     @override
     async def run(self, item: Image, params: OcrParams) -> dict[str, object]:
@@ -326,7 +319,7 @@ class PaddleOcr(Model[Image, OcrParams]):
             raise InvalidInputError("The image is too narrow to read.") from exc
         changes: dict[str, object] = {"preprocess": {"ratio_h": ratio_h, "ratio_w": ratio_w}}
         padded, changes = apply_vertical_padding(resized, changes, limits.width_height_ratio, limits.min_height)
-        pixels = self._detector.get_preprocess()(padded)
+        pixels = self._normalize(padded)
         if pixels is None:
             raise InvalidInputError("The image is too narrow to read.")
         return _Page(pixels[0], cast(npt.NDArray[np.uint8], padded), changes)
@@ -404,9 +397,11 @@ class PaddleOcr(Model[Image, OcrParams]):
         list[tuple[str, float]]
             Text and mean probability of each line.
         """
-        # Annotated for raw outputs only, but takes the result of infer_argmax too.
-        decode = cast(Callable[[object], tuple[list[tuple[str, float]], object]], self._recognizer.postprocess_op)
-        decoded = [decode((characters[None], scores[None]))[0][0] for characters, scores in readings]
+        decode = self._recognizer.postprocess_op.decode
+        decoded = [
+            cast(list[tuple[str, float]], decode(characters[None], scores[None], remove_duplicate=True)[0])[0]
+            for characters, scores in readings
+        ]
         if not (self._is_rtl and decoded):
             return decoded
         texts = cast(tuple[str, ...], reorder_bidi_for_display(tuple(text for text, _ in decoded)))
@@ -453,10 +448,10 @@ def create(
     # log. Its warnings now take the same path as all others.
     rapidocr_logger.handlers.clear()
     rapidocr_logger.propagate = True
+    rapidocr_logger.setLevel("WARNING")
     model = _ALIASES.get(lang, lang)
     version, recognizer_size = _find_recognizer(model, ModelType(size))
     settings: dict[str, object] = {
-        "Global.log_level": "warning",
         "Det.model_type": ModelType(size),
         "Rec.ocr_version": version,
         "Rec.model_type": recognizer_size,
@@ -464,9 +459,10 @@ def create(
         "EngineConfig.onnxruntime.use_cuda": gpu is not None,
         "EngineConfig.onnxruntime.cuda_ep_cfg.device_id": gpu or 0,
     }
-    if model_dir is not None:
-        settings["Global.model_root_dir"] = model_dir
-    return PaddleOcr(RapidOCR(params=settings).cfg, device=device, is_rtl=model == "arabic")
+    # Not RapidOCR(params=...).cfg: before version 3.10 it loads the networks at once.
+    config = ParseParams.update_batch(ParseParams.load(DEFAULT_CFG_PATH), settings)
+    config.Global.model_root_dir = model_dir or DEFAULT_CFG_PATH.parent / "models"
+    return PaddleOcr(config, device=device, is_rtl=model == "arabic")
 
 
 def _find_recognizer(model: str, size: ModelType) -> tuple[OCRVersion, ModelType]:
@@ -495,11 +491,34 @@ def _find_recognizer(model: str, size: ModelType) -> tuple[OCRVersion, ModelType
         (OCRVersion.PPOCRV5, ModelType.MOBILE),
         (OCRVersion.PPOCRV4, ModelType.MOBILE),
     ):
-        languages = cast(list[str], RapidOCR.list_supported_langs("rec", version, available))
+        languages = list_supported_langs(TaskType.REC, version, available) or _list_file_languages(version, available)
         if model in languages:
             return version, available
         known.update(languages)
     raise PresetError(f"PaddleOCR has no model for the language {model!r}. Known: {', '.join(sorted(known))}.")
+
+
+def _list_file_languages(version: OCRVersion, size: ModelType) -> list[str]:
+    """List the languages of the recognizers of a version by the names of their files.
+
+    Before version 3.10, rapidocr lists only those of PP-OCRv6. In the older
+    ones, each file is named after its only language.
+
+    Parameters
+    ----------
+    version : OCRVersion
+        Version of PP-OCR.
+    size : ModelType
+        Size of the recognizer.
+
+    Returns
+    -------
+    list[str]
+        Languages, such as ``"eslav"``.
+    """
+    models = cast(Mapping[str, Mapping[str, Mapping[str, Mapping[str, object]]]], InferSession.model_info)
+    files = models[EngineType.ONNXRUNTIME.value][version.value][TaskType.REC.value]
+    return [name.split("_PP-OCR")[0] for name in files if name.endswith(f"_rec_{size.value}")]
 
 
 def _turn(crop: npt.NDArray[np.uint8]) -> npt.NDArray[np.uint8]:

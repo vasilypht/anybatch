@@ -625,7 +625,8 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
                         for operation in methods.values():
                             operation["security"] = [{"api_key": []}]
             app.openapi_schema = schema
-        return app.openapi_schema
+        # Older versions of FastAPI put the path of a mounted application there.
+        return {**app.openapi_schema, "servers": app.servers} if app.servers else app.openapi_schema
 
     app.openapi = openapi
     return app

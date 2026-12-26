@@ -18,6 +18,7 @@ import easyocr
 import numpy as np
 import pytest
 import torch
+import ultralytics
 from PIL import Image as PilImage
 from PIL import ImageDraw, ImageFont
 from ultralytics import YOLO
@@ -75,7 +76,10 @@ async def test_yolo_matches_ultralytics(weights: str) -> None:
     )
     reference = YOLO(weights)
     for (image, conf), output in zip(cases, outputs, strict=True):
-        expected = reference.predict(PilImage.open(image), conf=conf, iou=0.7, device="cpu", verbose=False)[0]
+        # retina_masks: older versions otherwise return masks of the size of the network's input.
+        expected = reference.predict(
+            PilImage.open(image), conf=conf, iou=0.7, device="cpu", retina_masks=True, verbose=False
+        )[0]
         detections = output["detections"]
         assert isinstance(detections, list)
         assert expected.boxes is not None
@@ -125,9 +129,11 @@ async def test_yolo_parameters_apply_to_their_own_request(weights: str) -> None:
     outputs = await run_together(
         yolo_preset.create(weights, device="cpu"), [image.read_bytes()] * len(params), params, "forward"
     )
-    reference = YOLO(weights)
     for options, output in zip(params, outputs, strict=True):
-        expected = reference.predict(PilImage.open(image), device="cpu", verbose=False, **{"iou": 0.7, **options})[0]
+        # A new one each time: older versions keep the classes of the previous call.
+        expected = YOLO(weights).predict(PilImage.open(image), device="cpu", verbose=False, **{"iou": 0.7, **options})[
+            0
+        ]
         assert expected.boxes is not None
         assert [found["label_id"] for found in output["detections"]] == expected.boxes.cls.int().tolist()
         found = np.array([found["box"] for found in output["detections"]]).reshape(-1, 4)
@@ -157,7 +163,8 @@ def assert_outline_follows(polygons: list[np.ndarray], mask: np.ndarray) -> None
     """Compare polygons with the exact mask, both with their holes filled.
 
     Edges may be off by 3 pixels, because outlines are traced at a lower
-    resolution. Fragments of a few pixels are lost for the same reason, so a
+    resolution, and by 7 before ultralytics 8.4.105, which blurred the mask at
+    the edges of its box. Fragments of a few pixels are lost for the same reason, so a
     small part of the mask may stay uncovered. ``masks.xy`` of ultralytics is
     no reference here: it joins the parts of an object by bridges.
     """
@@ -165,7 +172,8 @@ def assert_outline_follows(polygons: list[np.ndarray], mask: np.ndarray) -> None
     outline, exact = np.zeros_like(mask), np.zeros_like(mask)
     _ = cv2.fillPoly(outline, [np.round(polygon).astype(np.int32) for polygon in polygons], 1)
     _ = cv2.fillPoly(exact, contours, 1)
-    kernel = np.ones((7, 7), np.uint8)
+    version = tuple(int(part) for part in ultralytics.__version__.split("."))
+    kernel = np.ones((7, 7) if version >= (8, 4, 105) else (15, 15), np.uint8)
     assert not np.any((outline == 1) & (cv2.dilate(exact, kernel) == 0))
     uncovered = np.count_nonzero((exact == 1) & (cv2.dilate(outline, kernel) == 0))
     assert uncovered <= 0.02 * np.count_nonzero(exact)
@@ -185,7 +193,10 @@ def page(lines: list[str], *, size: tuple[int, int] = (640, 400), tilt: float = 
 
 # EasyOCR asks for pinned memory even without a GPU.
 @pytest.mark.filterwarnings("ignore:'pin_memory'")
-async def test_easyocr_matches_readtext(tmp_path: Path) -> None:
+async def test_easyocr_matches_readtext(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # On a CPU EasyOCR uses 8-bit numbers, whose scale depends on the whole batch, and so do the scores.
+    # New versions of PyTorch warn about it, which is an error here, and EasyOCR then goes on without them.
+    monkeypatch.setattr("torch.quantization.quantize_dynamic", lambda model, **_: model)
     pages = [
         page(["Invoice 2041", "Total: 1250.00", "Thank you for your order"]),
         page(["One line"]),

@@ -119,7 +119,8 @@ async def test_yolo_classifier_matches_ultralytics(tmp_path: Path) -> None:
     assert largest > 1
     reference = YOLO(path, task="classify")
     for image, output in zip(IMAGES * 3, outputs, strict=True):
-        expected = reference.predict(PilImage.open(image), device="cpu", verbose=False)[0]
+        # Older versions do not take the size from the file.
+        expected = reference.predict(PilImage.open(image), imgsz=224, device="cpu", verbose=False)[0]
         assert [entry["label_id"] for entry in output["top"]] == expected.probs.top5
         assert output["label"] == expected.names[expected.probs.top1]
         np.testing.assert_allclose([entry["score"] for entry in output["top"]], expected.probs.top5conf, atol=1e-4)
