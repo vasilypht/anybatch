@@ -29,6 +29,7 @@ from anybatch.presets.transformers import create
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 WORDS = ["иван", "анна", "москва", "invoice", "total", "goods", "from", "ware", "##house", "##ов", ","]
 LABELS = ["O", "B-PER", "I-PER", "B-LOC", "I-LOC"]
+OTHER_LABELS = ["O", "PER", "E-PER", "B-LOC", "I-LOC"]
 
 
 @pytest.fixture
@@ -86,8 +87,9 @@ async def test_classifier_matches_pipeline(tmp_path: Path, options: dict[str, ob
         np.testing.assert_allclose(scores, [entry["score"] for entry in expected], atol=1e-4)
 
 
-async def test_entities_match_pipeline(tmp_path: Path) -> None:
-    weights = save(tmp_path, BertForTokenClassification, id2label=dict(enumerate(LABELS)))
+@pytest.mark.parametrize("names", [LABELS, OTHER_LABELS], ids=["BIO", "other"])
+async def test_entities_match_pipeline(tmp_path: Path, names: list[str]) -> None:
+    weights = save(tmp_path, BertForTokenClassification, id2label=dict(enumerate(names)))
     strategies = ["simple", "first", "average", "max"]
     chosen = [strategies[index % 4] for index in range(60)]
     async with Engine(create(weights, device="cpu")) as engine:
@@ -110,6 +112,21 @@ async def test_entities_match_pipeline(tmp_path: Path) -> None:
         )
         labels.update(entity["label"] for entity in found)
     assert labels == {"PER", "LOC"}
+
+
+@pytest.mark.parametrize("group", [1, 64])
+def test_tokens_equal_those_of_the_library(tmp_path: Path, group: int) -> None:
+    model = create(save(tmp_path, BertForTokenClassification), device="cpu")
+    model.load()
+    encoder = model._encoder  # pyright: ignore[reportPrivateUsage]
+    encoder._shortest_group = group  # pyright: ignore[reportPrivateUsage]
+    assert encoder.is_quick("invoice")
+    for text in ["", " ", "Invoice, TOTAL  warehouse", "иванов [SEP] москва [PAD]", "goods " * 40]:
+        expected = encoder.tokenizer(text, return_offsets_mapping=True, return_special_tokens_mask=True)
+        tokens = encoder.tokenize(text, truncate=False)
+        assert tokens.offsets == expected.pop("offset_mapping")
+        assert tokens.special == expected.pop("special_tokens_mask")
+        assert tokens.fields == dict(expected)
 
 
 @pytest.mark.parametrize("network", [BertForSequenceClassification, BertForTokenClassification])
