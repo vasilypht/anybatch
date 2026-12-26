@@ -7,12 +7,13 @@ have as many replicas as it needs::
     run(photo) ───────┤
                       └─> self.read.map(crops) ──> http://ocr:8000
 
-Prototype: names may still change. It needs the package ``anybatch-client``.
+Prototype: names may still change. It needs the extra ``remote``.
 """
 
 import asyncio
 import importlib
 import io
+import time
 from collections.abc import Iterable, Mapping
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast, overload
@@ -20,10 +21,11 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast, overload
 import numpy as np
 from PIL import Image as PilImage
 
-from anybatch.errors import OverloadedError, RequestTimeoutError, StageError
+from anybatch.context import RemoteTiming, current_request
+from anybatch.errors import ModelUnavailableError, OverloadedError, RequestTimeoutError, StageError
 from anybatch.inputs import DecodedFile
 
-if TYPE_CHECKING:  # Not a dependency: only models with use() need it.
+if TYPE_CHECKING:  # An optional extra: only models with use() need it.
     from anybatch_client import (
         AsyncClient,
         ClassifyResult,
@@ -35,6 +37,9 @@ if TYPE_CHECKING:  # Not a dependency: only models with use() need it.
         SegmentResult,
     )
 
+# 502: a load balancer without a working replica.
+_UNAVAILABLE_STATUSES = frozenset({502, 503})
+_TIMEOUT_STATUS = 504
 _RUNTIME_ATTRIBUTE = "_anybatch_runtime"
 
 
@@ -96,8 +101,10 @@ class RemoteConnection:
             If the queue of the server stayed full through all retries.
         RequestTimeoutError
             If it did not answer in time.
+        ModelUnavailableError
+            If it cannot be reached or is stopping.
         StageError
-            If it failed or cannot be reached.
+            If it failed, or refused the input.
         """
         library = self._library
         async with self._slots:
@@ -115,6 +122,16 @@ class RemoteConnection:
                 raise OverloadedError(f"The model behind {self._name!r} is overloaded; retry later.") from exc
             except library.APITimeoutError as exc:
                 raise RequestTimeoutError(f"The model behind {self._name!r} did not answer in time.") from exc
+            except library.APIConnectionError as exc:
+                raise ModelUnavailableError(f"The model behind {self._name!r} is unavailable; retry later.") from exc
+            except library.ServerError as exc:
+                if exc.status in _UNAVAILABLE_STATUSES:
+                    raise ModelUnavailableError(
+                        f"The model behind {self._name!r} is unavailable; retry later."
+                    ) from exc
+                if exc.status == _TIMEOUT_STATUS:
+                    raise RequestTimeoutError(f"The model behind {self._name!r} did not answer in time.") from exc
+                raise StageError(self._name, str(exc)) from exc
             except library.ClientError as exc:
                 raise StageError(self._name, str(exc)) from exc
 
@@ -161,7 +178,16 @@ class RemoteModel[ResultT]:
         """
         if self._runtime is None:
             raise RuntimeError(f"{self._name!r} can be called only while the model is run by anybatch.Engine.")
-        return cast(ResultT, await self._runtime.remote(self._name).call(item, params))
+        connection, request = self._runtime.remote(self._name), current_request.get()
+        if request is None:
+            return cast(ResultT, await connection.call(item, params))
+        request.has_reached_model = True
+        timing = request.remotes.setdefault(self._name, RemoteTiming())
+        timing.begin(time.monotonic())
+        try:
+            return cast(ResultT, await connection.call(item, params))
+        finally:
+            timing.end(time.monotonic())
 
     async def map(self, items: Iterable[object], /, **params: object) -> list[ResultT]:
         """Send several inputs at the same time, each as a request of its own.
@@ -396,7 +422,7 @@ def _import_client() -> ModuleType:
     try:
         return importlib.import_module("anybatch_client")
     except ImportError as exc:
-        raise ImportError("ab.use() needs the client: pip install anybatch-client") from exc
+        raise ImportError('ab.use() needs the client: pip install "anybatch[remote]"') from exc
 
 
 async def _as_input(item: object) -> object:

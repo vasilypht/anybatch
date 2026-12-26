@@ -29,6 +29,7 @@ from typing import cast
 from anybatch.errors import (
     EngineStoppedError,
     InvalidInputError,
+    ModelUnavailableError,
     OverloadedError,
     RequestTimeoutError,
 )
@@ -44,6 +45,7 @@ _KNOWN_ERRORS: tuple[type[Exception], ...] = (
     OverloadedError,
     RequestTimeoutError,
     EngineStoppedError,
+    ModelUnavailableError,
     JobStoreFullError,
     JobStoreUnavailableError,
 )

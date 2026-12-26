@@ -30,6 +30,7 @@ from anybatch.errors import (
     AnyBatchError,
     EngineStoppedError,
     InvalidInputError,
+    ModelUnavailableError,
     OverloadedError,
     RequestTimeoutError,
 )
@@ -51,6 +52,7 @@ _ERROR_STATUS: Mapping[type[AnyBatchError], int] = {
     InvalidInputError: 400,
     OverloadedError: 429,
     EngineStoppedError: 503,
+    ModelUnavailableError: 503,
     RequestTimeoutError: 504,
 }
 _ERROR_TYPES = {429: "rate_limit_error", 504: "timeout_error"}
@@ -830,11 +832,14 @@ def _timings(record: RequestContext, total_seconds: float) -> dict[str, object]:
     -------
     dict[str, object]
         Milliseconds. ``queue_ms`` and ``infer_ms`` are summed over stages.
+        ``remote_ms`` is there only if the model called others.
     """
+    remote = {name: round(timing.seconds * 1000, 2) for name, timing in record.remotes.items()}
     return {
         "decode_ms": round(record.decode_seconds * 1000, 2),
         "queue_ms": round(sum(stage.queue_seconds for stage in record.stages.values()) * 1000, 2),
         "infer_ms": round(sum(stage.infer_seconds for stage in record.stages.values()) * 1000, 2),
+        **({"remote_ms": remote} if remote else {}),
         "total_ms": round(total_seconds * 1000, 2),
     }
 

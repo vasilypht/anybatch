@@ -632,6 +632,7 @@ class RemoteBackend:
         answer = await self._channel.call("infer", request.request_id, inputs, params, request.steps is not None)
         entries, failure, record = cast(tuple[list[bytes], Failure | None, RequestContext], answer)
         request.stages = record.stages
+        request.remotes = record.remotes
         request.decode_seconds = record.decode_seconds
         request.has_reached_model = record.has_reached_model
         request.tokens = record.tokens

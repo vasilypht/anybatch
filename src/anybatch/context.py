@@ -38,6 +38,51 @@ class StageTiming:
     infer_seconds: float = 0.0
 
 
+@dataclass(slots=True)
+class RemoteTiming:
+    """What one request spent on calls of a model on another server.
+
+    Attributes
+    ----------
+    calls : int
+        Calls made.
+    seconds : float
+        Time during which at least one call was unfinished, so calls made at
+        the same time count once. Waiting for a free slot and the network are
+        part of it.
+    """
+
+    calls: int = 0
+    seconds: float = 0.0
+    _active: int = 0
+    _since: float = 0.0
+
+    def begin(self, now: float) -> None:
+        """Note the start of a call.
+
+        Parameters
+        ----------
+        now : float
+            Time on a monotonic clock.
+        """
+        if not self._active:
+            self._since = now
+        self._active += 1
+        self.calls += 1
+
+    def end(self, now: float) -> None:
+        """Note the end of a call, successful or not.
+
+        Parameters
+        ----------
+        now : float
+            Time on the same clock.
+        """
+        self._active -= 1
+        if not self._active:
+            self.seconds += now - self._since
+
+
 class Step(NamedTuple):
     """One stretch of time in the life of a request, for tracing.
 
@@ -78,10 +123,13 @@ class RequestContext:
         Id used in logs and returned to the client.
     stages : dict[str, StageTiming]
         Timings by stage name; a stage the request never used is absent.
+    remotes : dict[str, RemoteTiming]
+        The same for models on other servers, by attribute.
     decode_seconds : float
         Total time spent decoding the request's inputs, e.g. JPEG files.
     has_reached_model : bool
-        Whether any item of the request has been in a batch that started.
+        Whether any item of the request has been in a batch that started,
+        or has been sent to a model on another server.
         Until then the request counts as waiting in the metrics.
     is_background : bool
         Whether nobody waits for the answer right now. Items of other requests
@@ -97,6 +145,7 @@ class RequestContext:
 
     request_id: str
     stages: dict[str, StageTiming] = field(default_factory=dict)
+    remotes: dict[str, RemoteTiming] = field(default_factory=dict)
     decode_seconds: float = 0.0
     has_reached_model: bool = False
     is_background: bool = False
