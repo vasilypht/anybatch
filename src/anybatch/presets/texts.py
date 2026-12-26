@@ -13,6 +13,8 @@ from anybatch.errors import InvalidInputError
 # Tokenizing a text up to this many characters takes less time than a trip to
 # another thread.
 SHORT_CHARACTERS = 500
+# From this many tokens on, groups are a quarter as wide; see length_group().
+_LONG = 128
 # What tokenizers return for most models, and where to read it from an encoding.
 _FIELDS = {"input_ids": "ids", "token_type_ids": "type_ids", "attention_mask": "attention_mask"}
 
@@ -25,6 +27,10 @@ def length_group(count: int, shortest: int = 1) -> int:
     gave 3 times more embeddings per second, although batches got half as
     large.
 
+    From 128 tokens on, every power of two is cut into four groups. On a GPU
+    a text of that length costs about as much in a batch of 4 as in one of 32,
+    so padding costs more than small batches do.
+
     Parameters
     ----------
     count : int
@@ -35,7 +41,7 @@ def length_group(count: int, shortest: int = 1) -> int:
     Returns
     -------
     int
-        The power of two that the length reaches.
+        Number of the group; longer texts have larger ones.
 
     Examples
     --------
@@ -43,8 +49,13 @@ def length_group(count: int, shortest: int = 1) -> int:
     (True, False)
     >>> length_group(3, 32) == length_group(31, 32), length_group(31, 32) == length_group(32, 32)
     (True, False)
+    >>> length_group(128) == length_group(159), length_group(159) == length_group(160)
+    (True, False)
     """
-    return max(count, shortest - 1).bit_length()
+    count = max(count, shortest - 1)
+    bits = count.bit_length()
+    quarter = (count >> (bits - 3)) % 4 if count >= _LONG else 0
+    return 4 * bits + quarter
 
 
 def copy_backend(tokenizer: PreTrainedTokenizerBase, names: Collection[str]) -> Tokenizer | None:
