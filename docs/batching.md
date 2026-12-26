@@ -250,7 +250,7 @@ text for the embeddings. The library was called for one request after another, w
 
 The library already puts the documents of one request into a batch, so with 32-bit floats sharing batches
 between requests adds little; `--half` is what helps MiniLM and BGE. The weights of the Qwen models have
-16 bits to begin with.
+16 bits to begin with. The 28 were measured before the change for long texts described below.
 
 With 50 claims of SciFact and 20 abstracts for each, MiniLM and BGE gave the scores of the library, and with
 `--half` the best document was the same for every claim. The scores of Qwen3-Reranker depend on the batch, in the

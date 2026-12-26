@@ -369,7 +369,7 @@ and `documents`, or a list of them, and `data` has an entry with `results` for e
 |---|---|---|
 | `--weights` | required | Name on Hugging Face, or a folder |
 | `--device` | `auto` | |
-| `--half` | off | 16-bit floats; on a GPU [2 to 4 times faster](batching.md#on-a-gpu) for MiniLM and BGE |
+| `--half` | off | 16-bit floats; on a GPU [1.6 to 4 times faster](batching.md#on-a-gpu) for MiniLM and BGE |
 
 > [!NOTE]
 > 16-bit models, such as Qwen3-Reranker, give a slightly different score when other documents share the
