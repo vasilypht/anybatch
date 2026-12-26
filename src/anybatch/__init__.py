@@ -16,8 +16,9 @@ from anybatch.errors import (
     RequestTimeoutError,
     StageError,
 )
-from anybatch.inputs import Image, InputDecoder
+from anybatch.inputs import Image, ImageFile, InputDecoder
 from anybatch.model import Model, Params, Stage, batched
+from anybatch.remote import use
 from anybatch.serving import create_app, serve
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "Engine",
     "EngineStoppedError",
     "Image",
+    "ImageFile",
     "InferenceResult",
     "InputDecoder",
     "InvalidInputError",
@@ -40,4 +42,5 @@ __all__ = [
     "batched",
     "create_app",
     "serve",
+    "use",
 ]

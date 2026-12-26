@@ -30,6 +30,7 @@ from anybatch.context import RequestContext, StageTiming, Step, current_request
 from anybatch.errors import EngineStoppedError, InvalidInputError, OverloadedError, RequestTimeoutError
 from anybatch.inputs import InputParser, build_parser, describe_problems
 from anybatch.model import InputT, Model, ParamsT, attach_runtime, check_runnable
+from anybatch.remote import RemoteConnection, connect
 
 _logger = structlog.get_logger(__name__)
 
@@ -168,6 +169,7 @@ class Engine(Generic[InputT, ParamsT]):
         self._requests: set[RequestContext] = set()
         self._idle: asyncio.Event = asyncio.Event()
         self._batchers: dict[str, Batcher[object, object]] = {}
+        self._remotes: dict[str, RemoteConnection] = {}
         self._model_thread: ThreadPoolExecutor | None = None
         self._cpu_pool: ThreadPoolExecutor | None = None
 
@@ -259,9 +261,11 @@ class Engine(Generic[InputT, ParamsT]):
         loop = asyncio.get_running_loop()
         started_at = loop.time()
         try:
+            self._remotes = connect(self._model)
             await loop.run_in_executor(self._model_thread, self._parser.prepare)
             await loop.run_in_executor(self._model_thread, self._model.load)
         except BaseException:
+            await self._disconnect()
             self._shut_down(wait=False)
             raise
         slot = asyncio.Lock()
@@ -306,6 +310,7 @@ class Engine(Generic[InputT, ParamsT]):
                 _logger.warning("drain_timeout", unfinished_requests=self._pending)
         for batcher in self._batchers.values():
             await batcher.close()
+        await self._disconnect()
         self._shut_down(wait=is_drained)
         _logger.info("engine_stopped", drained=is_drained)
 
@@ -448,6 +453,28 @@ class Engine(Generic[InputT, ParamsT]):
             Running batcher.
         """
         return self._batchers[stage]
+
+    def remote(self, name: str) -> RemoteConnection:
+        """Return a connection to another server, made for ``ab.use``.
+
+        Parameters
+        ----------
+        name : str
+            Attribute of the model.
+
+        Returns
+        -------
+        RemoteConnection
+            Open connection.
+
+        Raises
+        ------
+        EngineStoppedError
+            If the engine is not running.
+        """
+        if name not in self._remotes:
+            raise EngineStoppedError(f"The engine is {self._state}.")
+        return self._remotes[name]
 
     async def offload[T](self, func: Callable[[], T]) -> T:
         """Run a function in the CPU thread pool.
@@ -646,6 +673,12 @@ class Engine(Generic[InputT, ParamsT]):
             return asyncio.get_running_loop().run_in_executor(self._model_thread, direct, batch)
 
         return run_batch
+
+    async def _disconnect(self) -> None:
+        """Close the connections to other servers."""
+        remotes, self._remotes = self._remotes, {}
+        for remote in remotes.values():
+            await remote.close()
 
     def _shut_down(self, *, wait: bool) -> None:
         """Release the threads and the model.
