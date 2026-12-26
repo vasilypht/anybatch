@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Hashable, Sequence
 from contextlib import asynccontextmanager
+from typing import cast
 
 import pytest
 
@@ -323,3 +324,16 @@ async def test_cancelled_background_items_leave_the_queue() -> None:
         _ = await first
         assert await batcher.map(["b"], request()) == ["B"]
     assert stage.batches == [["a"], ["b"]]
+
+
+async def test_key_that_cannot_be_hashed_leaves_nothing_in_the_queue() -> None:
+    def key(item: str) -> Hashable:
+        return cast(Hashable, [item]) if item == "bad" else item
+
+    stage = FakeStage()
+    async with running(stage, key=key) as batcher:
+        with pytest.raises(TypeError, match="unhashable"):
+            _ = await batcher.map(["good", "bad"], request())
+        assert await batcher.map(["next"], request()) == ["NEXT"]
+        await asyncio.sleep(1)
+    assert stage.batches == [["next"]]
