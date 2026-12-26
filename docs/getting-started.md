@@ -200,6 +200,7 @@ curl localhost:8000/v1/ocr -H "Content-Type: application/json" \
 
 ## Next steps
 
+- [Examples](examples.md): small tasks from start to finish.
 - [Presets](presets.md): the options and responses of each ready-made model.
 - [Writing a model](writing-models.md): from one method to several batched stages.
 - [Running in production](production.md): what to set before opening a server to others.

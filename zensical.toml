@@ -15,6 +15,7 @@ nav = [
   { "Home" = "index.md" },
   { "Getting started" = "getting-started.md" },
   { "Guides" = [
+    { "Examples" = "examples.md" },
     { "Writing a model" = "writing-models.md" },
     { "Background jobs" = "background-jobs.md" },
     { "Batching and tuning" = "batching.md" },
@@ -26,6 +27,7 @@ nav = [
     { "HTTP API" = "http-api.md" },
     { "Python client" = "python-client.md" },
   ] },
+  { "Roadmap" = "roadmap.md" },
 ]
 
 [project.theme]
