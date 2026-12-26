@@ -35,15 +35,12 @@
 .ab-hero g rect { fill: var(--c); }
 .ab-hero g .ab-page { fill-opacity: 0.1; }
 .ab-hero g path { fill: none; stroke: var(--c); stroke-width: 2.2; stroke-opacity: 0.5; }
-.ab-hero g .ab-flow { stroke-width: 5; stroke-linecap: round; stroke-opacity: 0; stroke-dasharray: 5 200; animation: ab-flow 3.6s ease-in-out infinite; }
+/* Two dashes per line, half a line apart: moved by that half, the picture repeats without a seam. */
+.ab-hero g .ab-flow { stroke-width: 5; stroke-linecap: round; stroke-opacity: 1; stroke-dasharray: 6 44; animation: ab-flow 2.4s linear infinite; }
 .ab-hero text { fill: var(--ab-ink); font-size: 18px; font-weight: 700; }
 .ab-hero .ab-name { fill: var(--c); font-size: 26px; }
 .ab-hero .ab-slot { fill: var(--ab-on); font-size: 17px; }
-@keyframes ab-flow {
-  0% { stroke-dashoffset: 0; stroke-opacity: 1; }
-  35% { stroke-dashoffset: -95; stroke-opacity: 1; }
-  40%, 100% { stroke-dashoffset: -95; stroke-opacity: 0; }
-}
+@keyframes ab-flow { to { stroke-dashoffset: -50; } }
 @media (prefers-reduced-motion: reduce) { .ab-hero g .ab-flow { animation: none; } }
 
 .ab-home .ab-band + .ab-band { border-top: 1px solid var(--ab-line); }

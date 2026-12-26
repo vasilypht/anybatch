@@ -42,7 +42,7 @@ anybatch serve paddleocr</code></pre>
               {% set end = 34 + slot * 46.6 + 23.3 %}
               <rect x="54" y="{{ y - 4.5 }}" width="{{ [100, 78, 90][line % 3] }}" height="9" rx="4.5"/>
               <path d="M170 {{ y }}C285 {{ y }} 285 {{ end }} 400 {{ end }}"/>
-              <path class="ab-flow" style="animation-delay:{{ slot * 90 }}ms" pathLength="100" d="M170 {{ y }}C285 {{ y }} 285 {{ end }} 400 {{ end }}"/>
+              <path class="ab-flow" style="animation-delay:-{{ (9 - slot) * 240 }}ms" pathLength="100" d="M170 {{ y }}C285 {{ y }} 285 {{ end }} 400 {{ end }}"/>
               <rect x="400" y="{{ end - 20.5 }}" width="160" height="41" rx="8"/>
               <text class="ab-slot" x="416" y="{{ end + 6 }}">{{ name | upper }}</text>
             {% endfor %}
