@@ -33,6 +33,7 @@ from easyocr.utils import get_image_list, group_text_box
 from PIL import Image as PilImage
 from pydantic import Field
 
+from anybatch.errors import InvalidInputError
 from anybatch.inputs import Image
 from anybatch.model import Model, Params, batched
 from anybatch.presets.devices import resolve_device
@@ -307,7 +308,16 @@ class EasyOcr(Model[Image, OcrParams]):
         -------
         _Page
             Input of :meth:`detect`.
+
+        Raises
+        ------
+        InvalidInputError
+            If one side is so much longer than the other that nothing would
+            be left of the shorter one.
         """
+        longer, shorter = max(image.shape[:2]), min(image.shape[:2])
+        if int(shorter * min(1.0, self._canvas_size / longer)) == 0:
+            raise InvalidInputError("The image is too narrow to read.")
         resized, ratio, _ = resize_aspect_ratio(image, self._canvas_size, interpolation=cv2.INTER_LINEAR, mag_ratio=1)
         pixels = np.ascontiguousarray(normalizeMeanVariance(resized).transpose(2, 0, 1), dtype=np.float32)
         gray = cast(npt.NDArray[np.uint8], cv2.cvtColor(image, cv2.COLOR_RGB2GRAY))

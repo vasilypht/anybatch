@@ -24,7 +24,7 @@ from PIL import ImageDraw, ImageFont
 from ultralytics import YOLO
 from ultralytics.utils import ASSETS
 
-from anybatch import BatchConfig, Engine, Model, Params
+from anybatch import BatchConfig, Engine, InvalidInputError, Model, Params
 from anybatch.presets import easyocr as easyocr_preset
 from anybatch.presets import yolo as yolo_preset
 
@@ -229,3 +229,11 @@ async def test_easyocr_matches_readtext(tmp_path: Path) -> None:
 def test_unavailable_gpu_is_an_error_not_a_slow_cpu() -> None:
     with pytest.raises(ValueError, match="not available"):
         _ = yolo_preset.create("yolo11n.pt", device=f"cuda:{torch.cuda.device_count()}")
+
+
+async def test_easyocr_refuses_an_image_without_a_second_side() -> None:
+    buffer = io.BytesIO()
+    PilImage.new("RGB", (3000, 1)).save(buffer, "PNG")
+    async with Engine(easyocr_preset.create(("en",), device="cpu")) as engine:
+        with pytest.raises(InvalidInputError, match="too narrow"):
+            _ = await engine.infer(buffer.getvalue())

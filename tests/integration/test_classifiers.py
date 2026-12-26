@@ -172,6 +172,7 @@ async def test_row_with_only_missing_values_does_not_depend_on_its_batch(pipelin
         ({"age": 30, "city": "Omsk", "sex": "f"}, r"unknown columns: \['sex'\]"),
         ([30], "expects 2 values, got 1"),
         ({"age": "old", "city": "Omsk"}, "check the types"),
+        ({"age": 10**400, "city": "Omsk"}, "check the types"),
         ({"age": [1], "city": "Omsk"}, "valid"),
     ],
 )
@@ -185,6 +186,13 @@ async def test_wrong_row_is_the_mistake_of_the_client(pipeline_file: str, row: o
     assert "old" not in str(bad)
     with pytest.raises(InvalidInputError, match=message):
         raise bad
+
+
+async def test_number_in_a_column_of_words_is_the_mistake_of_the_client(pipeline_file: str) -> None:
+    async with Engine(sklearn_preset.create(pipeline_file)) as engine:
+        # Alone: next to words, pandas keeps the number as an object, which the encoder ignores.
+        with pytest.raises(InvalidInputError, match="check the types"):
+            _ = await engine.infer({"age": 30, "city": 5})
 
 
 def test_file_with_something_else_is_rejected(tmp_path: Path) -> None:
