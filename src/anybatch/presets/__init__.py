@@ -7,12 +7,18 @@ it pulls in its runtime, which comes with an optional extra::
 """
 
 import importlib
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
 
 from anybatch.errors import AnyBatchError
 from anybatch.model import Model
+
+# ONNX Runtime sends telemetry to Microsoft unless this is set before its first
+# import. This module is imported before any model, also one of the user's own.
+# ORT_DISABLE_TELEMETRY=0 turns it on again.
+_ = os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 
 class PresetError(AnyBatchError):

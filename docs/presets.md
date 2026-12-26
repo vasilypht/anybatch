@@ -483,6 +483,8 @@ The extras matter even next to PyTorch, which does not bring all the libraries t
 > but its requests are not batched, and the server logs `onnx_batching_disabled` at startup. A larger
 > fixed batch is refused.
 
+The telemetry of ONNX Runtime is [off](production.md#telemetry-of-onnx-runtime).
+
 ### Exported YOLO
 
 A file exported by ultralytics has the endpoint, parameters, and response of [its `.pt` weights](#yolo).
