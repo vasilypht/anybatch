@@ -82,7 +82,7 @@ anybatch = "anybatch.cli:app"
 
 [project.urls]
 Repository = "https://github.com/vasilypht/anybatch"
-Documentation = "https://github.com/vasilypht/anybatch/blob/main/docs/README.md"
+Documentation = "https://vasilypht.github.io/anybatch/"
 Issues = "https://github.com/vasilypht/anybatch/issues"
 
 [build-system]
@@ -109,6 +109,9 @@ dev = [
     "redis>=5.2",
     "ruff>=0.9",
     "skl2onnx>=1.18",
+]
+docs = [
+    "zensical>=0.1.8",
 ]
 
 [tool.ruff]

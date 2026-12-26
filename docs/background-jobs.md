@@ -16,9 +16,17 @@ Several servers can share their jobs [in Redis](#several-servers) instead.
 
 Add `background=true` to an [ordinary request](http-api.md#request), as a form field or a JSON key:
 
-```bash
+<div class="tabs" markdown>
+
+```bash title="curl"
 curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg -F background=true
 ```
+
+```python title="Python"
+job = client.submit("ocr", ["page1.jpg", "page2.jpg"])
+```
+
+</div>
 
 The answer has the status 202 and the id of the job:
 
@@ -30,12 +38,34 @@ The answer has the status 202 and the id of the job:
 }
 ```
 
-`--max-body-mb` limits the size of one request here too. Split a larger archive into several jobs.
+> [!TIP]
+> `--max-body-mb` limits the size of one request here too. Split a larger archive into several jobs.
 
 ## Get the results
 
-```bash
+<div class="tabs" markdown>
+
+```bash title="curl"
 curl localhost:8000/v1/jobs/ocr-2541f63c1b5d40d49216de6905ef76e9
+```
+
+```python title="Python"
+outcome = job.wait()
+outcome.results  # one per input, None where it failed
+outcome.errors
+```
+
+</div>
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> queued
+    queued --> in_progress
+    in_progress --> completed: a result
+    in_progress --> failed: only errors
+    queued --> cancelled
+    in_progress --> cancelled
 ```
 
 | `status` | |
@@ -62,12 +92,12 @@ there, inputs fail one by one: a bad one has an `error` in place of its result.
 }
 ```
 
-So check `progress.failed` even if the job is `completed`.
+> [!IMPORTANT]
+> Check `progress.failed` even if the job is `completed`.
 
 To stop a job, send `POST /v1/jobs/<id>/cancel`. Results computed before stay available.
 
-The [Python client](../client/README.md#background-jobs) does all this with `client.submit(...)` and
-`job.wait()`.
+The [Python client](https://vasilypht.github.io/anybatch/python-client/#background-jobs) has `job.cancel()` for it.
 
 With [separate API keys](production.md#api-keys), clients see only their own jobs. An unknown, expired,
 or foreign id is answered with 404.
@@ -106,9 +136,11 @@ Without Redis, jobs are in a SQLite file in `--jobs-dir`, readable only by the u
   `--jobs-ttl-hours`.
 - After a restart, unfinished jobs continue, and finished inputs are not repeated. An input during
   which the server stopped three times is given up with an error.
-- Give every server its own directory. Only the server that accepted a job knows it, so behind a load
-  balancer a client must reach the same server again, unless the jobs are in Redis.
 - In a container, put the directory on a volume.
+
+> [!IMPORTANT]
+> Give every server its own directory. Only the server that accepted a job knows it, so behind a load
+> balancer a client must reach the same server again, unless the jobs are [in Redis](#several-servers).
 
 ## Several servers
 
@@ -121,8 +153,11 @@ export ANYBATCH_JOBS_REDIS_URL=redis://:password@redis.internal:6379/0
 anybatch serve easyocr --langs ru,en
 ```
 
-Use `rediss://` for TLS. Set the address as a variable when it has a password: a command line is
-visible to other users of the machine, and a YAML file with a password is refused.
+Use `rediss://` for TLS.
+
+> [!WARNING]
+> Set the address as a variable when it has a password: a command line is visible to other users of the
+> machine, and a YAML file with a password is refused.
 
 - **Which servers share jobs:** those with the same model name, `--served-model-name`. Start them
   with the same model, options, and [API keys](production.md#api-keys). Servers of other models can

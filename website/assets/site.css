@@ -1,0 +1,97 @@
+/* The colors of the README banner and of the playground, on top of the theme's own styles. */
+[data-md-color-scheme] {
+  --ab-frame: light-dark(#f5f5f4, #0d0d0f);
+  --ab-panel: light-dark(#ffffff, #151517);
+  --ab-ink: light-dark(#1b1b1d, #e7e7ea);
+  --ab-muted: light-dark(#5f5f65, #a2a2aa);
+  --ab-line: light-dark(#e4e4e2, #28282c);
+  --ab-a: light-dark(#1f4ed8, #86a5ff);
+  --ab-b: light-dark(#d9541e, #ff9a6b);
+  --ab-c: light-dark(#12875d, #5fd0a3);
+  --ab-violet: light-dark(#7a3fd1, #b795f5);
+  --ab-on: light-dark(#ffffff, #0d1220);
+  --md-primary-fg-color: var(--ab-a);
+  --md-accent-fg-color: var(--ab-a);
+  --md-typeset-a-color: var(--ab-a);
+  --md-default-bg-color: var(--ab-panel);
+}
+[data-md-color-scheme="slate"] { color-scheme: dark; }
+
+/* Names of presets are short enough to stay whole. */
+.md-typeset td a code { white-space: nowrap; }
+
+.md-typeset table:not([class]) th { background: var(--ab-frame); }
+.md-typeset table:not([class]) tbody tr:hover { background: color-mix(in srgb, var(--ab-a) 5%, transparent); }
+
+/* What one must not miss gets a color of its own; the theme shows it as a note. */
+.md-typeset .admonition.important { background: color-mix(in srgb, var(--ab-violet) 10%, transparent); }
+.md-typeset .important > .admonition-title::before { background: var(--ab-violet); mask-image: url("important.svg"); -webkit-mask-image: url("important.svg"); }
+.md-typeset .admonition, .md-typeset details { font-size: 0.7rem; }
+
+.md-typeset .grid.cards > ul > li { background: var(--ab-panel); }
+.md-typeset .grid.cards > ul > li:hover { border-color: var(--ab-a); }
+.md-typeset .mermaid { margin-block: 1.4rem; }
+
+.tabs { margin-block: 1em; }
+.tabs__bar { display: flex; gap: 0.2rem; overflow-x: auto; margin-bottom: 0.5rem; border-bottom: 1px solid var(--ab-line); }
+.tabs__bar button { flex: none; padding: 0.45rem 0.7rem; font-size: 0.7rem; font-weight: 600; color: var(--ab-muted); border-bottom: 2px solid transparent; cursor: pointer; }
+.tabs__bar button:hover { color: var(--ab-ink); }
+.tabs__bar button[aria-selected="true"] { color: var(--ab-a); border-color: var(--ab-a); }
+.tabs__bar button:focus-visible { outline: 2px solid var(--ab-a); outline-offset: -2px; }
+.tabs--on > .highlight { margin-block: 0; }
+
+/* ------------------------------------------------------------- home page */
+
+.ab-hero { background: var(--ab-frame); border-bottom: 1px solid var(--ab-line); }
+.ab-hero__inner, .ab-band { max-width: 61rem; margin-inline: auto; padding: 3rem 1.2rem; }
+.ab-hero__inner { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3rem; align-items: center; }
+.ab-hero h1 { margin: 0 0 1rem; font-size: clamp(1.7rem, 3.6vw, 2.5rem); font-weight: 700; line-height: 1.08; letter-spacing: -0.03em; color: var(--ab-ink); text-wrap: balance; }
+.ab-hero p { font-size: 0.85rem; color: var(--ab-muted); }
+.ab-hero p .md-button { margin: 0 0.3rem 0.3rem 0; }
+.ab-hero pre > code { background: var(--ab-panel); border: 1px solid var(--ab-line); }
+.ab-hero svg { width: 100%; height: auto; font-family: var(--md-text-font), sans-serif; }
+.ab-a { --c: var(--ab-a); }
+.ab-b { --c: var(--ab-b); }
+.ab-c { --c: var(--ab-c); }
+.ab-hero g rect { fill: var(--c); }
+.ab-hero g .ab-page { fill-opacity: 0.1; }
+.ab-hero g path { fill: none; stroke: var(--c); stroke-width: 2.2; stroke-opacity: 0.5; }
+/* Two dashes per line, half a line apart: moved by that half, the picture repeats without a seam. */
+.ab-hero g .ab-flow { stroke-width: 5; stroke-linecap: round; stroke-opacity: 1; stroke-dasharray: 6 44; animation: ab-flow 2.4s linear infinite; }
+.ab-hero text { fill: var(--ab-ink); font-size: 18px; font-weight: 700; }
+.ab-hero .ab-name { fill: var(--c); font-size: 26px; }
+.ab-hero .ab-slot { fill: var(--ab-on); font-size: 17px; }
+@keyframes ab-flow { to { stroke-dashoffset: -50; } }
+@media (prefers-reduced-motion: reduce) { .ab-hero g .ab-flow { animation: none; } }
+
+.ab-home .ab-band + .ab-band { border-top: 1px solid var(--ab-line); }
+.ab-home h2 { margin: 0 0 0.8rem; font-size: 1.5rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; color: var(--ab-ink); }
+.ab-home .ab-band > p { max-width: 38rem; }
+.ab-home .ab-band > p:has(img) { max-width: none; margin-top: 2rem; }
+.ab-home img { border: 1px solid var(--ab-line); border-radius: 0.5rem; }
+.ab-home .md-typeset__table, .ab-home .md-typeset__table table { display: table; width: 100%; }
+.ab-split { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 3rem; align-items: center; }
+.ab-bars { display: grid; gap: 1.2rem; margin-block: 1.6rem; }
+.ab-bars p { display: flex; align-items: center; gap: 0.5rem; margin: 0.3rem 0 0; color: var(--ab-muted); white-space: nowrap; }
+.ab-bars i { flex: none; width: calc(var(--w) * 0.82); height: 1.1rem; border-radius: 0.2rem; background: color-mix(in srgb, var(--ab-muted) 45%, transparent); }
+.ab-bars .ab-fast { font-weight: 700; color: var(--ab-ink); }
+.ab-bars .ab-fast i { background: var(--ab-a); }
+.ab-facts li > p:first-child { margin: 0 0 0.4rem; }
+.ab-facts .twemoji { display: inline-grid; place-items: center; width: 1.8rem; height: 1.8rem; border-radius: 0.4rem; color: var(--ab-a); background: color-mix(in srgb, var(--ab-a) 12%, transparent); }
+.ab-facts .twemoji svg { width: 1rem; height: 1rem; }
+.ab-facts li p + p { margin: 0.2rem 0 0; }
+.ab-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.8rem; }
+.ab-pair[hidden] { display: none; }
+/* Four in a row, so that eight leave no hole. */
+.md-typeset .ab-facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5rem), 1fr)); }
+.md-typeset .ab-pair > .highlight { display: flex; flex-direction: column; margin: 0; }
+.ab-pair pre { flex: 1; }
+.ab-pair pre > code { height: 100%; }
+
+/* The width at which the theme turns its menu into a drawer. */
+@media (min-width: 76.25em) { .ab-drawer { display: none; } }
+@media (max-width: 52em) {
+  .ab-hero__inner, .ab-split, .ab-pair { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
+  .ab-hero__inner, .ab-band { padding: 2rem 0.8rem; }
+  .ab-bars i { width: calc(var(--w) * 0.62); }
+}

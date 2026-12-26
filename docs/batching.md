@@ -61,7 +61,8 @@ It prints throughput and latency, and what explains them:
 | CPU cores | What decoding and postprocessing cost the server |
 
 To see what batching itself gives, compare with the same server started with `--max-batch-size 1`.
-Use inputs like those of your clients: images of one size batch better than real traffic.
+> [!TIP]
+> Use inputs like those of your clients: images of one size batch better than real traffic.
 
 ## Tuning
 

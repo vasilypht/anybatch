@@ -6,15 +6,16 @@ One server runs one model on one port:
 anybatch serve my_model.py:Ocr --host 0.0.0.0 --port 8000 --api-keys-file clients.keys
 ```
 
-Before opening a server to a network:
-
-- Put a proxy with TLS in front of it. The server speaks plain HTTP and listens on `127.0.0.1` by
-  default.
-- Set [API keys](#api-keys). Without them the API is open.
-- Keep `/health` and `/metrics` internal. Keys protect only `/v1`.
-- Turn off `/docs` and `/playground` with `--no-docs` if clients do not need them; they are open to
-  everyone who can reach the server.
-- Serve only model files you trust. A model file is code.
+> [!WARNING]
+> Before opening a server to a network:
+>
+> - Put a proxy with TLS in front of it. The server speaks plain HTTP and listens on `127.0.0.1` by
+>   default.
+> - Set [API keys](#api-keys). Without them the API is open.
+> - Keep `/health` and `/metrics` internal. Keys protect only `/v1`.
+> - Turn off `/docs` and `/playground` with `--no-docs` if clients do not need them; they are open to
+>   everyone who can reach the server.
+> - Serve only model files you trust. A model file is code.
 
 ## Options
 
@@ -116,7 +117,8 @@ The file is read again when it changes, and an edit applies from the next reques
   file has a mistake, it logs `api_keys_not_reloaded` with the number of the line, and the previous
   keys stay valid.
 
-The two options exclude each other: move a shared key into the file.
+> [!NOTE]
+> The two options exclude each other: move a shared key into the file.
 
 ## Logs
 
@@ -267,9 +269,13 @@ anybatch serve model.joblib --api-server-count 2
 
 HTTP gets processes of its own, and the model stays in one process that serves all of them:
 
-```
-clients ──> port 8000 ──┬──> API server 1 ──┐
-                        └──> API server 2 ──┴──> queue, batches, model
+```mermaid
+flowchart LR
+    clients["clients"] --> port["port 8000"]
+    port --> api1["API server 1"]
+    port --> api2["API server 2"]
+    api1 --> model["one process<br/>queue, batches, model"]
+    api2 --> model
 ```
 
 The weights are in memory once, and batches still form from the requests of all clients. The API,
@@ -315,4 +321,5 @@ this option.
 
 For [background jobs](background-jobs.md#several-servers), the copies can share a Redis.
 
-Sending several rows in one request helps more than either.
+> [!TIP]
+> Sending several rows in one request helps more than several API servers or copies.
