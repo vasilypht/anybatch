@@ -234,6 +234,43 @@ of SST-2 and of CoNLL-2003:
 | `bert-base-NER` | 760 | 1085 | 956 | 1297 |
 | `bert-base-NER`, `--half` | 976 | 2370 | 1117 | 2654 |
 
+**Rerankers and Qwen3-Embedding.** Requests per second, with 20 documents in a request for the rerankers and one
+text for the embeddings. The library was called for one request after another, without a server:
+
+| Model | Clients | Texts | Library | anybatch | with `--half` |
+|---|---:|---|---:|---:|---:|
+| `ms-marco-MiniLM-L6-v2` | 8 | first sentences | 149 | 199 | 322 |
+| | 8 | abstracts | 25 | 28 | 97 |
+| `bge-reranker-v2-m3` | 8 | first sentences | 8.7 | 10 | 39 |
+| | 8 | abstracts | 0.6 | not measured | 5.6 |
+| `Qwen3-Reranker-0.6B` | 8 | first sentences | 8.9 | 9.9 | no gain |
+| | 8 | abstracts | 0.8 | 1.5 | no gain |
+| `Qwen3-Embedding-0.6B` | 64 | first sentences | 82 | 486 | no gain |
+| | 32 | abstracts | 61 | 62 | no gain |
+
+The library already puts the documents of one request into a batch, so with 32-bit floats sharing batches
+between requests adds little; `--half` is what helps MiniLM and BGE. The weights of the Qwen models have
+16 bits to begin with.
+
+With 50 claims of SciFact and 20 abstracts for each, MiniLM and BGE gave the scores of the library, and with
+`--half` the best document was the same for every claim. The scores of Qwen3-Reranker depend on the batch, in the
+library too: the best document differed for 1 claim of 50, and nDCG@10 was 0.90 either way. With Qwen3-Embedding
+the cosine to the vectors of the library was at least 0.9996.
+
+**Long texts** gain little from large batches, because one text of 500 tokens already keeps the GPU busy with a model
+like Qwen3 or BGE, and padding is wasted work. So from 128 tokens on, only texts within a quarter of a
+power of two share a batch. Against groups of a whole power of two, with abstracts of about 300 tokens:
+
+| Model | 1 client: before | after | 8 clients: before | after | 32 clients: before | after |
+|---|---:|---:|---:|---:|---:|---:|
+| `Qwen3-Embedding-0.6B` | | | 55 | 62 | 43 | 62 |
+| `Qwen3-Reranker-0.6B` | 1.8 | 2.5 | 1.1 | 1.5 | | |
+| `bge-reranker-v2-m3`, `--half` | 4.9 | 5.8 | 4.4 | 5.6 | | |
+| `ms-marco-MiniLM-L6-v2`, `--half` | 59 | 55 | 84 | 97 | | |
+| `multilingual-e5-small`, `--half` | | | 640 | 594 | 658 | 692 |
+
+Small models lose up to 7% with few clients, because their batches get smaller.
+
 **A process of its own for the engine** brought 12% to 16% for the texts with two API servers and 32 or 64
 clients, and nothing beyond noise for YOLO with 32. For the faster embeddings it was 11% with 32 clients
 and 30% with 64.
