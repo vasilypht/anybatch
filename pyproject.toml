@@ -66,6 +66,11 @@ rerank = [
     "transformers>=5.12",
 ]
 
+# Not a preset: for models that call others with ab.use.
+remote = [
+    "anybatch-client>=0.0.2",
+]
+
 # Not a preset: for --otlp-traces-endpoint.
 otel = [
     "opentelemetry-exporter-otlp-proto-http>=1.30",

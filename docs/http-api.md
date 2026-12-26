@@ -105,6 +105,9 @@ In `timings`, `decode_ms` is the decoding of the inputs, `queue_ms` the wait for
 the model. A batch counts in full for every request in it, and inputs of one request are handled at
 the same time, so the parts do not add up to `total_ms`.
 
+A model that calls models on other servers also has `remote_ms`, the wait for each of them:
+`{"find": 48.2, "read": 95.7}`. Calls made at the same time count once.
+
 ## Errors
 
 ```json
@@ -119,7 +122,7 @@ the same time, so the parts do not add up to `total_ms`.
 | 413 | `invalid_request_error` | The body is larger than `--max-body-mb` | Send less at once |
 | 429 | `rate_limit_error` | The queue is full, or there is no room for a new background job | Retry after the seconds in `Retry-After` |
 | 500 | `server_error` | The model failed | Look up the request id from the message in the log |
-| 503 | `server_error` | The server is stopping, or the storage for background jobs does not answer | Retry |
+| 503 | `server_error` | The server is stopping, or the storage for background jobs or another server that the model calls does not answer | Retry |
 | 504 | `timeout_error` | The request took longer than `--timeout` | Retry, or raise the limit |
 
 If one of several inputs is wrong, the message says which: `input[1]: Input should be a valid string`.

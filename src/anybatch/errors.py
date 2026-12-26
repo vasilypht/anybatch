@@ -7,6 +7,7 @@ them to status codes without inspecting messages::
     OverloadedError      429   retry later
     RequestTimeoutError  504   retry, or raise the timeout
     EngineStoppedError   503   the service is going away
+    ModelUnavailableError 503  retry later: a server it calls is down
     StageError           500   the model itself failed
 """
 
@@ -33,6 +34,10 @@ class RequestTimeoutError(AnyBatchError):
 
 class EngineStoppedError(AnyBatchError):
     """The engine is not running: not started yet, stopping, or stopped."""
+
+
+class ModelUnavailableError(AnyBatchError):
+    """Another server that the model calls with ``ab.use`` cannot be reached or is stopping."""
 
 
 class StageError(AnyBatchError):

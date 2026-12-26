@@ -25,6 +25,7 @@ service, one model per process.
 | `src/anybatch/batcher.py` | Batch formation for one stage. Knows nothing about threads. |
 | `src/anybatch/engine.py` | Threads, admission, timeouts, shutdown. |
 | `src/anybatch/inputs.py` | Decoding and checking of inputs; `ab.Image`. |
+| `src/anybatch/remote.py` | `ab.use`: a model that calls models on other servers. |
 | `src/anybatch/serving.py` | `ab.serve` and `ab.create_app`; the CLI uses them too. |
 | `src/anybatch/config.py` | Settings from code, YAML, `ANYBATCH_*`, and the command line; `ab.Config`. |
 | `src/anybatch/server/` | HTTP API, request parsing, background jobs, API keys, logs, metrics, traces. |

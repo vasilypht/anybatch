@@ -79,6 +79,9 @@ paddleocr = [
 redis = [
     { name = "redis" },
 ]
+remote = [
+    { name = "anybatch-client" },
+]
 rerank = [
     { name = "sentence-transformers" },
     { name = "transformers" },
@@ -117,6 +120,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anybatch-client", marker = "extra == 'remote'", editable = "client" },
     { name = "easyocr", marker = "extra == 'easyocr'", specifier = ">=1.7.2" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "numpy", specifier = ">=2.0" },
@@ -148,7 +152,7 @@ requires-dist = [
     { name = "ultralytics", marker = "extra == 'yolo'", specifier = ">=8.4" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
 ]
-provides-extras = ["yolo", "easyocr", "timm", "sklearn", "onnx", "paddleocr", "transformers", "embeddings", "rerank", "otel", "redis"]
+provides-extras = ["yolo", "easyocr", "timm", "sklearn", "onnx", "paddleocr", "transformers", "embeddings", "rerank", "remote", "otel", "redis"]
 
 [package.metadata.requires-dev]
 dev = [

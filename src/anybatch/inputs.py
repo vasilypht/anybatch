@@ -252,6 +252,52 @@ Image = Annotated[npt.NDArray[np.uint8], ImageDecoder()]
 
 
 @dataclass(frozen=True, slots=True)
+class DecodedFile:
+    """An image together with the file it came from.
+
+    For a model that sends the image on: writing a file again takes longer
+    than reading it, and JPEG would lose quality.
+
+    Attributes
+    ----------
+    pixels : npt.NDArray[np.uint8]
+        RGB array, the same as for :data:`Image`.
+    data : bytes | None
+        Content of the file, or ``None`` if the engine was given an array.
+    """
+
+    pixels: npt.NDArray[np.uint8]
+    data: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
+class ImageFileDecoder(ImageDecoder):
+    """Decodes an image and keeps its file."""
+
+    @override
+    def decode(self, raw: object) -> object:
+        """Decode an image file.
+
+        Parameters
+        ----------
+        raw : object
+            File content as ``bytes``, a base64 string, or an RGB array.
+
+        Returns
+        -------
+        object
+            A :class:`DecodedFile`.
+        """
+        data = None if isinstance(raw, np.ndarray) else raw if isinstance(raw, bytes) else _decode_base64(raw)
+        pixels = ImageDecoder.decode(self, raw if data is None else data)
+        return DecodedFile(cast(npt.NDArray[np.uint8], pixels), data)
+
+
+# An image that keeps its file, for models that pass it on.
+ImageFile = Annotated[DecodedFile, ImageFileDecoder()]
+
+
+@dataclass(frozen=True, slots=True)
 class InputFormat:
     """How the inputs of a model look in a request.
 

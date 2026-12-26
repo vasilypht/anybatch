@@ -53,6 +53,9 @@ class Timings(Record):
         Waiting for the model, summed over stages.
     infer_ms : float
         Running the model, summed over stages.
+    remote_ms : dict[str, float]
+        Waiting for models on other servers, by name in the model that calls
+        them; empty if it calls none.
     total_ms : float
         From the arrival of the request to its answer.
     """
@@ -60,6 +63,7 @@ class Timings(Record):
     decode_ms: float
     queue_ms: float
     infer_ms: float
+    remote_ms: dict[str, float] = {}
     total_ms: float
 
 
