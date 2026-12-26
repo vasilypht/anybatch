@@ -4,6 +4,7 @@ import json
 import math
 import random
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
@@ -16,6 +17,14 @@ from anybatch_client.errors import APIStatusError, status_error
 
 type FileInput = str | PathLike[str] | bytes
 """A file: its path, or its content."""
+
+is_retry_owned: ContextVar[bool] = ContextVar("is_retry_owned", default=False)
+"""Set while a pipeline step with ``retries`` of its own runs.
+
+The clients then raise at once instead of repeating a request: with both
+layers active, 3 retries of the step and 2 of the client would send 12
+requests to a server that is already overloaded.
+"""
 
 _RESERVED_PARAMS = frozenset({"model", "input", "file", "background"})
 _RETRIED_STATUSES = frozenset({429, 503})
@@ -179,7 +188,7 @@ def build_payload(inputs: Sequence[object], params: Mapping[str, object], is_bac
     return Payload(None, files, {name: _form_value(value) for name, value in given.items()}, {})
 
 
-def response_error(status: int, content: bytes, path: str) -> APIStatusError:
+def response_error(status: int, content: bytes, path: str, retry_after: str | None = None) -> APIStatusError:
     """Read an error response.
 
     Parameters
@@ -190,6 +199,8 @@ def response_error(status: int, content: bytes, path: str) -> APIStatusError:
         Body; anything, if a proxy answered instead of the server.
     path : str
         Path that was called.
+    retry_after : str | None
+        The ``Retry-After`` header, for a caller that repeats the request.
 
     Returns
     -------
@@ -207,7 +218,9 @@ def response_error(status: int, content: bytes, path: str) -> APIStatusError:
         message = "The server gave no explanation."
     if status == 404 and message == "Not Found":
         message = f"The server has no {path}; models() shows the task of its model."
-    return status_error(status, message)
+    error = status_error(status, message)
+    error.retry_after = retry_after
+    return error
 
 
 def is_retried(status: int) -> bool:

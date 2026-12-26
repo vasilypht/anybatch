@@ -52,12 +52,15 @@ class APIStatusError(ClientError):
         HTTP status.
     message : str
         Explanation of the server.
+    retry_after : str | None
+        The ``Retry-After`` header of the answer, if it had one.
     """
 
     def __init__(self, status: int, message: str) -> None:
         super().__init__(status, message)
         self.status: int = status
         self.message: str = message
+        self.retry_after: str | None = None
 
     @override
     def __str__(self) -> str:

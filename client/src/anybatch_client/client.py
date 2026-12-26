@@ -23,6 +23,7 @@ from anybatch_client._protocol import (
     build_payload,
     check_url,
     is_retried,
+    is_retry_owned,
     response_error,
     retry_delay,
 )
@@ -113,7 +114,7 @@ class _BaseClient:
         float | None
             Seconds to wait before the retry, or ``None`` to keep the answer.
         """
-        if attempt >= self._max_retries or not is_retried(response.status_code):
+        if is_retry_owned.get() or attempt >= self._max_retries or not is_retried(response.status_code):
             return None
         return retry_delay(attempt, response.headers.get("Retry-After"))
 
@@ -150,7 +151,7 @@ class _BaseClient:
             raise APITimeoutError(f"{self._base_url} did not answer within {self._timeout:g} s.") from error
         broken = (httpx2.NetworkError, httpx2.RemoteProtocolError) if is_repeatable else httpx2.ConnectError
         is_broken = isinstance(error, broken)
-        if attempt >= self._max_retries or not is_broken:
+        if is_retry_owned.get() or attempt >= self._max_retries or not is_broken:
             raise APIConnectionError(f"Cannot reach {self._base_url}: {error}") from error
         return retry_delay(attempt, None)
 
@@ -779,7 +780,9 @@ class Client(_BaseClient):
                     return response.content
                 status_delay = self._delay_after_response(attempt, response)
                 if status_delay is None:
-                    raise response_error(response.status_code, response.content, path)
+                    raise response_error(
+                        response.status_code, response.content, path, response.headers.get("Retry-After")
+                    )
                 delay = status_delay
             attempt += 1
             self._sleep(delay)
@@ -1449,7 +1452,9 @@ class AsyncClient(_BaseClient):
                     return response.content
                 status_delay = self._delay_after_response(attempt, response)
                 if status_delay is None:
-                    raise response_error(response.status_code, response.content, path)
+                    raise response_error(
+                        response.status_code, response.content, path, response.headers.get("Retry-After")
+                    )
                 delay = status_delay
             attempt += 1
             await self._sleep(delay)
