@@ -137,6 +137,20 @@ async def test_batch_matches_single_pairs(weights: str) -> None:
         assert result.tokens == sum(tokens)
 
 
+async def test_language_model_computes_only_the_last_word(tmp_path: Path) -> None:
+    model = create(save_language_model(tmp_path), device="cpu")
+    shapes: list[torch.Size] = []
+
+    def record(_module: torch.nn.Module, inputs: tuple[dict[str, torch.Tensor]]) -> None:
+        shapes.append(inputs[0]["causal_logits"].shape)
+
+    async with Engine(model) as engine:
+        _ = model._network[1].register_forward_pre_hook(record)  # pyright: ignore[reportPrivateUsage]
+        _ = await engine.infer(RerankInput(query="invoice", documents=["goods total", "order"]))
+    assert [shape[1] for shape in shapes] == [1] * len(shapes)
+    assert shapes
+
+
 async def test_top_n_and_documents(weights: str) -> None:
     search = RerankInput(query="invoice", documents=["goods", "invoice total", "склад"])
     async with Engine(create(weights, device="cpu")) as engine:

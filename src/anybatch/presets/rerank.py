@@ -159,7 +159,12 @@ class Reranker(Model[RerankInput, RerankParams]):
         features = network.preprocess([("warm-up", "warm-up")])
         if not {"input_ids", "attention_mask"} <= features.keys():
             raise PresetError(f"{self._weights} is not a transformer for text, so it cannot be served as a reranker.")
-        self._modality: object = features["modality"]
+        # Besides the tokens the network takes settings that are the same for every
+        # pair. For language models "logits_to_keep" is one: without it they score
+        # every token for every word they know, gigabytes for a batch of long pairs.
+        self._settings: dict[str, object] = {
+            name: value for name, value in features.items() if not isinstance(value, torch.Tensor)
+        }
         warm_up = RerankInput(query="warm-up", documents=["short", "a longer one"])
         _ = self.forward.direct(self._tokenize(warm_up, self._default_prompt, truncate=True))
 
@@ -179,7 +184,7 @@ class Reranker(Model[RerankInput, RerankParams]):
         """
         features = pad(self._tokenizer, [pair.fields for pair in pairs], self._device)
         with torch.inference_mode():
-            scores = self._network({**features, "modality": self._modality})["scores"]
+            scores = self._network({**features, **self._settings})["scores"]
             # In 16 bits the sigmoid would make close scores equal.
             return self._activation(scores.float()).reshape(-1).tolist()
 
@@ -247,7 +252,7 @@ class Reranker(Model[RerankInput, RerankParams]):
             If a pair is over the limit; says which one.
         """
         query = item.query
-        if prompt and self._modality == "text":
+        if prompt and self._settings["modality"] == "text":
             # What the library does too. But it also keeps the length of every
             # prompt it has seen, and here prompts come from clients.
             query, prompt = prompt + query, None
