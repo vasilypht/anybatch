@@ -149,6 +149,7 @@ Elasticsearch, and `jq` can read:
 | `request_failed` | The model failed (500); `exception` has the stack |
 | `job_finished` | A background job reached its end; has its status and the number of failed inputs |
 | `job_input_failed` | The model failed on an input of a job |
+| `job_store_unreachable`, `job_store_failed` | The storage for background jobs did not answer or failed; the server tries again by itself |
 | `batch_split` | A batch failed and is retried in halves to find the input at fault |
 | `batch_finished` | Every batch, only at the level `debug` |
 | `drain_timeout` | Requests were still unfinished when the time to stop ran out |

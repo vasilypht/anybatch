@@ -1,5 +1,6 @@
 ---
 template: home.html
+title: Serve OCR, YOLO, BERT, and embeddings with batching
 description: Serve OCR, YOLO, BERT, embeddings, and classic ML with one command and batching built in
 ---
 
@@ -107,7 +108,8 @@ curl localhost:8000/v1/rerank \
 
 </div>
 
-[More examples](examples.md)
+More: [YOLO on photos and videos](serve-yolo.md), [PaddleOCR on PDF files](serve-paddleocr.md),
+[search with embeddings and a reranker](semantic-search.md), [your own PyTorch model](serve-pytorch.md)
 
 </section>
 

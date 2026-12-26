@@ -10,6 +10,7 @@ Start at the simplest level that fits. The next one adds to it and changes nothi
 | [Several stages](#several-stages) | more `@ab.batched` methods | OCR, detect-then-classify |
 
 anybatch does not care what runs inside a method: PyTorch, ONNX Runtime, scikit-learn, or plain Python.
+The examples here are toys that run anywhere; [Serve a PyTorch model](serve-pytorch.md) has a real network.
 
 ## One stage
 
@@ -139,7 +140,8 @@ curl localhost:8000/v1/classify -H "Content-Type: application/json" \
 ```
 
 `ab.Params` is a pydantic model: use `pydantic.Field` for limits and descriptions, which appear in
-`/docs`. Unknown parameters are rejected. The names `model`, `input`, `file`, and
+`/docs`. `run` always takes both arguments; a model without parameters writes `params: ab.Params`. Unknown
+parameters are rejected. The names `model`, `input`, `file`, and
 `background` are reserved.
 
 ## Several stages

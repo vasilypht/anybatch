@@ -1,58 +1,16 @@
 # Examples
 
-Small tasks from start to finish. Each server runs one model, and the
+Tasks from start to finish. Each server runs one model, and the
 [Python client](https://vasilypht.github.io/anybatch/python-client/), `pip install anybatch-client`, calls it.
 
-## Count people in a photo
+| Page | What it shows |
+|---|---|
+| [Serve YOLO as an API](serve-yolo.md) | Count people in a photo, go through a folder, find objects in a video |
+| [PaddleOCR as an API](serve-paddleocr.md) | Read a receipt, a PDF, and an archive of scans |
+| [Embeddings and reranking for search](semantic-search.md) | Search by meaning, also from OpenAI's client and LangChain |
+| [Serve a PyTorch model](serve-pytorch.md) | A network of your own with batching |
 
-```bash
-anybatch serve yolo11n.pt
-```
-
-```python
-from anybatch_client import Client
-
-client = Client("http://localhost:8000")
-
-photo = client.detect("street.jpg", conf=0.5)
-print(sum(item.label == "person" for item in photo.detections))  # 4
-```
-
-## Search by meaning
-
-E5 expects `query: ` or `passage: ` before a text:
-
-```bash
-anybatch serve embeddings --weights intfloat/multilingual-e5-small \
-  --prompts '{"query": "query: ", "passage": "passage: "}'
-```
-
-```python
-notes = ["The bakery opens at 8", "Wi-Fi password: croissant", "Oven repair is on Tuesday"]
-
-question = client.embeddings("how do I get online?", prompt_name="query").embedding
-answers = client.embeddings_many(notes, prompt_name="passage")
-
-
-def similarity(index: int) -> float:
-    return sum(a * b for a, b in zip(question, answers[index].embedding))
-
-
-print(notes[max(range(len(notes)), key=similarity)])  # Wi-Fi password: croissant
-```
-
-## Pick the best answers from what a search found
-
-A reranker reads the question together with each text. The `notes` are those of the example above:
-
-```bash
-anybatch serve rerank --weights BAAI/bge-reranker-v2-m3
-```
-
-```python
-ranking = client.rerank("When will the oven be fixed?", notes, top_n=1)
-print(notes[ranking.results[0].index])  # Oven repair is on Tuesday
-```
+Two shorter ones follow.
 
 ## Find names and places in a text
 
@@ -61,25 +19,13 @@ anybatch serve transformers --weights dslim/bert-base-NER
 ```
 
 ```python
+from anybatch_client import Client
+
+client = Client("http://localhost:8000")
+
 for entity in client.ner("Anna lives in Berlin").entities:
     print(entity.label, entity.text)  # PER Anna, then LOC Berlin
 ```
-
-## Read an archive of scans overnight
-
-```bash
-anybatch serve paddleocr --jobs-dir ./jobs
-```
-
-```python
-from pathlib import Path
-
-job = client.submit("ocr", sorted(Path("scans").glob("*.png")))
-texts = [page.text if page else "unreadable" for page in job.wait().results]
-```
-
-Such a [background job](background-jobs.md) lets
-other requests go first and survives a restart of the server.
 
 ## Predict which customers are about to leave
 

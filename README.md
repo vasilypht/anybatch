@@ -76,7 +76,9 @@ Or open <http://localhost:8000/playground> and drop the image there. Every model
 | `onnx` | `anybatch serve model.onnx` | Whatever the model returns; an exported YOLO answers like its `.pt` file |
 
 Install the extra of the model you need. [Presets](https://vasilypht.github.io/anybatch/presets/) has the options, parameters, and
-responses. A model of your own is [a Python class](https://vasilypht.github.io/anybatch/writing-models/) with a method that takes a list.
+responses. Step by step: [YOLO on photos and videos](https://vasilypht.github.io/anybatch/serve-yolo/),
+[PaddleOCR on PDF files](https://vasilypht.github.io/anybatch/serve-paddleocr/), and
+[search with embeddings and a reranker](https://vasilypht.github.io/anybatch/semantic-search/). A model of your own is [a Python class](https://vasilypht.github.io/anybatch/writing-models/) with a method that takes a list.
 
 > [!IMPORTANT]
 > The `yolo` extra installs [ultralytics](https://github.com/ultralytics/ultralytics), which is
