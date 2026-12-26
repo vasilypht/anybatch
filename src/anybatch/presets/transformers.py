@@ -43,13 +43,16 @@ from anybatch.presets.texts import (
     pad,
     read_fields,
     samples,
-    shortest_group,
 )
 
 type Logits = npt.NDArray[np.float32]
 # Label, score, start, and end of an entity.
 type _Span = tuple[str, float, int, int]
 
+# Texts under this many tokens share batches on a GPU with 16-bit floats. On an
+# RTX 5060 Ti that gave 2% to 15% more texts per second than grouping by length
+# alone. With 32-bit floats it gave up to 8% fewer, because padding costs more.
+_SHORT_WITH_HALF = 32
 # Label of the tokens that belong to no entity.
 _OUTSIDE = "O"
 
@@ -172,7 +175,7 @@ class _Encoder:
         self.lock: threading.Lock = threading.Lock()
         self._device: torch.device = device
         self._limit: int | None = _token_limit(network, tokenizer)
-        self._shortest_group: int = shortest_group(device)
+        self._shortest_group: int = _SHORT_WITH_HALF if half and device.type == "cuda" else 1
         self._names: list[str] = list(self._call_tokenizer("warm-up", truncate=False).fields)
         self._backend: Tokenizer | None = copy_backend(tokenizer, self._names)
         for sample in samples(tokenizer):

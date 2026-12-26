@@ -35,10 +35,14 @@ from anybatch.presets.texts import (
     pad,
     read_fields,
     samples,
-    shortest_group,
 )
 
 type Vector = npt.NDArray[np.float32]
+
+# All texts under this many tokens share batches on a GPU. With sentences on an
+# RTX 5060 Ti, 64 gave 16% more texts per second than 32 with 16-bit floats, and
+# as many with 32-bit ones. On a CPU padding costs more, so there is no such group.
+_SHORT_ON_GPU = 64
 
 
 class EmbeddingsParams(Params):
@@ -134,7 +138,7 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
         # Tokenizers keep the truncation setting inside, so two threads must
         # not use one with different settings.
         self._tokenizer_lock: threading.Lock = threading.Lock()
-        self._shortest_group: int = shortest_group(self._device)
+        self._shortest_group: int = _SHORT_ON_GPU if self._device.type == "cuda" else 1
 
     @override
     def load(self) -> None:

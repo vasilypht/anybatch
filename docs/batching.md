@@ -125,7 +125,7 @@ anybatch serve easyocr --max-batch-size recognize=128 --max-batch-size detect=2 
 | `easyocr` | `detect` 4, `recognize` 64 | 5 |
 | `paddleocr` | `detect`, `orient`, `recognize` 1: [batches were slower](#on-a-gpu) | 0 |
 | `timm` | `forward` 32 | 0 |
-| `embeddings`, `transformers` | `forward` 32 texts of similar length; for `embeddings` on a GPU, all under 64 tokens count as similar | 0 |
+| `embeddings`, `transformers` | `forward` 32 texts of similar length; on a GPU, all short texts count as similar: under 64 tokens for `embeddings`, under 32 for `transformers` with `--half` | 0 |
 | `sklearn` | `forward` 1024 | 0 |
 | `onnx` | `forward` 32, or that of `yolo`; 1 if the file allows no more | 5; 0 if one at a time, or for YOLO |
 
@@ -171,12 +171,13 @@ With 4 and 8 clients no wait was as fast or faster, up to run-to-run differences
 texts differ from those of the first table, so the two tables cannot be compared.
 
 **16-bit floats** (`--half`) answered 1.3 times more requests with 32 clients for YOLO, 1.6 times more for
-the embeddings, 2 times more for DistilBERT, and 1.15 times more for `resnet50`. The results hardly changed:
+the embeddings, 1.7 times more for DistilBERT, and 1.15 times more for `resnet50`. The results hardly changed:
 
 | Model | Inputs | With 16-bit floats, against the library |
 |---|---|---|
 | DistilBERT classifier | 872 sentences of SST-2 | Same labels, accuracy 90.6% as before; scores differ by up to 0.005 |
 | `multilingual-e5-small` | The same sentences | Another nearest neighbor for 1.6% of them |
+| `bert-base-NER` | 500 sentences of CoNLL-2003 | Same entities, except for 1 sentence; scores differ by up to 0.003 |
 | timm `resnet50` | 128 photos of COCO | Another class for 1 photo, as with 32-bit floats in batches; scores differ by up to 0.02 |
 | `yolo11n.pt` | 128 photos of COCO | 645 of 651 boxes the same, with an overlap of at least 0.9; precision and recall as with 32-bit floats in batches; scores differ by up to 0.011 |
 
@@ -201,6 +202,16 @@ the same on the GPU, with and without batches, as on a CPU. Russian has not been
 **Embeddings** got faster after the first table was measured. With 100 sentences of SST-2, `multilingual-e5-small`
 answers 1984 requests per second with 32 clients and 2352 with 64, against 1600 and 1788 before; with
 `--half`, 3108 and 3947 against 1871 and 2232.
+
+**Classification and entities** got faster as well. Requests per second before and after, for 100 sentences
+of SST-2 and of CoNLL-2003:
+
+| Model | 32 clients: before | after | 64 clients: before | after |
+|---|---:|---:|---:|---:|
+| DistilBERT classifier | 1880 | 2058 | 2197 | 2273 |
+| DistilBERT classifier, `--half` | 2753 | 3419 | 3003 | 3865 |
+| `bert-base-NER` | 760 | 1085 | 956 | 1297 |
+| `bert-base-NER`, `--half` | 976 | 2370 | 1117 | 2654 |
 
 **A process of its own for the engine** brought 12% to 16% for the texts with two API servers and 32 or 64
 clients, and nothing beyond noise for YOLO with 32. For the faster embeddings it was 11% with 32 clients
