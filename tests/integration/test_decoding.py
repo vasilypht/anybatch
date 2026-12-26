@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image as PilImage
 from PIL import ImageOps
-from ultralytics.utils import ASSETS
+from ultralytics.utils import ASSETS, checks
 
 from anybatch import InvalidInputError
 from anybatch.inputs import ImageDecoder
@@ -63,3 +63,14 @@ def test_cut_off_file_is_rejected() -> None:
     data = jpeg()
     with pytest.raises(InvalidInputError, match="not a readable image"):
         _ = ImageDecoder().decode(data[: len(data) // 2])
+
+
+@pytest.mark.parametrize("data", [b"not an image", jpeg()[:100], b"\x89PNG\r\n\x1a\n"], ids=["text", "jpeg", "png"])
+def test_unreadable_file_does_not_make_ultralytics_install_packages(
+    data: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requested: list[object] = []
+    monkeypatch.setattr(checks, "check_requirements", requested.append)
+    with pytest.raises(InvalidInputError):
+        _ = ImageDecoder().decode(data)
+    assert requested == []

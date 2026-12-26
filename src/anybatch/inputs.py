@@ -143,7 +143,7 @@ class ImageDecoder(InputDecoder):
             return raw
         data = raw if isinstance(raw, bytes) else _decode_base64(raw)
         try:
-            with PilImage.open(io.BytesIO(data), formats=_IMAGE_FORMATS) as image:
+            with _open_image(data) as image:
                 pixels = image.width * image.height
                 if pixels > self.max_pixels:
                     raise InvalidInputError(f"The image has {pixels} pixels; the limit is {self.max_pixels}.")
@@ -167,6 +167,39 @@ class ImageDecoder(InputDecoder):
         except Exception as exc:
             # Pillow raises many unrelated types on damaged files.
             raise InvalidInputError("The input is not a readable image.") from exc
+
+
+def _open_image(data: bytes) -> PilImage.Image:
+    """Do the work of ``PIL.Image.open`` for the allowed formats.
+
+    ultralytics replaces ``PIL.Image.open`` with a function that runs
+    ``pip install`` when it meets a file that Pillow cannot read. Clients must
+    not be able to cause that, and the replacement can happen before this module
+    is imported. So the file goes to the readers of Pillow directly.
+
+    Parameters
+    ----------
+    data : bytes
+        Content of the file.
+
+    Returns
+    -------
+    PilImage.Image
+        The image, not decoded yet.
+
+    Raises
+    ------
+    PilImage.UnidentifiedImageError
+        If the file is in none of the allowed formats. A damaged file of such a
+        format raises whatever its reader does.
+    """
+    _ = PilImage.init()
+    for name in _IMAGE_FORMATS:
+        read, accepts = PilImage.OPEN[name]
+        # A string is the reason why this build of Pillow cannot read the format.
+        if accepts is None or accepts(data[:16]) is True:
+            return read(io.BytesIO(data), "")
+    raise PilImage.UnidentifiedImageError
 
 
 @functools.cache
