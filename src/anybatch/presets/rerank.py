@@ -11,7 +11,7 @@ models that answer "yes" or "no", such as Qwen3-Reranker.
 """
 
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, cast, override
 
@@ -23,9 +23,9 @@ from transformers import PreTrainedTokenizerBase
 from transformers.utils.logging import disable_progress_bar
 
 from anybatch.errors import InvalidInputError
-from anybatch.model import Deferred, Model, Params, batched
+from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
-from anybatch.presets.devices import finish_later, resolve_device
+from anybatch.presets.devices import resolve_device
 from anybatch.presets.texts import copy_backend, length_group, pad, read_fields, samples
 
 
@@ -172,7 +172,7 @@ class Reranker(Model[RerankInput, RerankParams]):
         _ = self.forward.direct(self._tokenize(warm_up, self._default_prompt, truncate=True))
 
     @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
-    def forward(self, pairs: list[_Pair]) -> Iterable[float] | Deferred[float]:
+    def forward(self, pairs: list[_Pair]) -> list[float]:
         """Score a batch.
 
         Parameters
@@ -182,14 +182,14 @@ class Reranker(Model[RerankInput, RerankParams]):
 
         Returns
         -------
-        Iterable[float] | Deferred[float]
+        list[float]
             One score for each pair, higher for a more relevant document.
         """
         features = pad(self._tokenizer, [pair.fields for pair in pairs], self._device)
         with torch.inference_mode():
             scores = self._network({**features, **self._settings})["scores"]
             # In 16 bits the sigmoid would make close scores equal.
-            return finish_later((self._activation(scores.float()).reshape(-1),), torch.Tensor.tolist)
+            return self._activation(scores.float()).reshape(-1).tolist()
 
     @override
     async def run(self, item: RerankInput, params: RerankParams) -> dict[str, object]:

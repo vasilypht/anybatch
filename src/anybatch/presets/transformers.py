@@ -10,7 +10,7 @@ in it.
 """
 
 import threading
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast, override
 
@@ -31,10 +31,10 @@ from transformers import (
 from transformers.pipelines.token_classification import AggregationStrategy
 from transformers.utils.logging import disable_progress_bar
 
-from anybatch.model import Deferred, Model, Params, batched
+from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
-from anybatch.presets.devices import finish_later, resolve_device
+from anybatch.presets.devices import resolve_device
 from anybatch.presets.texts import (
     SHORT_CHARACTERS,
     check_length,
@@ -278,12 +278,11 @@ class _Encoder:
         Returns
         -------
         torch.Tensor
-            Logits as 32-bit floats, on the device; a GPU may still be
-            computing them.
+            Logits as 32-bit floats, on the CPU.
         """
         with torch.inference_mode():
             outputs = self.network(**pad(self.tokenizer, [text.fields for text in texts], self._device))
-            return outputs.logits.float()
+            return outputs.logits.float().cpu()
 
 
 class TextClassifier(Model[str, TextClassifyParams]):
@@ -323,7 +322,7 @@ class TextClassifier(Model[str, TextClassifyParams]):
         _ = self.forward.direct([self._encoder.tokenize(text, truncate=True) for text in ("warm-up", "a longer one")])
 
     @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
-    def forward(self, texts: list[_Tokens]) -> Iterable[Logits] | Deferred[Logits]:
+    def forward(self, texts: list[_Tokens]) -> list[Logits]:
         """Score the classes for a batch.
 
         Parameters
@@ -333,19 +332,16 @@ class TextClassifier(Model[str, TextClassifyParams]):
 
         Returns
         -------
-        Iterable[Logits] | Deferred[Logits]
+        list[Logits]
             Score of every class for each text: probabilities, unless the
             model was trained for regression.
         """
-
-        def finish(logits: torch.Tensor) -> Iterable[Logits]:
-            if self._activation == "softmax":
-                logits = logits.softmax(-1)
-            elif self._activation == "sigmoid":
-                logits = logits.sigmoid()
-            return logits.numpy()
-
-        return finish_later((self._encoder.run(texts),), finish)
+        logits = self._encoder.run(texts)
+        if self._activation == "softmax":
+            logits = logits.softmax(-1)
+        elif self._activation == "sigmoid":
+            logits = logits.sigmoid()
+        return list(logits.numpy())
 
     @override
     async def run(self, item: str, params: TextClassifyParams) -> dict[str, object]:
@@ -413,7 +409,7 @@ class EntityRecognizer(Model[str, NerParams]):
         _ = self.forward.direct([self._encoder.tokenize(text, truncate=True) for text in ("warm-up", "a longer one")])
 
     @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
-    def forward(self, texts: list[_Tokens]) -> Iterable[Logits] | Deferred[Logits]:
+    def forward(self, texts: list[_Tokens]) -> list[Logits]:
         """Score the labels of every token in a batch.
 
         Parameters
@@ -423,17 +419,13 @@ class EntityRecognizer(Model[str, NerParams]):
 
         Returns
         -------
-        Iterable[Logits] | Deferred[Logits]
+        list[Logits]
             Logits by token and label for each text, without padding.
         """
-
-        def finish(logits: torch.Tensor) -> Iterable[Logits]:
-            pairs = zip(logits.numpy(), texts, strict=True)
-            if self._encoder.tokenizer.padding_side == "left":
-                return [scores[-len(text) :] for scores, text in pairs]
-            return [scores[: len(text)] for scores, text in pairs]
-
-        return finish_later((self._encoder.run(texts),), finish)
+        logits = self._encoder.run(texts).numpy()
+        if self._encoder.tokenizer.padding_side == "left":
+            return [scores[-len(text) :] for scores, text in zip(logits, texts, strict=True)]
+        return [scores[: len(text)] for scores, text in zip(logits, texts, strict=True)]
 
     @override
     async def run(self, item: str, params: NerParams) -> dict[str, object]:
