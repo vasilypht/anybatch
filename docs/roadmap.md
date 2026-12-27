@@ -51,8 +51,82 @@ Small models leave the GPU idle: with `--half` and many clients it was busy abou
 
 Several GPUs, in the table above, multiply the throughput rather than speed up one GPU.
 
-Not planned:
+### More ideas
+
+Written down so as not to lose them, in no particular order. None has been checked: some will bring nothing,
+and some change the results, so they would be options.
+
+**GPU**
+
+- Copy inputs from pinned memory without waiting (`pin_memory`, `non_blocking`), and copy in a CUDA stream
+  of its own.
+- `cudnn.benchmark` for networks whose inputs have few shapes, and TF32 for 32-bit floats.
+- `bfloat16` next to `--half`, for models that lose accuracy in 16-bit floats.
+- 8-bit integers for convolutional networks, through TensorRT.
+- Two batches at a time on one GPU, in two CUDA streams or in several processes with MPS.
+- Keep the anchors of YOLO for each shape: ultralytics builds them again whenever the shape of a batch changes.
+- Warm up on typical sizes and lengths at the start, so that the first requests are not slow.
+- Reuse the memory of input batches instead of allocating it each time.
+
+**Images**
+
+- NMS on the GPU, for a whole batch at once.
+- Masks of segmentation on the GPU: `yolo11n-seg.pt` answers less than half as many requests as `yolo11n.pt`.
+- Similar shapes in one batch with a little padding, as an option: it changes some of the boxes.
+- Skip decoding for clients that send ready pixels.
+- Cut large photos into tiles and put the tiles into one batch, for small objects.
+
+**OCR**
+
+- Lines of similar width in one batch for EasyOCR on a GPU, if the text stays the same.
+- Start reading the lines of a page before all of them are cut out.
+- Run detection and reading at the same time, in two CUDA streams.
+- TensorRT for PP-OCR.
+- Read the characters from the output of the network on the GPU, or with faster code.
+- A smaller page for detection when the text is large.
+
+**Texts**
+
+- Compute equal texts of a batch, or of the requests in flight, only once.
+- Remember the tokens of repeated texts, such as the query of a reranker.
+- Tokenize many texts of a request with one call.
+- Share any common beginning of the texts in a batch, not only the instruction and the query (RadixMLP).
+- Cut long documents into parts on the server and combine the results.
+- Drop most documents with a small reranker and score the rest with a large one.
+- Leave out the last layers of a model, for models trained for it.
+
+**Batching**
+
+- A wait that follows the load: none when requests are rare, a little when they come often.
+- Choose the size of a batch by the time it takes, measured while the server runs, and by free memory.
+- Different limits for short and long inputs.
+- Priorities of requests. Now only background jobs give way to the others.
+- Refuse a request early if it cannot finish before its timeout.
+
+**CPU and classic models**
+
+- Choose the number of threads of PyTorch, ONNX Runtime, and OpenCV together, so that they do not compete.
+- Several batches at a time for models that release the GIL.
+- Boosting on a GPU, for large batches.
+- Intel's extension for scikit-learn.
+- `bfloat16` on processors that support it.
+
+**Server**
+
+- Shared memory between the processes instead of a socket and pickle, for images above all.
+- Python without the GIL, when the libraries support it.
+- HTTP and the queue in Rust, with the models still in Python.
+- HTTP/2 or gRPC for clients that send many small requests.
+- `uvloop` once more: it was no faster on 2 cores.
+
+**Start**
+
+- Keep compiled models and TensorRT engines on the disk between starts.
+- Load `safetensors` straight to the GPU.
+- Import fewer libraries.
+
+### Not planned
 
 - **Continuous batching and paged attention**, as in vLLM. They are for models that generate text token by token.
-- **A rewrite in Rust or C++.** Models are written in Python, which is what makes adding one easy. Items 1, 2,
+- **A rewrite of the whole server and the models in Rust or C++.** Models are written in Python, which is what makes adding one easy. Items 1, 2,
   and 12 go after the same overhead.
