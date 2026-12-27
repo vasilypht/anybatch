@@ -31,6 +31,7 @@ anybatch serve my_model.py:Ocr --host 0.0.0.0 --port 8000 --api-keys-file client
 | `--api-keys-file` | none | A key for each client |
 | `--max-batch-size` | from the model | `N` for all stages, or `STAGE=N` for one; repeatable |
 | `--max-wait-ms` | from the model | The same for the wait of an idle model |
+| `--prepare-ahead`, `--no-prepare-ahead` | on for `yolo` and `timm` | Prepare the next batch [while the GPU computes the current one](batching.md#preparing-batches-ahead) |
 | `--max-pending` | 256 | Unfinished inputs before the server answers 429 |
 | `--timeout` | 60 | Seconds before the server answers 504, waiting included |
 | `--max-decoded` | 64, or two full batches if that is more | Decoded images in memory; the others wait compressed |
@@ -143,7 +144,7 @@ Elasticsearch, and `jq` can read:
 | `unknown_environment_variables` | Variables that look like settings but are none, such as typos |
 | `preset_chosen` | The model was given as a file or a folder; has the preset that was chosen and the reason |
 | `model_options_ignored` | `ab.serve` got a ready model, so its options from variables and YAML have no effect |
-| `model_loaded` | The server is about to accept requests; has the stages, their batch limits, and the loading time |
+| `model_loaded` | The server is about to accept requests; has the stages, their batch limits, whether batches are prepared ahead, and the loading time |
 | `server_started` | With `--engine process`: all API servers accept connections; has the address |
 | `request_finished` | A finished request. Failed and slow ones are always logged, others are sampled |
 | `request_failed` | The model failed (500); `exception` has the stack |
@@ -179,7 +180,7 @@ logs of your own model are up to you.
 | `anybatch:requests_running` | gauge | Requests that have reached the model |
 | `anybatch:jobs_unfinished` | gauge | Background jobs that are queued or in progress; with Redis, those of all servers |
 | `anybatch:queue_seconds` | histogram, by `stage` | Wait of an item for its batch |
-| `anybatch:infer_seconds` | histogram, by `stage` | Run time of a batch |
+| `anybatch:infer_seconds` | histogram, by `stage` | Run time of a batch, without the time when the previous one was still running |
 | `anybatch:batch_size` | histogram, by `stage` | Items in a batch |
 
 On Linux there are also the `process_*` metrics for CPU time and memory. With `--engine process` they

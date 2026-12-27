@@ -1,10 +1,11 @@
 """Run a model: threads, batchers, admission, and time limits.
 
 The engine is the only thing the server talks to, through :meth:`Engine.infer`.
-It uses three kinds of threads::
+It uses these threads::
 
     event loop     requests, queues, batch composition, Model.run
     model thread   Model.load and every batched method, one batch at a time
+    result thread  waiting for a GPU, for stages that leave it to the engine
     CPU pool       decoding of inputs, Model.offload
 
 Weights are loaded in the thread that uses them because some runtimes tie
@@ -14,7 +15,7 @@ state to it, and a single thread means model code needs no locks.
 import asyncio
 import os
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
@@ -25,11 +26,11 @@ from typing import Generic, Self, cast
 import structlog
 from pydantic import ValidationError
 
-from anybatch.batcher import BatchConfig, Batcher, BatchReport
+from anybatch.batcher import BatchConfig, Batcher, BatchReport, ModelSlot, Outcome
 from anybatch.context import RequestContext, StageTiming, Step, current_request
 from anybatch.errors import EngineStoppedError, InvalidInputError, OverloadedError, RequestTimeoutError
 from anybatch.inputs import InputParser, build_parser, describe_problems
-from anybatch.model import InputT, Model, ParamsT, attach_runtime, check_runnable
+from anybatch.model import Deferred, InputT, Model, ParamsT, PreparesAhead, Stage, attach_runtime, check_runnable
 
 _logger = structlog.get_logger(__name__)
 
@@ -95,6 +96,10 @@ class Engine(Generic[InputT, ParamsT]):
         Most background inputs to compute at a time, and so in one batch. By
         default two full batches, which is the fastest for them; fewer make
         other requests wait less. Never more than `max_decoded`.
+    prepare_ahead : bool | None
+        Prepare the next batch while the GPU computes the current one. By
+        default the model decides: on where measurements showed a gain. Has no
+        effect on models that cannot do it and on a CPU.
     on_batch : Callable[[BatchReport], None] | None
         Called on the event loop after every batch, for metrics.
 
@@ -133,6 +138,7 @@ class Engine(Generic[InputT, ParamsT]):
         cpu_workers: int | None = None,
         max_decoded: int | None = None,
         background_limit: int | None = None,
+        prepare_ahead: bool | None = None,
         on_batch: Callable[[BatchReport], None] | None = None,
     ) -> None:
         check_runnable(model)
@@ -153,6 +159,13 @@ class Engine(Generic[InputT, ParamsT]):
         self._drain_seconds: float = drain_seconds
         self._cpu_workers: int = cpu_workers or os.cpu_count() or 1
         self._on_batch: Callable[[BatchReport], None] | None = on_batch
+        self._prepares_ahead: bool = isinstance(model, PreparesAhead) and model.set_prepare_ahead(prepare_ahead)
+        if prepare_ahead and not self._prepares_ahead:
+            _logger.warning(
+                "prepare_ahead_ignored",
+                model=type(model).__name__,
+                hint="Only yolo, timm, embeddings, rerank, and transformers can do it, in PyTorch on an NVIDIA GPU.",
+            )
         self._parser = build_parser(model.input_type)
         largest_batch = max((self._config(name).max_batch_size for name in model.stages()), default=1)
         decoded_limit = max_decoded or max(64, 2 * largest_batch)
@@ -169,6 +182,7 @@ class Engine(Generic[InputT, ParamsT]):
         self._idle: asyncio.Event = asyncio.Event()
         self._batchers: dict[str, Batcher[object, object]] = {}
         self._model_thread: ThreadPoolExecutor | None = None
+        self._result_thread: ThreadPoolExecutor | None = None
         self._cpu_pool: ThreadPoolExecutor | None = None
 
     @property
@@ -180,6 +194,11 @@ class Engine(Generic[InputT, ParamsT]):
     def background_limit(self) -> int:
         """Most background inputs computed at a time; more would only wait."""
         return self._background_limit
+
+    @property
+    def prepares_ahead(self) -> bool:
+        """Whether a batch is prepared while the GPU computes another one."""
+        return self._prepares_ahead
 
     @property
     def model(self) -> Model[InputT, ParamsT]:
@@ -255,6 +274,7 @@ class Engine(Generic[InputT, ParamsT]):
         attach_runtime(self._model, self)
         self._state = _State.LOADING
         self._model_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="anybatch-model")
+        self._result_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="anybatch-result")
         self._cpu_pool = ThreadPoolExecutor(max_workers=self._cpu_workers, thread_name_prefix="anybatch-cpu")
         loop = asyncio.get_running_loop()
         started_at = loop.time()
@@ -264,7 +284,7 @@ class Engine(Generic[InputT, ParamsT]):
         except BaseException:
             self._shut_down(wait=False)
             raise
-        slot = asyncio.Lock()
+        slot = ModelSlot()
         for name, method in self._model.stages().items():
             self._batchers[name] = Batcher(
                 name,
@@ -282,6 +302,7 @@ class Engine(Generic[InputT, ParamsT]):
             task=self._model.task,
             stages=list(self._batchers),
             max_batch_size={name: self._config(name).max_batch_size for name in self._batchers},
+            prepare_ahead=self._prepares_ahead,
             load_seconds=round(loop.time() - started_at, 3),
         )
 
@@ -643,7 +664,7 @@ class Engine(Generic[InputT, ParamsT]):
         # params_type comes from the same class argument as ParamsT, or ParamsT is Any.
         return cast(ParamsT, validated)
 
-    def _batch_runner(self, stage: str) -> Callable[[list[object]], "asyncio.Future[list[object]]"]:
+    def _batch_runner(self, stage: str) -> Callable[[list[object]], Awaitable[Outcome[object]]]:
         """Build the function that runs a stage's batch in the model thread.
 
         Parameters
@@ -653,13 +674,16 @@ class Engine(Generic[InputT, ParamsT]):
 
         Returns
         -------
-        Callable[[list[object]], asyncio.Future[list[object]]]
-            Takes a batch, returns a future with one output per item.
+        Callable[[list[object]], Awaitable[Outcome[object]]]
+            Takes a batch; see :class:`Batcher`.
         """
-        direct = getattr(self._model, stage).direct
+        start = cast(Stage[object, object], getattr(self._model, stage)).start
+        loop = asyncio.get_running_loop()
+        model_thread, result_thread = self._model_thread, self._result_thread
+        assert model_thread is not None and result_thread is not None, "start() creates them first"
 
-        def run_batch(batch: list[object]) -> "asyncio.Future[list[object]]":
-            """Hand a batch to the model thread.
+        def run(batch: list[object]) -> Outcome[object]:
+            """Run a batch, or start it and let the result thread wait for it.
 
             Parameters
             ----------
@@ -668,12 +692,18 @@ class Engine(Generic[InputT, ParamsT]):
 
             Returns
             -------
-            asyncio.Future[list[object]]
-                Outputs of the batched method.
+            Outcome[object]
+                Outputs of the batched method, or a function to await for them.
             """
-            return asyncio.get_running_loop().run_in_executor(self._model_thread, _contain, lambda: direct(batch))
+            outputs = _contain(lambda: start(batch))
+            if not isinstance(outputs, Deferred):
+                return outputs
+            # Submitted here rather than on the event loop, which may be busy.
+            finish = outputs.finish
+            future = result_thread.submit(_contain, lambda: list(finish()))
+            return lambda: asyncio.wrap_future(future, loop=loop)
 
-        return run_batch
+        return lambda batch: loop.run_in_executor(model_thread, run, batch)
 
     def _shut_down(self, *, wait: bool) -> None:
         """Release the threads and the model.
@@ -685,10 +715,11 @@ class Engine(Generic[InputT, ParamsT]):
             batch would block the event loop.
         """
         self._state = _State.STOPPED
-        for pool in (self._model_thread, self._cpu_pool):
+        for pool in (self._model_thread, self._result_thread, self._cpu_pool):
             if pool is not None:
                 pool.shutdown(wait=wait, cancel_futures=True)
         self._model_thread = None
+        self._result_thread = None
         self._cpu_pool = None
         attach_runtime(self._model, None)
 

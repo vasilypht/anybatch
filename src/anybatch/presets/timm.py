@@ -9,7 +9,7 @@ Preprocessing follows the configuration that timm keeps with the weights: size,
 crop, interpolation, mean, and deviation.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import cast, override
 
@@ -23,13 +23,13 @@ from timm.data.imagenet_info import ImageNetInfo, infer_imagenet_subset
 from timm.data.transforms_factory import create_transform
 
 from anybatch.inputs import Image
-from anybatch.model import Model, batched
+from anybatch.model import Deferred, Model, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
-from anybatch.presets.devices import resolve_device
+from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device, upload_batch
 
 
-class TimmClassifier(Model[Image, ClassifyParams]):
+class TimmClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
     """Classifies images with a network from timm.
 
     Parameters
@@ -49,6 +49,7 @@ class TimmClassifier(Model[Image, ClassifyParams]):
     """
 
     task = "classify"
+    ahead_by_default = True
 
     def __init__(
         self, weights: str, *, checkpoint: str | None, labels: list[str] | None, device: str, half: bool
@@ -78,7 +79,9 @@ class TimmClassifier(Model[Image, ClassifyParams]):
             raise PresetError(f"The model has {len(outputs)} classes, but there are {len(self._names)} labels.")
 
     @batched(max_batch_size=32, max_wait_ms=0)
-    def forward(self, images: list[torch.Tensor]) -> list[npt.NDArray[np.float32]]:
+    def forward(
+        self, images: list[torch.Tensor]
+    ) -> Iterable[npt.NDArray[np.float32]] | Deferred[npt.NDArray[np.float32]]:
         """Classify a batch.
 
         Parameters
@@ -88,12 +91,12 @@ class TimmClassifier(Model[Image, ClassifyParams]):
 
         Returns
         -------
-        list[npt.NDArray[np.float32]]
+        Iterable[npt.NDArray[np.float32]] | Deferred[npt.NDArray[np.float32]]
             Probability of every class for each image.
         """
         with torch.inference_mode():
-            pixels = torch.stack(images).to(self._device, self._dtype)
-            return list(self._network(pixels).float().softmax(1).cpu().numpy())
+            pixels = upload_batch(images, self._dtype, self._device, ahead=self._ahead)
+            return finish_later((self._network(pixels).float().softmax(1),), torch.Tensor.numpy, ahead=self._ahead)
 
     @override
     async def run(self, item: Image, params: ClassifyParams) -> dict[str, object]:

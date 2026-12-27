@@ -25,7 +25,7 @@ What is done, and what comes next.
 
 What can make the server faster, the most valuable first. The order weighs the expected gain, how many
 models get it, and the work it takes. Figures marked *measured* come from an RTX 5060 Ti with 16 CPU cores;
-the rest are guesses until a prototype has been measured. Nothing here is done yet.
+the rest are guesses until a prototype has been measured. Only item 1 is done.
 
 Small models leave the GPU idle: with `--half` and many clients it was busy about 40% of the time for
 `multilingual-e5-small` and 57% for `yolo11n.pt` (*measured*). Items 1, 2, and 8 are for them. BGE, Qwen3, and
@@ -33,7 +33,7 @@ Small models leave the GPU idle: with `--half` and many clients it was busy abou
 
 | | What | For | What to expect |
 |---:|---|---|---|
-| 1 | **Prepare the next batch while the GPU computes the current one.** Now one thread collects a batch, runs it, and waits for the result | All models on a GPU | At most 2.5 times for `multilingual-e5-small` with `--half`, in practice less; same results |
+| 1 | ✅ **Prepare the next batch while the GPU computes the current one** | `yolo` and `timm`; `--prepare-ahead` for texts | 14% to 20% more requests per second for `yolo11n.pt` with `--half` and 64 clients (*measured*), not measured for `timm`. Text models gained at most 6% and lost as much with few clients, so it is off for them by default: `multilingual-e5-small` waits for operations to start, which is item 2 |
 | 2 | **`torch.compile` and CUDA graphs**, as an option. With `--half`, `multilingual-e5-small` takes 2.3 ms for 1 text and 2.9 ms for 32 (*measured*): most of it is starting operations | Small models on PyTorch | Unknown. Slower start, and lengths have to be rounded up to a few sizes |
 | 3 | **Batches without padding**, limited by the number of tokens rather than texts. Needs Flash Attention and 16-bit floats | `embeddings` first, as `sentence-transformers` can do it already; `rerank` and `transformers` need code of our own | At 500 tokens, a batch without padding and its mask took 9% less time for BGE, 17% for Qwen3-Reranker, and 30% for MiniLM (*measured*). More for texts of mixed length |
 | 4 | **TensorRT** for exported models | `yolo`, then `timm` and `onnx` | 3 times for the network of YOLO26m alone, [by the figures of ultralytics](https://docs.ultralytics.com/integrations/tensorrt) for another GPU. Most for models from `m` up |

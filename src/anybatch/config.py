@@ -98,6 +98,10 @@ class AppOptions(TypedDict, total=False):
         Larger requests are rejected with 413.
     cpu_workers : int
         Threads for decoding and ``Model.offload``. By default one per core.
+    prepare_ahead : bool
+        Whether to prepare the next batch while the GPU computes the current
+        one. By default only for the presets ``yolo`` and ``timm``; true also
+        turns it on for those of texts.
     jobs_dir : str | PathLike[str]
         Accept background jobs and keep them in this directory, inputs of
         clients included.
@@ -144,6 +148,7 @@ class AppOptions(TypedDict, total=False):
     max_decoded: int
     max_body_mb: int
     cpu_workers: int
+    prepare_ahead: bool
     jobs_dir: str | PathLike[str]
     jobs_redis_url: str
     jobs_ttl_hours: float
@@ -226,6 +231,7 @@ class ServerConfig(BaseModel):
     max_decoded: int | None = Field(default=None, ge=1)
     max_body_mb: int = Field(default=64, ge=1)
     cpu_workers: int | None = Field(default=None, ge=1)
+    prepare_ahead: bool | None = None
     jobs_dir: Path | None = None
     jobs_redis_url: str | None = None
     jobs_ttl_hours: float = Field(default=24.0, ge=0)

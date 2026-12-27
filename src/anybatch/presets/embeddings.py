@@ -11,7 +11,7 @@ endpoint also answers clients of OpenAI's embeddings API.
 
 import base64
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast, override
 
@@ -26,9 +26,9 @@ from transformers import PreTrainedTokenizerBase
 from transformers.utils.logging import disable_progress_bar
 
 from anybatch.errors import InvalidInputError
-from anybatch.model import Model, Params, batched
+from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
-from anybatch.presets.devices import resolve_device
+from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device
 from anybatch.presets.texts import (
     SHORT_CHARACTERS,
     check_length,
@@ -126,7 +126,7 @@ def _batch_key(text: _Tokens) -> tuple[int | None, int]:
     return text.prompt_length, text.group
 
 
-class TextEmbedder(Model[str, EmbeddingsParams]):
+class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
     """Turns texts into vectors.
 
     Parameters
@@ -172,7 +172,7 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
         self._size: int = len(self.forward.direct([self._tokenize("warm-up", "", truncate=True)])[0])
 
     @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
-    def forward(self, texts: list[_Tokens]) -> list[Vector]:
+    def forward(self, texts: list[_Tokens]) -> Iterable[Vector] | Deferred[Vector]:
         """Embed a batch.
 
         Parameters
@@ -182,15 +182,17 @@ class TextEmbedder(Model[str, EmbeddingsParams]):
 
         Returns
         -------
-        list[Vector]
+        Iterable[Vector] | Deferred[Vector]
             One vector for each text.
         """
-        features: dict[str, object] = {**pad(self._tokenizer, [text.fields for text in texts], self._device)}
+        features: dict[str, object] = {
+            **pad(self._tokenizer, [text.fields for text in texts], self._device, ahead=self._ahead)
+        }
         if texts[0].prompt_length is not None:
             features["prompt_length"] = texts[0].prompt_length
         with torch.inference_mode():
             vectors = self._network({**features, "modality": "text"})["sentence_embedding"]
-            return list(vectors.float().cpu().numpy())
+            return finish_later((vectors.float(),), torch.Tensor.numpy, ahead=self._ahead)
 
     @override
     async def run(self, item: str, params: EmbeddingsParams) -> dict[str, object]:

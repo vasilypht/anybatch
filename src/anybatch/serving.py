@@ -168,15 +168,17 @@ def prepare_server(
     http = http_settings(config, model_name)
     if not has_own_process:
         app = create_backend_app(backend, http)
-        return _with_banner(lambda: _run_app(app, config), config, model_name, backend.task)
+        return _with_banner(lambda: _run_app(app, config), config, model_name, backend)
 
     from anybatch.server.processes import run_processes
 
     setup = ApiSetup.of(backend, config, model_name)
-    return _with_banner(lambda: run_processes(backend, setup, count), config, model_name, backend.task)
+    return _with_banner(lambda: run_processes(backend, setup, count), config, model_name, backend)
 
 
-def _with_banner(run: Callable[[], None], config: ServerConfig, model_name: str, task: str) -> Callable[[], None]:
+def _with_banner(
+    run: Callable[[], None], config: ServerConfig, model_name: str, backend: "LocalBackend[InputT, ParamsT]"
+) -> Callable[[], None]:
     """Show the banner before the server starts.
 
     Parameters
@@ -187,8 +189,8 @@ def _with_banner(run: Callable[[], None], config: ServerConfig, model_name: str,
         Settings of the server.
     model_name : str
         Name of the model in the API.
-    task : str
-        Task of the model.
+    backend : LocalBackend[InputT, ParamsT]
+        Backend that runs the model.
 
     Returns
     -------
@@ -198,7 +200,7 @@ def _with_banner(run: Callable[[], None], config: ServerConfig, model_name: str,
 
     def run_with_banner() -> None:
         """Print the banner, then serve."""
-        print_server_banner(config, model_name, task)
+        print_server_banner(config, model_name, backend.task, prepares_ahead=backend.prepares_ahead)
         run()
 
     return run_with_banner
@@ -292,6 +294,7 @@ def _build_backend(
         cpu_workers=config.cpu_workers,
         max_decoded=config.max_decoded,
         background_limit=config.jobs_concurrency,
+        prepare_ahead=config.prepare_ahead,
         on_batch=metrics.record_batch,
     )
     return LocalBackend(engine, metrics, _job_store(config, model_name), jobs_per_minute=config.jobs_rpm), model_name

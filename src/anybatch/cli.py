@@ -80,6 +80,12 @@ def serve(
     max_decoded: Annotated[int | None, typer.Option(min=1, help="Decoded images kept in memory.")] = None,
     max_body_mb: Annotated[int, typer.Option(min=1, help="Largest request, in MB.")] = 64,
     cpu_workers: Annotated[int | None, typer.Option(min=1, help="Threads for decoding. Default: CPU cores.")] = None,
+    prepare_ahead: Annotated[
+        bool | None,
+        typer.Option(
+            help="Prepare the next batch while the GPU computes the current one. Default: on for yolo and timm."
+        ),
+    ] = None,
     jobs_dir: Annotated[
         Path | None, typer.Option(help="Accept background jobs and keep them in this directory.")
     ] = None,
@@ -192,7 +198,12 @@ def run_model(
         target = resolve_model(model)
         instance = create_model(target.factory, settings.model_options(target.options))
         # Nobody else waits, so a slow model may take its time.
-        engine = Engine(instance, batch_configs=batch_configs(instance, settings.sources), timeout_seconds=86400)
+        engine = Engine(
+            instance,
+            batch_configs=batch_configs(instance, settings.sources),
+            timeout_seconds=86400,
+            prepare_ahead=settings.server.prepare_ahead,
+        )
         session = Session(engine, target.name)
         session.set(read_pairs(param or []))
         items = [item for value in text or [] for item in session.reader.read_line(value)]

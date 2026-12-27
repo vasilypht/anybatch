@@ -243,6 +243,11 @@ class LocalBackend(Generic[InputT, ParamsT]):
         return self._engine.model.task
 
     @property
+    def prepares_ahead(self) -> bool:
+        """Whether a batch is prepared while the GPU computes another one."""
+        return self._engine.prepares_ahead
+
+    @property
     def input_format(self) -> InputFormat:
         """How the model's inputs look in a request."""
         return self._engine.parser.format

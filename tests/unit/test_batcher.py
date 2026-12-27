@@ -1,13 +1,13 @@
 """How batches are formed, run, split, and cancelled; on a virtual clock."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable, Hashable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Hashable, Sequence
 from contextlib import asynccontextmanager
 from typing import cast
 
 import pytest
 
-from anybatch.batcher import BatchConfig, Batcher
+from anybatch.batcher import BatchConfig, Batcher, BatchReport, ModelSlot, Outcome
 from anybatch.context import RequestContext
 from anybatch.errors import EngineStoppedError, InvalidInputError, StageError
 
@@ -39,14 +39,18 @@ class FakeStage:
 
 @asynccontextmanager
 async def running(
-    stage: Callable[[list[str]], "asyncio.Future[Sequence[str]]"] | FakeStage,
+    stage: Callable[[list[str]], Awaitable[Outcome[str]]],
     *,
     size: int = 4,
     wait_ms: float = 10,
     key: Callable[[str], Hashable] | None = None,
-    slot: asyncio.Lock | None = None,
+    slot: ModelSlot | None = None,
+    name: str = "stage",
+    on_batch: Callable[[BatchReport], None] | None = None,
 ) -> AsyncGenerator[Batcher[str, str], None]:
-    batcher = Batcher("stage", stage, config=BatchConfig(size, wait_ms), key=key, slot=slot or asyncio.Lock())
+    batcher = Batcher(
+        name, stage, config=BatchConfig(size, wait_ms), key=key, slot=slot or ModelSlot(), on_batch=on_batch
+    )
     batcher.start()
     try:
         yield batcher
@@ -170,7 +174,7 @@ async def test_stages_share_the_model_and_alternate() -> None:
 
         return lambda batch: asyncio.ensure_future(run(batch))
 
-    slot = asyncio.Lock()
+    slot = ModelSlot()
     async with (
         running(stage("detect"), size=1, wait_ms=0, slot=slot) as detect,
         running(stage("recognize"), size=1, wait_ms=0, slot=slot) as recognize,
@@ -337,3 +341,106 @@ async def test_key_that_cannot_be_hashed_leaves_nothing_in_the_queue() -> None:
         assert await batcher.map(["next"], request()) == ["NEXT"]
         await asyncio.sleep(1)
     assert stage.batches == [["next"]]
+
+
+class FakeDevice:
+    """Upper-cases items like a GPU: starting takes 0.1 s, and results come `seconds` after the previous ones."""
+
+    def __init__(self, seconds: float = 1.0, poison: str | None = None) -> None:
+        self.seconds: float = seconds
+        self.poison: str | None = poison
+        self.batches: list[list[str]] = []
+        self.started_at: list[float] = []
+        self._free_at: float = 0.0
+
+    async def __call__(self, batch: list[str]) -> Outcome[str]:
+        loop = asyncio.get_running_loop()
+        self.batches.append(batch)
+        self.started_at.append(loop.time())
+        await asyncio.sleep(0.1)
+        self._free_at = ready_at = max(loop.time(), self._free_at) + self.seconds
+
+        async def wait() -> Sequence[str]:
+            await asyncio.sleep(ready_at - loop.time())
+            if self.poison in batch:
+                raise ValueError("found out late")
+            return [item.upper() for item in batch]
+
+        return wait
+
+
+async def test_next_batch_starts_while_results_are_computed() -> None:
+    device = FakeDevice()
+    reports: list[BatchReport] = []
+    async with running(device, size=2, wait_ms=0, on_batch=reports.append) as batcher:
+        assert await batcher.map(list("abcdef"), request()) == list("ABCDEF")
+        ended_at = asyncio.get_running_loop().time()
+    assert device.batches == [["a", "b"], ["c", "d"], ["e", "f"]]
+    # The third waits for the first: never more than two at once.
+    assert device.started_at == pytest.approx([0.0, 0.1, 1.1])
+    assert ended_at == pytest.approx(3.1)
+    # Batches overlap, yet the model was not busy for longer than it ran.
+    assert sum(report.infer_seconds for report in reports) == pytest.approx(3.1)
+
+
+async def test_smaller_batch_waits_for_company_until_the_results_are_there() -> None:
+    device = FakeDevice()
+
+    async def later(batcher: Batcher[str, str], delay: float, item: str) -> list[str]:
+        await asyncio.sleep(delay)
+        return await batcher.map([item], request())
+
+    async with running(device, size=8, wait_ms=0) as batcher:
+        _ = await asyncio.gather(
+            batcher.map(["a", "b", "c"], request()), later(batcher, 0.2, "d"), later(batcher, 0.9, "e")
+        )
+    assert device.batches == [["a", "b", "c"], ["d", "e"]]
+    assert device.started_at == pytest.approx([0.0, 1.1])
+
+
+async def test_waiting_batch_starts_early_once_it_is_large_enough() -> None:
+    device = FakeDevice()
+    async with running(device, size=8, wait_ms=0) as batcher:
+        first = asyncio.create_task(batcher.map(["a", "b"], request()))
+        await asyncio.sleep(0.2)
+        second = asyncio.create_task(batcher.map(["c"], request()))
+        await asyncio.sleep(0.2)
+        _ = await asyncio.gather(first, second, batcher.map(["d"], request()))
+    assert device.batches == [["a", "b"], ["c", "d"]]
+    assert device.started_at == pytest.approx([0.0, 0.4])
+
+
+async def test_small_stage_is_not_starved_by_a_busy_one() -> None:
+    device, slot = FakeDevice(), ModelSlot()
+    async with (
+        running(device, size=4, wait_ms=0, slot=slot, name="detect") as detect,
+        running(device, size=4, wait_ms=0, slot=slot, name="recognize") as recognize,
+    ):
+        flood = asyncio.create_task(detect.map(["d"] * 40, request()))
+        await asyncio.sleep(0.5)
+        assert await recognize.map(["r"], request()) == ["R"]
+        assert device.batches.index(["r"]) == 3
+        _ = await flood
+
+
+async def test_failure_of_late_results_is_split_and_spares_the_next_batch() -> None:
+    device = FakeDevice(poison="bad")
+    async with running(device, size=2, wait_ms=0) as batcher:
+        results = await asyncio.gather(
+            *(batcher.map([item], request(item)) for item in ["a", "bad", "c", "d"]), return_exceptions=True
+        )
+    failure = results.pop(1)
+    assert results == [["A"], ["C"], ["D"]]
+    assert isinstance(failure, StageError)
+    assert device.batches == [["a", "bad"], ["c", "d"], ["a"], ["bad"]]
+
+
+async def test_close_fails_batches_whose_results_are_not_there() -> None:
+    device = FakeDevice(seconds=100.0)
+    async with running(device, size=1, wait_ms=0) as batcher:
+        calls = [asyncio.create_task(batcher.map([item], request())) for item in "abc"]
+        await asyncio.sleep(1)
+        assert len(device.batches) == 2
+        await batcher.close()
+        results = await asyncio.gather(*calls, return_exceptions=True)
+    assert [type(result) for result in results] == [EngineStoppedError] * 3
