@@ -18,6 +18,7 @@ from typing import ClassVar, cast, override
 import torch
 from pydantic import BaseModel, ConfigDict, Field
 from sentence_transformers import CrossEncoder
+from tokenizers import Tokenizer
 from transformers import PreTrainedTokenizerBase
 from transformers.utils.logging import disable_progress_bar
 
@@ -25,7 +26,7 @@ from anybatch.errors import InvalidInputError
 from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.devices import resolve_device
-from anybatch.presets.texts import length_group, pad
+from anybatch.presets.texts import copy_backend, length_group, pad, read_fields, samples
 
 
 class RerankInput(BaseModel):
@@ -165,6 +166,8 @@ class Reranker(Model[RerankInput, RerankParams]):
         self._settings: dict[str, object] = {
             name: value for name, value in features.items() if not isinstance(value, torch.Tensor)
         }
+        self._names: tuple[str, ...] = tuple(name for name in features if name not in self._settings)
+        self._backend: Tokenizer | None = self._copy_backend()
         warm_up = RerankInput(query="warm-up", documents=["short", "a longer one"])
         _ = self.forward.direct(self._tokenize(warm_up, self._default_prompt, truncate=True))
 
@@ -256,21 +259,84 @@ class Reranker(Model[RerankInput, RerankParams]):
             # What the library does too. But it also keeps the length of every
             # prompt it has seen, and here prompts come from clients.
             query, prompt = prompt + query, None
+        pairs = None if self._backend is None else self._encode(query, item.documents)
+        # Without a limit of its own, the model may still have one in its tokenizer.
+        if pairs is None or (truncate and (self._limit is None or max(map(len, pairs)) > self._limit)):
+            pairs = self._preprocess(query, item.documents, prompt, truncate=truncate)
+        self._check_lengths(pairs)
+        return pairs
+
+    def _preprocess(
+        self, query: str, documents: Sequence[str], prompt: str | None = None, *, truncate: bool = False
+    ) -> list[_Pair]:
+        """Split pairs into tokens with the code of the library.
+
+        Parameters
+        ----------
+        query : str
+            The query.
+        documents : Sequence[str]
+            The documents.
+        prompt : str | None
+            Instruction for a model with a chat template.
+        truncate : bool
+            Cut pairs over the limit.
+
+        Returns
+        -------
+        list[_Pair]
+            One pair for each document, in order.
+        """
         # "verbose" is off because the tokenizer warns about texts over the limit.
         settings = {"text": {"truncation": "longest_first" if truncate else False, "verbose": False}}
         with self._lock:
             features = self._network.preprocess(
-                [(query, document) for document in item.documents], prompt=prompt, processing_kwargs=settings
+                [(query, document) for document in documents], prompt=prompt, processing_kwargs=settings
             )
         kept = cast(torch.Tensor, features["attention_mask"]).bool()
         columns = {name: value for name, value in features.items() if isinstance(value, torch.Tensor)}
         # The padding is dropped: a batch mixes documents of several requests.
-        pairs = [
+        return [
             _Pair({name: cast(list[int], value[row][mask].tolist()) for name, value in columns.items()})
             for row, mask in enumerate(kept)
         ]
-        self._check_lengths(pairs)
-        return pairs
+
+    def _encode(self, query: str, documents: Sequence[str]) -> list[_Pair]:
+        """Split pairs into tokens without the Python code around the tokenizer.
+
+        For 20 short documents it takes a third of the time, and most of that
+        without the GIL.
+
+        Parameters
+        ----------
+        query : str
+            The query.
+        documents : Sequence[str]
+            The documents.
+
+        Returns
+        -------
+        list[_Pair]
+            The same pairs as from :meth:`_preprocess`, never cut.
+        """
+        assert self._backend is not None, "callers check it"
+        encodings = self._backend.encode_batch([(query, document) for document in documents])
+        return [_Pair(read_fields(encoding, self._names)) for encoding in encodings]
+
+    def _copy_backend(self) -> Tokenizer | None:
+        """Copy the tokenizer written in Rust, if it alone gives the right tokens.
+
+        Returns
+        -------
+        Tokenizer | None
+            The copy, or ``None`` if the model needs the code around it, as
+            those with a chat template do.
+        """
+        self._backend = copy_backend(self._tokenizer, self._names) if self._settings["modality"] == "text" else None
+        texts = samples(self._tokenizer)
+        if self._backend is None or any(self._encode(text, texts) != self._preprocess(text, texts) for text in texts):
+            return None
+        return self._backend
 
     def _check_lengths(self, pairs: Sequence[_Pair]) -> None:
         """Refuse a document that the model cannot read in full.

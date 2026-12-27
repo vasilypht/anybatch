@@ -660,13 +660,22 @@ def check_runnable(model: Model[InputT, ParamsT]) -> None:
     ------
     TypeError
         If ``task`` is missing, there is neither a batched ``forward`` nor a
-        custom ``run``, or a signature contradicts the types in brackets.
+        custom ``run``, ``run`` does not take an input and parameters, or a
+        signature contradicts the types in brackets.
     """
     cls = type(model)
     if not hasattr(cls, "task"):
         raise TypeError(f'{cls.__name__} has no task; set one on the class, e.g. task = "detect".')
     if cls.run is Model.run and _DEFAULT_STAGE not in cls.stages():
         raise TypeError(f"{cls.__name__} needs a forward method decorated with @batched, or its own run method.")
+    try:
+        # As the engine calls it, with values standing for the arguments.
+        _ = inspect.signature(cls.run).bind(model, None, None)
+    except TypeError as exc:
+        raise TypeError(
+            f"{cls.__name__}.run must take two arguments besides self, the input and the parameters: "
+            + "async def run(self, item, params)."
+        ) from exc
     _check_signature(cls, "input_type", _signature_input)
     if cls.run is not Model.run:
         _check_signature(cls, "params_type", lambda owner: parameter_type(owner.run, 2))

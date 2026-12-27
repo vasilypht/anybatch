@@ -343,12 +343,13 @@ class Batcher[In, Out]:
         # Keys first: if one of them fails, nothing has been queued yet.
         keyed_items = [(self._key(item) if self._key else None, item) for item in items]
         futures: list[asyncio.Future[Out]] = []
-        for key, item in keyed_items:
-            future: asyncio.Future[Out] = loop.create_future()
-            futures.append(future)
-            self._buckets.setdefault(key, _Bucket()).add(_Pending(item, owner, now, future))
-        self._wakeup.set()
         try:
+            # Inside, because a key that cannot be hashed fails only here.
+            for key, item in keyed_items:
+                future: asyncio.Future[Out] = loop.create_future()
+                futures.append(future)
+                self._buckets.setdefault(key, _Bucket()).add(_Pending(item, owner, now, future))
+            self._wakeup.set()
             if len(futures) == 1:
                 # The usual case, and gather() costs as much as the rest here.
                 return [await futures[0]]

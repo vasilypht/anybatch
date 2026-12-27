@@ -474,11 +474,11 @@ class Engine(Generic[InputT, ParamsT]):
         loop = asyncio.get_running_loop()
         request = current_request.get()
         if request is None or not request.is_background:
-            return await loop.run_in_executor(self._cpu_pool, lambda: context.run(func))
+            return await loop.run_in_executor(self._cpu_pool, lambda: context.run(_contain, func))
         async with self._background_cpu_slots:
             if self._cpu_pool is None:
                 raise EngineStoppedError("The engine is stopped.")
-            return await loop.run_in_executor(self._cpu_pool, lambda: context.run(func))
+            return await loop.run_in_executor(self._cpu_pool, lambda: context.run(_contain, func))
 
     # --- internals ---
 
@@ -576,7 +576,7 @@ class Engine(Generic[InputT, ParamsT]):
             Output of ``Model.run``.
         """
         if not self._parser.is_heavy:
-            return await self._model.run(cast(InputT, self._parser.parse(raw)), params)
+            return await self._run_model(self._parser.parse(raw), params)
         # The slot is held until the model is done, because that is how long
         # the decoded input stays in memory.
         async with self._background_decode_slots if request.is_background else self._decode_slots:
@@ -587,7 +587,35 @@ class Engine(Generic[InputT, ParamsT]):
             request.decode_seconds += ended_at - started_at
             if request.steps is not None:
                 request.steps.append(Step("decode", started_at, ended_at))
+            return await self._run_model(item, params)
+
+    async def _run_model(self, item: object, params: ParamsT) -> object:
+        """Call ``Model.run`` and keep its crashes to this request; see :func:`_contain`.
+
+        Parameters
+        ----------
+        item : object
+            Input of the model's input type.
+        params : ParamsT
+            Validated parameters.
+
+        Returns
+        -------
+        object
+            Its output.
+
+        Raises
+        ------
+        RuntimeError
+            Instead of an exception that is not an ``Exception``.
+        """
+        try:
             return await self._model.run(cast(InputT, item), params)
+        except (Exception, asyncio.CancelledError, KeyboardInterrupt, GeneratorExit):
+            # The last three come from outside the model.
+            raise
+        except BaseException as exc:
+            raise RuntimeError(f"The model raised {type(exc).__name__}.") from exc
 
     def _validate(self, params: Mapping[str, object] | None) -> ParamsT:
         """Check request parameters against the model's parameter class.
@@ -643,7 +671,7 @@ class Engine(Generic[InputT, ParamsT]):
             asyncio.Future[list[object]]
                 Outputs of the batched method.
             """
-            return asyncio.get_running_loop().run_in_executor(self._model_thread, direct, batch)
+            return asyncio.get_running_loop().run_in_executor(self._model_thread, _contain, lambda: direct(batch))
 
         return run_batch
 
@@ -663,3 +691,33 @@ class Engine(Generic[InputT, ParamsT]):
         self._model_thread = None
         self._cpu_pool = None
         attach_runtime(self._model, None)
+
+
+def _contain[T](func: Callable[[], T]) -> T:
+    """Run code of the model in a thread and make its crashes ordinary errors.
+
+    A panic in a library written in Rust, such as tokenizers, or ``sys.exit()``
+    is not an ``Exception``. It would pass every handler and end the task that
+    forms batches, and later requests would wait for nothing.
+
+    Parameters
+    ----------
+    func : Callable[[], T]
+        Function to run.
+
+    Returns
+    -------
+    T
+        Its result.
+
+    Raises
+    ------
+    RuntimeError
+        Instead of an exception that is not an ``Exception``.
+    """
+    try:
+        return func()
+    except Exception:
+        raise
+    except BaseException as exc:
+        raise RuntimeError(f"The model raised {type(exc).__name__}.") from exc

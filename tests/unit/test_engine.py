@@ -10,11 +10,13 @@ from anybatch import (
     BatchConfig,
     Engine,
     EngineStoppedError,
+    InferenceResult,
     InvalidInputError,
     Model,
     OverloadedError,
     Params,
     RequestTimeoutError,
+    StageError,
     batched,
 )
 
@@ -210,3 +212,35 @@ async def test_model_cannot_be_shared_by_two_engines() -> None:
 async def test_unknown_stage_in_batch_configs_is_rejected() -> None:
     with pytest.raises(ValueError, match=r"Unknown stages \['detect'\]"):
         _ = Engine(Multiplier(), batch_configs={"detect": BatchConfig()})
+
+
+class Panic(BaseException):
+    """Like the panic of a library written in Rust: not an ``Exception``."""
+
+
+@pytest.mark.parametrize("place", ["forward", "offload", "run"])
+async def test_crash_that_is_not_an_exception_fails_only_its_request(place: str) -> None:
+    class Fragile(Model[str, Params]):
+        task = "predict"
+
+        def crash(self, item: str, here: str) -> None:
+            if item == "bad" and here == place:
+                raise Panic
+
+        @batched(max_batch_size=4, max_wait_ms=1000)
+        def forward(self, batch: list[str]) -> list[str]:
+            for item in batch:
+                self.crash(item, "forward")
+            return batch
+
+        @override
+        async def run(self, item: str, params: Params) -> str:
+            self.crash(item, "run")
+            await self.offload(self.crash, item, "offload")
+            return await self.forward(item)
+
+    async with Engine(Fragile(), batch_configs={"forward": BatchConfig(4, 5)}, timeout_seconds=5) as engine:
+        first = await asyncio.gather(*(engine.infer(item) for item in ("a", "bad", "b")), return_exceptions=True)
+        assert isinstance(first[1], StageError if place == "forward" else RuntimeError)
+        assert [result.output for result in first if isinstance(result, InferenceResult)] == ["a", "b"]
+        assert (await engine.infer("c")).output == "c"
