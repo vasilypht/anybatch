@@ -6,11 +6,12 @@
              CPU pool      model thread                        CPU pool
 
 Every request has its own thresholds, so a batch cannot share one NMS call.
-Instead, the batched stage drops the boxes below each request's ``conf`` while
-they are still on the GPU, and the rest is done per image in the CPU pool.
+Instead, the batched stage only drops the boxes below each request's ``conf``, and
+the rest is done per image in the CPU pool.
 
-Threads of the CPU pool and the model thread compete for the GIL. So the batch
-leaves the GPU in one copy, and NMS is one call of torchvision per image rather
+They are dropped after the batch has left the GPU. There, how many boxes stay is
+known only when the network is done, and the next batch could not start before
+that. Threads also compete for the GIL, so there is one copy per batch, and NMS is one call of torchvision per image rather
 than ``non_max_suppression`` of ultralytics, which loops in Python over tiny
 tensors. The integration tests compare the results with those of ultralytics.
 
@@ -23,7 +24,7 @@ whoever serves this preset has to follow that license or buy another one.
 """
 
 import ast
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, cast, override
 
@@ -42,10 +43,10 @@ from ultralytics.nn.tasks import BaseModel
 from ultralytics.utils import LOGGER, ops
 
 from anybatch.inputs import Image
-from anybatch.model import Model, Params, batched
+from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
-from anybatch.presets.devices import resolve_device
+from anybatch.presets.devices import finish_later, new_buffer, resolve_device, upload, upload_batch
 
 if TYPE_CHECKING:
     # onnxruntime is not among the packages of this preset.
@@ -314,7 +315,7 @@ class _Yolo[P: DetectParams](Model[Image, P]):
         _ = self.forward.direct([_Prepared(blank, conf=0.99)])
 
     @batched(max_batch_size=16, max_wait_ms=0, key=_shape)
-    def forward(self, batch: list[_Prepared]) -> list[_Raw]:
+    def forward(self, batch: list[_Prepared]) -> Iterable[_Raw] | Deferred[_Raw]:
         """Run the network on images of one shape.
 
         Parameters
@@ -324,20 +325,25 @@ class _Yolo[P: DetectParams](Model[Image, P]):
 
         Returns
         -------
-        list[_Raw]
+        Iterable[_Raw] | Deferred[_Raw]
             Candidates of each image.
         """
         with torch.inference_mode():
-            pixels = torch.from_numpy(np.stack([item.pixels for item in batch])).to(self._device)
-            predictions, prototypes = _split_predictions(self._network(pixels.to(self._dtype) / 255))
-            rows = self._select(predictions, [item.conf for item in batch]).cpu().numpy()
-            shared = None if prototypes is None else prototypes.float().cpu()
-        ends = np.cumsum(np.bincount(rows[:, 0].astype(np.int64), minlength=len(batch)))
-        candidates = np.split(rows[:, 1:], ends[:-1])
-        return [_Raw(boxes, None if shared is None else shared[index]) for index, boxes in enumerate(candidates)]
+            pixels = new_buffer((len(batch), *batch[0].pixels.shape), torch.uint8, self._device)
+            _ = np.stack([item.pixels for item in batch], out=pixels.numpy())
+            pixels = upload(pixels, self._device).to(self._dtype) / 255
+            predictions, prototypes = _split_predictions(self._network(pixels))
+            rows = self._arrange(predictions)
 
-    def _select(self, predictions: torch.Tensor, thresholds: list[float]) -> torch.Tensor:
-        """Pick the boxes above the threshold of each image, for all images at once.
+        def finish(rows: torch.Tensor, prototypes: torch.Tensor | None = None) -> Iterable[_Raw]:
+            for index, (item, boxes) in enumerate(zip(batch, rows.numpy(), strict=True)):
+                found = boxes[boxes[:, 4] > np.float32(item.conf)]
+                yield _Raw(found, None if prototypes is None else prototypes[index])
+
+        return finish_later((rows,) if prototypes is None else (rows, prototypes.float()), finish)
+
+    def _arrange(self, predictions: torch.Tensor) -> torch.Tensor:
+        """Give the output of any network the columns of :attr:`_Raw.candidates`.
 
         Parameters
         ----------
@@ -345,31 +351,24 @@ class _Yolo[P: DetectParams](Model[Image, P]):
             Output of the network: ``(images, 4 + classes + masks, n)`` with
             centers and sizes, or ``(images, n, 6 + masks)`` for models without
             NMS.
-        thresholds : list[float]
-            Lowest score of each image.
 
         Returns
         -------
         torch.Tensor
-            One row per box: index of the image, then the columns of
-            :attr:`_Raw.candidates`. Rows of one image stay together.
+            All boxes of each image, ``(images, n, 6 + masks)``.
         """
-        lowest = torch.tensor(thresholds, device=predictions.device)[:, None]
         if self._end2end:
-            image, box = (predictions[..., 4] > lowest).nonzero(as_tuple=True)
-            return torch.cat((image[:, None].float(), predictions[image, box].float()), 1)
+            return predictions.float()
         masks = 4 + len(self._names)
         scores, labels = predictions[:, 4:masks].max(1)
-        image, box = (scores > lowest).nonzero(as_tuple=True)
-        found = predictions.transpose(1, 2)[image, box].float()
+        found = predictions.transpose(1, 2)
         columns = (
-            image[:, None].float(),
-            ops.xywh2xyxy(found[:, :4]),
-            scores[image, box, None].float(),
-            labels[image, box, None].float(),
-            found[:, masks:],
+            ops.xywh2xyxy(found[..., :4].float()),
+            scores[..., None].float(),
+            labels[..., None].float(),
+            found[..., masks:].float(),
         )
-        return torch.cat(columns, 1)
+        return torch.cat(columns, -1)
 
     def _prepare(self, image: Image, conf: float) -> _Prepared:
         """Resize and pad an image.
@@ -610,7 +609,9 @@ class YoloClassifier(Model[Image, ClassifyParams]):
         _ = self.forward.direct([torch.zeros(3, self._imgsz, self._imgsz)])
 
     @batched(max_batch_size=32, max_wait_ms=0)
-    def forward(self, images: list[torch.Tensor]) -> list[npt.NDArray[np.float32]]:
+    def forward(
+        self, images: list[torch.Tensor]
+    ) -> Iterable[npt.NDArray[np.float32]] | Deferred[npt.NDArray[np.float32]]:
         """Classify a batch.
 
         Parameters
@@ -620,13 +621,14 @@ class YoloClassifier(Model[Image, ClassifyParams]):
 
         Returns
         -------
-        list[npt.NDArray[np.float32]]
+        Iterable[npt.NDArray[np.float32]] | Deferred[npt.NDArray[np.float32]]
             Probability of every class for each image.
         """
         with torch.inference_mode():
-            output = self._network(torch.stack(images).to(self._device, self._dtype))
+            pixels = upload_batch(images, self._dtype, self._device)
+            output = self._network(pixels)
             probabilities = cast(torch.Tensor, output[0] if isinstance(output, tuple | list) else output)
-            return list(probabilities.float().cpu().numpy())
+            return finish_later((probabilities.float(),), torch.Tensor.numpy)
 
     @override
     async def run(self, item: Image, params: ClassifyParams) -> dict[str, object]:

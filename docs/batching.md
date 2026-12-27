@@ -21,6 +21,11 @@ stage. One thread runs the batches of all stages, one at a time.
 
 - **A batch is composed when the model becomes free, not before.** Items collect while the previous
   batch runs, so batches grow with the load by themselves.
+- **On a GPU the next batch starts while the current one is computed.** One thread prepares it and
+  queues it on the GPU, another waits for the results. It starts early only if it is full or at least as
+  large as the running batch; otherwise it goes on collecting items until the GPU is free. This works for
+  text models, YOLO, and timm in PyTorch. OCR, ONNX, and your own models run one batch after another, and
+  so does everything on the CPU.
 - **`max_wait_ms` matters only while the model is idle.** The first item then waits this long for
   company, unless the batch fills up earlier.
 - **Only items with the same key share a batch.** The presets for YOLO and EasyOCR group images by

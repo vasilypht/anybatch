@@ -1,10 +1,11 @@
 """Run a model: threads, batchers, admission, and time limits.
 
 The engine is the only thing the server talks to, through :meth:`Engine.infer`.
-It uses three kinds of threads::
+It uses these threads::
 
     event loop     requests, queues, batch composition, Model.run
     model thread   Model.load and every batched method, one batch at a time
+    result thread  waiting for a GPU, for stages that leave it to the engine
     CPU pool       decoding of inputs, Model.offload
 
 Weights are loaded in the thread that uses them because some runtimes tie
@@ -14,7 +15,7 @@ state to it, and a single thread means model code needs no locks.
 import asyncio
 import os
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
@@ -25,11 +26,11 @@ from typing import Generic, Self, cast
 import structlog
 from pydantic import ValidationError
 
-from anybatch.batcher import BatchConfig, Batcher, BatchReport
+from anybatch.batcher import BatchConfig, Batcher, BatchReport, ModelSlot, Outcome
 from anybatch.context import RequestContext, StageTiming, Step, current_request
 from anybatch.errors import EngineStoppedError, InvalidInputError, OverloadedError, RequestTimeoutError
 from anybatch.inputs import InputParser, build_parser, describe_problems
-from anybatch.model import InputT, Model, ParamsT, attach_runtime, check_runnable
+from anybatch.model import Deferred, InputT, Model, ParamsT, Stage, attach_runtime, check_runnable
 
 _logger = structlog.get_logger(__name__)
 
@@ -169,6 +170,7 @@ class Engine(Generic[InputT, ParamsT]):
         self._idle: asyncio.Event = asyncio.Event()
         self._batchers: dict[str, Batcher[object, object]] = {}
         self._model_thread: ThreadPoolExecutor | None = None
+        self._result_thread: ThreadPoolExecutor | None = None
         self._cpu_pool: ThreadPoolExecutor | None = None
 
     @property
@@ -255,6 +257,7 @@ class Engine(Generic[InputT, ParamsT]):
         attach_runtime(self._model, self)
         self._state = _State.LOADING
         self._model_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="anybatch-model")
+        self._result_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="anybatch-result")
         self._cpu_pool = ThreadPoolExecutor(max_workers=self._cpu_workers, thread_name_prefix="anybatch-cpu")
         loop = asyncio.get_running_loop()
         started_at = loop.time()
@@ -264,7 +267,7 @@ class Engine(Generic[InputT, ParamsT]):
         except BaseException:
             self._shut_down(wait=False)
             raise
-        slot = asyncio.Lock()
+        slot = ModelSlot()
         for name, method in self._model.stages().items():
             self._batchers[name] = Batcher(
                 name,
@@ -643,7 +646,7 @@ class Engine(Generic[InputT, ParamsT]):
         # params_type comes from the same class argument as ParamsT, or ParamsT is Any.
         return cast(ParamsT, validated)
 
-    def _batch_runner(self, stage: str) -> Callable[[list[object]], "asyncio.Future[list[object]]"]:
+    def _batch_runner(self, stage: str) -> Callable[[list[object]], Awaitable[Outcome[object]]]:
         """Build the function that runs a stage's batch in the model thread.
 
         Parameters
@@ -653,13 +656,16 @@ class Engine(Generic[InputT, ParamsT]):
 
         Returns
         -------
-        Callable[[list[object]], asyncio.Future[list[object]]]
-            Takes a batch, returns a future with one output per item.
+        Callable[[list[object]], Awaitable[Outcome[object]]]
+            Takes a batch; see :class:`Batcher`.
         """
-        direct = getattr(self._model, stage).direct
+        start = cast(Stage[object, object], getattr(self._model, stage)).start
+        loop = asyncio.get_running_loop()
+        model_thread, result_thread = self._model_thread, self._result_thread
+        assert model_thread is not None and result_thread is not None, "start() creates them first"
 
-        def run_batch(batch: list[object]) -> "asyncio.Future[list[object]]":
-            """Hand a batch to the model thread.
+        def run(batch: list[object]) -> Outcome[object]:
+            """Run a batch, or start it and let the result thread wait for it.
 
             Parameters
             ----------
@@ -668,12 +674,18 @@ class Engine(Generic[InputT, ParamsT]):
 
             Returns
             -------
-            asyncio.Future[list[object]]
-                Outputs of the batched method.
+            Outcome[object]
+                Outputs of the batched method, or a function to await for them.
             """
-            return asyncio.get_running_loop().run_in_executor(self._model_thread, _contain, lambda: direct(batch))
+            outputs = _contain(lambda: start(batch))
+            if not isinstance(outputs, Deferred):
+                return outputs
+            # Submitted here rather than on the event loop, which may be busy.
+            finish = outputs.finish
+            future = result_thread.submit(_contain, lambda: list(finish()))
+            return lambda: asyncio.wrap_future(future, loop=loop)
 
-        return run_batch
+        return lambda batch: loop.run_in_executor(model_thread, run, batch)
 
     def _shut_down(self, *, wait: bool) -> None:
         """Release the threads and the model.
@@ -685,10 +697,11 @@ class Engine(Generic[InputT, ParamsT]):
             batch would block the event loop.
         """
         self._state = _State.STOPPED
-        for pool in (self._model_thread, self._cpu_pool):
+        for pool in (self._model_thread, self._result_thread, self._cpu_pool):
             if pool is not None:
                 pool.shutdown(wait=wait, cancel_futures=True)
         self._model_thread = None
+        self._result_thread = None
         self._cpu_pool = None
         attach_runtime(self._model, None)
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from collections.abc import Iterable
 from typing import override
 
 import pytest
@@ -19,6 +20,7 @@ from anybatch import (
     StageError,
     batched,
 )
+from anybatch.model import Deferred
 
 pytestmark = pytest.mark.anyio
 
@@ -86,6 +88,42 @@ async def test_load_and_stages_run_in_one_thread() -> None:
     assert len(model.threads) == 1
     assert threading.current_thread().name not in model.threads
     assert model.batches == [1] * 5
+
+
+class Device(Model[str, Params]):
+    """Leaves the results of the first batch for later, and gives them only when the second has started."""
+
+    task = "predict"
+
+    def __init__(self) -> None:
+        self.second_started: threading.Event = threading.Event()
+        self.threads: dict[str, set[str]] = {"start": set(), "finish": set()}
+
+    @batched(max_batch_size=1, max_wait_ms=0)
+    def forward(self, batch: list[str]) -> Deferred[str]:
+        self.threads["start"].add(threading.current_thread().name)
+        if batch == ["b"]:
+            self.second_started.set()
+
+        def finish() -> Iterable[str]:
+            self.threads["finish"].add(threading.current_thread().name)
+            assert self.second_started.wait(timeout=10)
+            return (item.upper() for item in batch)
+
+        return Deferred(finish)
+
+
+async def test_model_thread_starts_the_next_batch_before_the_results_are_there() -> None:
+    model = Device()
+    async with Engine(model) as engine:
+        results = await asyncio.gather(engine.infer("a"), engine.infer("b"))
+    assert [result.output for result in results] == ["A", "B"]
+    assert len(model.threads["start"]) == len(model.threads["finish"]) == 1
+    assert model.threads["start"].isdisjoint(model.threads["finish"])
+
+
+def test_direct_call_waits_for_the_results() -> None:
+    assert Device().forward.direct(["b"]) == ["B"]
 
 
 async def test_two_stage_model_mixes_lines_of_different_requests() -> None:

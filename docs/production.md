@@ -179,7 +179,7 @@ logs of your own model are up to you.
 | `anybatch:requests_running` | gauge | Requests that have reached the model |
 | `anybatch:jobs_unfinished` | gauge | Background jobs that are queued or in progress; with Redis, those of all servers |
 | `anybatch:queue_seconds` | histogram, by `stage` | Wait of an item for its batch |
-| `anybatch:infer_seconds` | histogram, by `stage` | Run time of a batch |
+| `anybatch:infer_seconds` | histogram, by `stage` | Run time of a batch, without the time when the previous one was still running |
 | `anybatch:batch_size` | histogram, by `stage` | Items in a batch |
 
 On Linux there are also the `process_*` metrics for CPU time and memory. With `--engine process` they

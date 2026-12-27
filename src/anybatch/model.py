@@ -104,6 +104,35 @@ class ModelRuntime(Protocol):
         ...
 
 
+class Deferred[Out]:
+    """Outputs of a batch that a device is still computing.
+
+    A batched method on a GPU spends most of its time waiting for the results.
+    If it returns this instead, the wait moves to another thread, and the model
+    thread starts the next batch meanwhile. `finish` must only wait for results
+    that are already on their way and convert them: whatever it would start on
+    the device goes behind the next batch.
+
+    Not part of the public API yet; only the presets use it.
+
+    Parameters
+    ----------
+    finish : Callable[[], Iterable[Out]]
+        Waits for the results and returns one output per item. Called once, in
+        a thread of its own; calls for several batches do not overlap.
+
+    Attributes
+    ----------
+    finish : Callable[[], Iterable[Out]]
+        The same function.
+    """
+
+    __slots__: tuple[str, ...] = ("finish",)
+
+    def __init__(self, finish: Callable[[], Iterable[Out]]) -> None:
+        self.finish: Callable[[], Iterable[Out]] = finish
+
+
 class Stage[In, Out]:
     """A batched method bound to a model: ``self.detect``.
 
@@ -111,15 +140,17 @@ class Stage[In, Out]:
     ----------
     name : str
         Name of the method.
-    call : Callable[[list[In]], Iterable[Out]]
+    call : Callable[[list[In]], Iterable[Out] | Deferred[Out]]
         The method as written, taking a whole batch.
     runtime : ModelRuntime | None
         Runtime of the engine that runs the model; ``None`` outside an engine.
     """
 
-    def __init__(self, name: str, call: Callable[[list[In]], Iterable[Out]], runtime: ModelRuntime | None) -> None:
+    def __init__(
+        self, name: str, call: Callable[[list[In]], Iterable[Out] | Deferred[Out]], runtime: ModelRuntime | None
+    ) -> None:
         self._name: str = name
-        self._call: Callable[[list[In]], Iterable[Out]] = call
+        self._call: Callable[[list[In]], Iterable[Out] | Deferred[Out]] = call
         self._runtime: ModelRuntime | None = runtime
 
     async def __call__(self, item: In) -> Out:
@@ -183,7 +214,24 @@ class Stage[In, Out]:
         list[Out]
             What the method returned.
         """
-        return list(self._call(batch))
+        outputs = self.start(batch)
+        return list(outputs.finish()) if isinstance(outputs, Deferred) else outputs
+
+    def start(self, batch: list[In]) -> list[Out] | Deferred[Out]:
+        """Call the method on a ready batch without waiting for a device.
+
+        Parameters
+        ----------
+        batch : list[In]
+            Items to run together.
+
+        Returns
+        -------
+        list[Out] | Deferred[Out]
+            What the method returned.
+        """
+        outputs = self._call(batch)
+        return outputs if isinstance(outputs, Deferred) else list(outputs)
 
 
 class BatchedMethod[In, Out]:
@@ -191,7 +239,7 @@ class BatchedMethod[In, Out]:
 
     Parameters
     ----------
-    func : Callable[[object, list[In]], Iterable[Out]]
+    func : Callable[[object, list[In]], Iterable[Out] | Deferred[Out]]
         The decorated method.
     config : BatchConfig
         Default batch limits; the engine can override them.
@@ -208,11 +256,11 @@ class BatchedMethod[In, Out]:
 
     def __init__(
         self,
-        func: Callable[[object, list[In]], Iterable[Out]],
+        func: Callable[[object, list[In]], Iterable[Out] | Deferred[Out]],
         config: BatchConfig,
         key: Callable[[In], Hashable] | None,
     ) -> None:
-        self._func: Callable[[object, list[In]], Iterable[Out]] = func
+        self._func: Callable[[object, list[In]], Iterable[Out] | Deferred[Out]] = func
         self._name: str = getattr(func, "__name__", "stage")
         self.config: BatchConfig = config
         self.key: Callable[[In], Hashable] | None = key
@@ -281,7 +329,7 @@ def batched[ModelT, In, Out](
     max_batch_size: int = 32,
     max_wait_ms: float = 5.0,
 ) -> Callable[
-    [Callable[[ModelT, list[In]], Iterable[Out]]],  # pyright: ignore[reportInvalidTypeVarUse]
+    [Callable[[ModelT, list[In]], Iterable[Out] | Deferred[Out]]],  # pyright: ignore[reportInvalidTypeVarUse]
     BatchedMethod[In, Out],
 ]: ...
 
@@ -293,7 +341,7 @@ def batched[ModelT, In, Out](
     max_wait_ms: float = 5.0,
     key: Callable[[In], Hashable],
 ) -> Callable[
-    [Callable[[ModelT, list[In]], Iterable[Out]]],  # pyright: ignore[reportInvalidTypeVarUse]
+    [Callable[[ModelT, list[In]], Iterable[Out] | Deferred[Out]]],  # pyright: ignore[reportInvalidTypeVarUse]
     BatchedMethod[In, Out],
 ]: ...
 
@@ -304,7 +352,7 @@ def batched[ModelT, In, Out](
     max_wait_ms: float = 5.0,
     key: Callable[[In], Hashable] | None = None,
 ) -> Callable[
-    [Callable[[ModelT, list[In]], Iterable[Out]]],  # pyright: ignore[reportInvalidTypeVarUse]
+    [Callable[[ModelT, list[In]], Iterable[Out] | Deferred[Out]]],  # pyright: ignore[reportInvalidTypeVarUse]
     BatchedMethod[In, Out],
 ]:
     """Mark a model method as a stage whose calls are batched across requests.
@@ -330,7 +378,7 @@ def batched[ModelT, In, Out](
 
     Returns
     -------
-    Callable[[Callable[[ModelT, list[In]], Iterable[Out]]], BatchedMethod[In, Out]]
+    Callable[[Callable[[ModelT, list[In]], Iterable[Out] | Deferred[Out]]], BatchedMethod[In, Out]]
         Decorator for the method.
 
     Raises
@@ -351,12 +399,12 @@ def batched[ModelT, In, Out](
     """
     config = BatchConfig(max_batch_size=max_batch_size, max_wait_ms=max_wait_ms)
 
-    def decorate(func: Callable[[ModelT, list[In]], Iterable[Out]]) -> BatchedMethod[In, Out]:
+    def decorate(func: Callable[[ModelT, list[In]], Iterable[Out] | Deferred[Out]]) -> BatchedMethod[In, Out]:
         """Wrap the method.
 
         Parameters
         ----------
-        func : Callable[[ModelT, list[In]], Iterable[Out]]
+        func : Callable[[ModelT, list[In]], Iterable[Out] | Deferred[Out]]
             Method to batch.
 
         Returns
@@ -374,7 +422,7 @@ def batched[ModelT, In, Out](
         # The descriptor binds the function only to instances of the class it
         # is defined in. Keeping ModelT in its type would make every override
         # in a subclass a type error.
-        return BatchedMethod(cast(Callable[[object, list[In]], Iterable[Out]], func), config, key)
+        return BatchedMethod(cast(Callable[[object, list[In]], Iterable[Out] | Deferred[Out]], func), config, key)
 
     return decorate
 
