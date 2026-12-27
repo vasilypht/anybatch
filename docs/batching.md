@@ -43,7 +43,7 @@ shows which one it is when it starts, on the line `prepare ahead` and in the log
 
 | Preset, in PyTorch on an NVIDIA GPU | Default | Why |
 |---|---|---|
-| `yolo`, `timm` | on | `yolo11n.pt` with `--half` and 64 clients answered 14% to 20% more requests on an RTX 5060 Ti, and no fewer with one client. `timm` was not measured |
+| `yolo`, `timm` | on | `yolo11n.pt` with `--half` and 64 clients answered 14% to 20% more requests on an RTX 5060 Ti, and no fewer with one client. For `resnet18` and `resnet50` it changed nothing, -1% to +1% |
 | `embeddings`, `rerank`, `transformers` | off | From 6% fewer to 6% more. A MiniLM reranker gained 3% to 6% with 64 clients, so try it under a heavy load |
 
 Everything else runs one batch after another, whatever the option: OCR, ONNX, your own models, and any

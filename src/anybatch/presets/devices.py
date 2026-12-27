@@ -49,8 +49,9 @@ class PreparesOnGpu:
     ----------
     ahead_by_default : ClassVar[bool]
         Whether to do it when the operator does not say. On an RTX 5060 Ti it
-        gave 14% to 20% more requests per second for YOLO, but from 6% fewer to
-        6% more for texts: transformers waits for the GPU while a batch starts.
+        gave 14% to 20% more requests per second for YOLO, nothing for ResNets
+        from timm, and from 6% fewer to 6% more for texts: transformers waits
+        for the GPU while a batch starts.
     """
 
     ahead_by_default: ClassVar[bool] = False
