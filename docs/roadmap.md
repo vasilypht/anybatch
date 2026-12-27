@@ -6,7 +6,7 @@ What is done, and what comes next.
 |---|---|
 | ✅ | Batching engine and the model API |
 | ✅ | HTTP server and `anybatch serve`: OpenAI-style API, Prometheus metrics, logs for people or in JSON |
-| ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, text embeddings, BERT for classification and NER, scikit-learn and boosting |
+| ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, text embeddings, rerankers, BERT for classification and NER, scikit-learn and boosting |
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | `anybatch tune`: the fastest options for a model, found by measuring |

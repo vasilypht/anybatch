@@ -15,8 +15,14 @@ extra_javascript = ["assets/site.js"]
 nav = [
   { "Home" = "index.md" },
   { "Getting started" = "getting-started.md" },
+  { "Examples" = [
+    { "All examples" = "examples.md" },
+    { "Serve YOLO as an API" = "serve-yolo.md" },
+    { "PaddleOCR as an API" = "serve-paddleocr.md" },
+    { "Embeddings and reranking for search" = "semantic-search.md" },
+    { "Serve a PyTorch model" = "serve-pytorch.md" },
+  ] },
   { "Guides" = [
-    { "Examples" = "examples.md" },
     { "Writing a model" = "writing-models.md" },
     { "Background jobs" = "background-jobs.md" },
     { "Batching and tuning" = "batching.md" },
