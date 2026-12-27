@@ -170,6 +170,17 @@ async def test_language_model_computes_only_the_last_word(tmp_path: Path) -> Non
     assert shapes
 
 
+def test_requests_never_wait_for_the_compiler(weights: str) -> None:
+    model = create(weights, device="cpu", compile=True)
+    model.load()
+    # An error instead of compiling again, which would stop the server for seconds.
+    with torch.compiler.set_stance("fail_on_recompile"):
+        for count in (1, 3, 32):
+            _ = model.forward.direct(
+                [*model._tokenize(RerankInput(query="goods", documents=["order"]), None, truncate=False)] * count  # pyright: ignore[reportPrivateUsage]
+            )
+
+
 async def test_top_n_and_documents(weights: str) -> None:
     search = RerankInput(query="invoice", documents=["goods", "invoice total", "склад"])
     async with Engine(create(weights, device="cpu")) as engine:

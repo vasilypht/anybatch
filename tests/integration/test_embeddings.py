@@ -174,6 +174,15 @@ async def test_prompts_of_requests_and_options_match_the_library(weights: str) -
         )
 
 
+def test_requests_never_wait_for_the_compiler(weights: str) -> None:
+    model = create(weights, device="cpu", compile=True)
+    model.load()
+    # An error instead of compiling again, which would stop the server for seconds.
+    with torch.compiler.set_stance("fail_on_recompile"):
+        for count in (1, 3, 32):
+            _ = model.forward.direct([model._tokenize("order invoice", "", truncate=False)] * count)  # pyright: ignore[reportPrivateUsage]
+
+
 async def test_empty_prompt_turns_off_the_default_one(weights: str, tmp_path: Path) -> None:
     reference = SentenceTransformer(weights, device="cpu", default_prompt_name="query")
     reference.save(str(tmp_path))

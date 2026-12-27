@@ -18,6 +18,7 @@ from itertools import product
 from typing import cast
 
 import torch
+from torch._inductor import config as inductor_config
 from transformers import PreTrainedTokenizerBase
 
 from anybatch.presets import PresetError
@@ -64,10 +65,11 @@ class CompiledNetwork:
         self._widths: tuple[int, ...] = tuple(width for width in _WIDTHS if limit is None or width <= limit)
         options: dict[str, str | int | bool | Callable[..., object]] = {
             # What mode="reduce-overhead" stands for; a mode excludes other options.
-            "triton.cudagraphs": True,
-            # The shapes are few and known, so a warning about their number is noise.
-            "triton.cudagraph_dynamic_shape_warn_limit": len(_WIDTHS) * len(_SIZES),
+            "triton.cudagraphs": True
         }
+        # The shapes are few and known, so a warning about their number is noise.
+        # PyTorch reads this when it records a graph, not from the options above.
+        inductor_config.triton.cudagraph_dynamic_shape_warn_limit = None
         # dynamic: one compilation for all shapes instead of one for each.
         # fullgraph: an error instead of a network that is compiled only in part.
         self._network: TextNetwork = cast(
@@ -148,7 +150,9 @@ class CompiledNetwork:
         """
         # Copies of a text rather than rows of padding, for which attention gives NaN.
         rows = [*texts, *[texts[0]] * (size - len(texts))]
-        fields = pad(self._tokenizer, rows, self._device, ahead=ahead, width=width)
-        torch.compiler.cudagraph_mark_step_begin()
+        # The inputs are created in this mode too: PyTorch compiles again for tensors
+        # from outside of it, and callers come with the mode on or off.
         with torch.inference_mode():
+            fields = pad(self._tokenizer, rows, self._device, ahead=ahead, width=width)
+            torch.compiler.cudagraph_mark_step_begin()
             return self._network(fields)[: len(texts)]

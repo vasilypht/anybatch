@@ -145,6 +145,16 @@ async def test_long_text_is_refused_or_cut(tmp_path: Path, network: type[PreTrai
     assert result.tokens == 64
 
 
+@pytest.mark.parametrize("network", [BertForSequenceClassification, BertForTokenClassification])
+def test_requests_never_wait_for_the_compiler(tmp_path: Path, network: type[PreTrainedModel]) -> None:
+    model = create(save(tmp_path, network), device="cpu", compile=True)
+    model.load()
+    # An error instead of compiling again, which would stop the server for seconds.
+    with torch.compiler.set_stance("fail_on_recompile"):
+        for count in (1, 3, 32):
+            _ = model.forward.direct([model._encoder.tokenize("invoice total", truncate=False)] * count)  # pyright: ignore[reportPrivateUsage]
+
+
 def test_weights_for_another_task_are_refused(tmp_path: Path) -> None:
     with pytest.raises(PresetError, match="but BertModel. For text embeddings"):
         _ = create(save(tmp_path, BertModel))
