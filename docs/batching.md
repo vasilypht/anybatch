@@ -80,6 +80,18 @@ been measured, but they keep the GPU busy anyway.
   With older ones the server may refuse to start and say that the model cannot be compiled.
 - On a CPU the option works too, but needs a C++ compiler.
 
+### CUDA graphs of YOLO
+
+`yolo` has `--cuda-graphs` instead, for detection and segmentation on an NVIDIA GPU. It records the operations of
+the network at the start and then launches them together, without `torch.compile`, which was slower for YOLO and took
+a minute.
+
+- **Usual photos only**: square, 4:3, 3:2, and 16:9, standing or lying, in batches of 1 to 16. Others run as without
+  the option, because padding them to a usual shape would change the boxes.
+- **It helps with small batches.** The network of `yolo11n.pt` with `--half` took 1.1 ms instead of 2.3 for one photo on
+  an RTX 5060 Ti, and as long as without the option for 8 and more. The gain on requests has not been measured.
+- Without an NVIDIA GPU it only logs a warning.
+
 ## Measure first
 
 `anybatch bench` loads a running server. Each client sends its next request when the previous one is
