@@ -47,6 +47,13 @@ _MAX_PADDED_TOKENS = 32 * 512
 # One long text among many short ones would need gigabytes for the rectangle
 # after the body. 128 texts of 512 tokens still fit into one.
 _MAX_RECTANGLE = 128 * 512
+# Up to so many tokens, padding included, a batch of a network 384 numbers wide,
+# such as multilingual-e5-small, takes as long padded as in a row: starting the
+# operations takes longer than computing them. The computation grows with the
+# square of the width, so for BGE and Qwen3, 1024 wide, it is 144 tokens. On an
+# RTX 5060 Ti this rule cost at most 2% against the faster way for each batch.
+_PADDED_TOKENS = 1024
+_PADDED_WIDTH = 384
 MAX_COMPILED_TOKENS = 1024
 """Batches up to this size, padding included, run faster compiled than packed.
 
@@ -168,6 +175,8 @@ class PackedNetwork:
         self._filler: int = cast(int | None, tokenizer.pad_token_id) or 0
         self._is_left: bool = tokenizer.padding_side == "left"
         self._first_position: int = _first_position(self._body)
+        width = cast(int, self._body.config.hidden_size)
+        self._max_padded_tokens: float = _PADDED_TOKENS * (_PADDED_WIDTH / width) ** 2
 
     @classmethod
     def create(
@@ -213,6 +222,22 @@ class PackedNetwork:
                 reason = f"{type(exc).__name__}: {exc}"
         _logger.warning("packing_unavailable", reason=reason, hint="Batches are padded, as with --no-packing.")
         return None
+
+    def pays_off(self, texts: Sequence[Mapping[str, list[int]]]) -> bool:
+        """Tell whether a batch is faster in a row than with padding.
+
+        Parameters
+        ----------
+        texts : Sequence[Mapping[str, list[int]]]
+            Fields of each text; at least one text.
+
+        Returns
+        -------
+        bool
+            ``False`` for one text, which has no padding, and small batches.
+        """
+        longest = max(len(text["input_ids"]) for text in texts)
+        return len(texts) > 1 and len(texts) * longest > self._max_padded_tokens
 
     def run(
         self,

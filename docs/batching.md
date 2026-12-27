@@ -100,8 +100,9 @@ texts of 8 to 490 tokens, "long" of 300 to 490, plus the query for rerankers:
 | `Qwen3-Embedding-0.6B` | 1.5x | 1.2x | 1.2x | 1.5x |
 | `Qwen3-Reranker-0.6B` | 1.4x | 1.2x | 1.2x | 1.5x |
 
-A server gains less with small models, because it also spends time on requests. A single text is computed the usual
-way: it has no padding, and small models were 16% to 19% slower with a row of one text. The results differ from those
+A server gains less with small models, because it also spends time on requests. A single text and small
+batches are computed the usual way: a row is no faster for less than about 1000 tokens with small models such as
+`multilingual-e5-small`, or 150 with BGE and Qwen3. The results differ from those
 of single texts about as much as in padded batches.
 
 - **Nothing to install**: the attention for it, Flash Attention, is a part of recent versions of PyTorch; it was

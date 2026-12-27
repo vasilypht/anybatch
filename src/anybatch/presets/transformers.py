@@ -328,8 +328,7 @@ class _Encoder:
             if self._compiled is not None:
                 max_tokens = None if self.packed is None else MAX_COMPILED_TOKENS
                 logits = self._compiled.run(fields, ahead=self._ahead, max_tokens=max_tokens)
-            # One text has no padding, and preparing a row takes time.
-            if logits is None and self.packed is not None and len(texts) > 1:
+            if logits is None and self.packed is not None and self.packed.pays_off(fields):
                 logits = self.packed.run(fields, self._score, ahead=self._ahead)
             if logits is None:
                 logits = self._score(pad(self.tokenizer, fields, self._device, ahead=self._ahead))

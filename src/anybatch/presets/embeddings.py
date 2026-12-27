@@ -222,8 +222,7 @@ class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
             if self._compiled is not None and prompt_length is None:
                 max_tokens = None if self._packed is None else MAX_COMPILED_TOKENS
                 vectors = self._compiled.run(fields, ahead=self._ahead, max_tokens=max_tokens)
-            # One text has no padding, and preparing a row takes time.
-            if vectors is None and self._packed is not None and len(texts) > 1:
+            if vectors is None and self._packed is not None and self._packed.pays_off(fields):
                 vectors = self._packed.run(fields, lambda padded: self._embed(padded, prompt_length), ahead=self._ahead)
             if vectors is None:
                 vectors = self._embed(pad(self._tokenizer, fields, self._device, ahead=self._ahead), prompt_length)

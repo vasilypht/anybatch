@@ -222,8 +222,7 @@ class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
             if self._compiled is not None:
                 max_tokens = None if self._packed is None else MAX_COMPILED_TOKENS
                 scores = self._compiled.run(fields, ahead=self._ahead, max_tokens=max_tokens)
-            # One pair has no padding, and preparing a row takes time.
-            if scores is None and self._packed is not None and len(pairs) > 1:
+            if scores is None and self._packed is not None and self._packed.pays_off(fields):
                 scores = self._packed.run(fields, self._score, ahead=self._ahead)
             if scores is None:
                 scores = self._score(pad(self._tokenizer, fields, self._device, ahead=self._ahead))

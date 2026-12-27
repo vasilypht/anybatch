@@ -94,6 +94,8 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         return not half
 
     monkeypatch.setattr(packing, "varlen_attn", attend_to_each_text)
+    # The networks here are so narrow that every batch would be padded.
+    monkeypatch.setattr(packing, "_PADDED_TOKENS", 0)
     monkeypatch.setattr(embeddings, "can_pack", allow)
     monkeypatch.setattr(rerank, "can_pack", allow)
     monkeypatch.setattr(classifiers, "can_pack", allow)
@@ -125,7 +127,7 @@ def some_texts(count: int) -> list[str]:
 
 
 def sized[ConfigT: PretrainedConfig](config: Callable[..., ConfigT], **more: object) -> ConfigT:
-    return config(**SIZES, **more)
+    return config(**{**SIZES, **more})
 
 
 DISTILBERT = DistilBertConfig(
@@ -258,6 +260,17 @@ def test_missing_kernel_leaves_the_network_as_it_was(tmp_path: Path, monkeypatch
     texts = some_texts(5)
     vectors = model.forward.direct([model._tokenize(text, "", truncate=False) for text in texts])  # pyright: ignore[reportPrivateUsage]
     np.testing.assert_allclose(np.stack(vectors), SentenceTransformer(weights, device="cpu").encode(texts), atol=1e-5)
+
+
+@pytest.mark.usefixtures("rows")
+@pytest.mark.parametrize(("lengths", "is_row"), [([50, 3], False), ([51, 3], True), ([400], False)])
+def test_small_batches_are_padded(monkeypatch: pytest.MonkeyPatch, lengths: list[int], is_row: bool) -> None:
+    monkeypatch.setattr(packing, "_PADDED_TOKENS", 400)
+    # Twice as wide as the network of the rule, so a quarter of its tokens.
+    network = BertModel(sized(BertConfig, hidden_size=768, num_hidden_layers=1))
+    vocabulary = {"[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3, "[MASK]": 4}
+    packed = packing.PackedNetwork(network, BertTokenizer(vocab=vocabulary), torch.device("cpu"))
+    assert packed.pays_off([{"input_ids": [1] * length} for length in lengths]) is is_row
 
 
 def test_long_text_among_short_ones_is_computed_apart(monkeypatch: pytest.MonkeyPatch) -> None:
