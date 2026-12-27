@@ -20,3 +20,39 @@ What is done, and what comes next.
 | ✅ | An engine in a process of its own, with one or several API servers: `--engine process`, `--api-server-count` |
 | ✅ | A Dockerfile for CPU and GPU images |
 | ⏳ | Several GPUs |
+
+## Speed
+
+What can make the server faster, the most valuable first. The order weighs the expected gain, how many
+models get it, and the work it takes. Figures marked *measured* come from an RTX 5060 Ti with 16 CPU cores;
+the rest are guesses until a prototype has been measured. Nothing here is done yet.
+
+Small models leave the GPU idle: with `--half` and many clients it was busy about 40% of the time for
+`multilingual-e5-small` and 57% for `yolo11n.pt` (*measured*). Items 1, 2, and 8 are for them. BGE, Qwen3, and
+`yolo11m.pt` keep it busy 90% to 100% of the time, so only less work on the GPU itself helps: items 3 to 5.
+
+| | What | For | What to expect |
+|---:|---|---|---|
+| 1 | **Prepare the next batch while the GPU computes the current one.** Now one thread collects a batch, runs it, and waits for the result | All models on a GPU | At most 2.5 times for `multilingual-e5-small` with `--half`, in practice less; same results |
+| 2 | **`torch.compile` and CUDA graphs**, as an option. With `--half`, `multilingual-e5-small` takes 2.3 ms for 1 text and 2.9 ms for 32 (*measured*): most of it is starting operations | Small models on PyTorch | Unknown. Slower start, and lengths have to be rounded up to a few sizes |
+| 3 | **Batches without padding**, limited by the number of tokens rather than texts. Needs Flash Attention and 16-bit floats | `embeddings` first, as `sentence-transformers` can do it already; `rerank` and `transformers` need code of our own | At 500 tokens, a batch without padding and its mask took 9% less time for BGE, 17% for Qwen3-Reranker, and 30% for MiniLM (*measured*). More for texts of mixed length |
+| 4 | **TensorRT** for exported models | `yolo`, then `timm` and `onnx` | 3 times for the network of YOLO26m alone, [by the figures of ultralytics](https://docs.ultralytics.com/integrations/tensorrt) for another GPU. Most for models from `m` up |
+| 5 | **Compute the instruction and the query once** for all documents of a request | Qwen3-Reranker | Up to 2 times for short documents, about 20% for long ones |
+| 6 | **Decode large JPEG files at a reduced size**, or on the GPU, as an option: the pixels change slightly | All models for images | Decoding 12 megapixels took 39 ms instead of 75 (*measured* on one core, a synthetic photo). With such photos the GPU was busy about 20% of the time |
+| 7 | **`--half` for EasyOCR** | `easyocr` | Unknown; the GPU is busy most of the time, so it should help |
+| 8 | **Resize and normalize images on the GPU** or with faster code than Pillow | `timm`, `yolo` | `resnet50` with `--half` kept the GPU only about 40% busy (*measured*). Has to give the pixels of the library |
+| 9 | **Smaller batches and another memory layout** (`channels_last`) for convolutions | `yolo`, `timm`, `easyocr` | `yolo11n.pt` alone was 9% faster with batches of 8 than of 16 (*measured*); the layout is not measured. Cheap to try |
+| 10 | **Less work around ONNX Runtime**: 16-bit files, outputs kept on the GPU between steps | `onnx`, `paddleocr` | Unknown. `yolo11n.onnx` is slower than the `.pt` file now: 404 against 683 requests per second (*measured*) |
+| 11 | **Models for the CPU**: ONNX or OpenVINO with 8-bit integers | `embeddings`, `rerank`, `transformers` | Unknown. Changes the results, so only as an option |
+| 12 | **A cheaper HTTP path**: binary requests and answers, tokenizing in the API servers | Fast models: `sklearn`, small texts | `--api-server-count 2` already gives 74% for a light scikit-learn model (*measured*), so this path is their limit |
+| 13 | **Compiled trees** instead of calling the library | `sklearn` with boosting and forests | Unknown; matters only after item 12 |
+| 14 | **A cache of answers** to repeated inputs, off by default | `embeddings`, `rerank` | Depends on how often inputs repeat |
+| 15 | **8-bit floats** (FP8) on new GPUs | Large text models | Unknown. Changes the results |
+
+Several GPUs, in the table above, multiply the throughput rather than speed up one GPU.
+
+Not planned:
+
+- **Continuous batching and paged attention**, as in vLLM. They are for models that generate text token by token.
+- **A rewrite in Rust or C++.** Models are written in Python, which is what makes adding one easy. Items 1, 2,
+  and 12 go after the same overhead.
