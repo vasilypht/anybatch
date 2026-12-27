@@ -20,7 +20,7 @@ trust each other: here a socket pair between a server and its own children.
 import asyncio
 import pickle
 import socket
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 from itertools import count
@@ -58,6 +58,9 @@ class _Kind(IntEnum):
     CANCEL = 1
     RESULT = 2
     FAILURE = 3
+
+
+type _Message = tuple[_Kind, int, object]
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +142,7 @@ class Channel:
         self._ids = count()
         self._waiting: dict[int, asyncio.Future[object]] = {}
         self._serving: dict[int, asyncio.Task[None]] = {}
-        self._outbox: list[tuple[_Kind, int, object]] = []
+        self._outbox: list[_Message] = []
         self._writer: asyncio.StreamWriter | None = None
         self._reading: asyncio.Task[None] | None = None
         self._closed: asyncio.Event = asyncio.Event()
@@ -239,10 +242,38 @@ class Channel:
         messages, self._outbox = self._outbox, []
         if not messages or not self.is_open or self._writer is None:
             return
-        # As plain numbers the kinds take a tenth of the space.
-        frame = pickle.dumps([(int(kind), *rest) for kind, *rest in messages], pickle.HIGHEST_PROTOCOL)
+        try:
+            frame = _encode(messages)
+        except Exception:
+            # One message must not take the others along: nobody would answer them.
+            frame = _encode([self._replace_unsendable(message) for message in messages])
         self._writer.write(len(frame).to_bytes(_HEADER_BYTES))
         self._writer.write(frame)
+
+    def _replace_unsendable(self, message: _Message) -> _Message:
+        """Turn a message that cannot be pickled into an error for its caller.
+
+        Parameters
+        ----------
+        message : _Message
+            Any message.
+
+        Returns
+        -------
+        _Message
+            The message itself if it can be sent. In place of a call, its
+            cancellation, which the other end ignores.
+        """
+        kind, call_id, _ = message
+        try:
+            _ = _encode([message])
+        except Exception as exc:
+            if kind is not _Kind.CALL:
+                return _Kind.FAILURE, call_id, Failure.of(exc, with_messages=self._with_messages)
+            if (answer := self._waiting.get(call_id)) is not None and not answer.done():
+                answer.set_exception(exc)
+            return _Kind.CANCEL, call_id, None
+        return message
 
     async def _read(self, reader: asyncio.StreamReader) -> None:
         """Handle messages until the connection ends.
@@ -318,3 +349,20 @@ class Channel:
                 answer.set_exception(ChannelClosedError("The engine stopped before the request finished."))
         for task in self._serving.values():
             _ = task.cancel()
+
+
+def _encode(messages: Sequence[_Message]) -> bytes:
+    """Pickle the messages of a frame.
+
+    Parameters
+    ----------
+    messages : Sequence[_Message]
+        The messages.
+
+    Returns
+    -------
+    bytes
+        The frame without its length.
+    """
+    # As plain numbers the kinds take a tenth of the space.
+    return pickle.dumps([(int(kind), *rest) for kind, *rest in messages], pickle.HIGHEST_PROTOCOL)

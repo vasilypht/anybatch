@@ -190,7 +190,7 @@ run on ONNX Runtime through [RapidOCR](https://github.com/RapidAI/RapidOCR), wit
 | `--lang` | `en` | One language, such as `en`, `de`, `ch`, or `ru` |
 | `--size` | `small` | `tiny`, `small`, or `medium`. Russian has one recognizer, so there it only concerns finding lines |
 | `--device` | `auto` | `cpu`, `cuda`, or `cuda:1`; a GPU needs [another package](#onnx) |
-| `--model-dir` | that of `rapidocr` | Folder with the weights; missing ones are downloaded from ModelScope |
+| `--model-dir` | that of `rapidocr`, or `~/.cache/anybatch/paddleocr` if that is read-only, as in [Docker](docker.md) | Folder with the weights; missing ones are downloaded from ModelScope |
 
 One model reads a group of languages: `--lang ru` knows Russian, Ukrainian, Belarusian, and English. The
 small model for English, Chinese, and most European languages with the Latin alphabet comes with the

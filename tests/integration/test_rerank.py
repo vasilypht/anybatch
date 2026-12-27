@@ -137,6 +137,24 @@ async def test_batch_matches_single_pairs(weights: str) -> None:
         assert result.tokens == sum(tokens)
 
 
+@pytest.mark.parametrize("prompt", [None, "find счёт : "])
+def test_tokens_equal_those_of_the_library(tmp_path: Path, prompt: str | None) -> None:
+    folder = save_classifier(tmp_path)
+    model = create(folder, device="cpu")
+    model.load()
+    assert model._backend is not None, "a classifier needs no code around the tokenizer"  # pyright: ignore[reportPrivateUsage]
+    documents = ["goods", "", "  Total,\n\tорder счёт ", "a [SEP] b", "total " * 100]
+    reference = CrossEncoder(folder, device="cpu")
+    tokenized = model._tokenize(  # pyright: ignore[reportPrivateUsage]
+        RerankInput(query="invoice", documents=documents), prompt, truncate=True
+    )
+    for document, pair in zip(documents, tokenized, strict=True):
+        expected = reference.preprocess([("invoice", document)], prompt=prompt)
+        assert {name: [values] for name, values in pair.fields.items()} == {
+            name: value.tolist() for name, value in expected.items() if isinstance(value, torch.Tensor)
+        }
+
+
 async def test_language_model_computes_only_the_last_word(tmp_path: Path) -> None:
     model = create(save_language_model(tmp_path), device="cpu")
     shapes: list[torch.Size] = []

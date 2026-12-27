@@ -18,8 +18,11 @@ rounded up to a fixed step instead: a line gets the same result in any batch.
 """
 
 import math
+import os
+import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, cast, override
 
 import cv2
@@ -430,8 +433,8 @@ def create(
         ``"cpu"``, ``"cuda"``, or ``"cuda:1"``; ``"auto"`` takes a GPU if ONNX
         Runtime can use one.
     model_dir : str | None
-        Folder with the weights. By default that of the package rapidocr,
-        which contains the small PP-OCRv6; other weights are downloaded there.
+        Folder with the weights; missing ones are downloaded there. By default
+        see :func:`_default_folder`.
 
     Returns
     -------
@@ -461,8 +464,32 @@ def create(
     }
     # Not RapidOCR(params=...).cfg: before version 3.10 it loads the networks at once.
     config = ParseParams.update_batch(ParseParams.load(DEFAULT_CFG_PATH), settings)
-    config.Global.model_root_dir = model_dir or DEFAULT_CFG_PATH.parent / "models"
+    config.Global.model_root_dir = model_dir or _default_folder()
     return PaddleOcr(config, device=device, is_rtl=model == "arabic")
+
+
+def _default_folder() -> Path:
+    """Choose a folder for the weights that can be written to.
+
+    The package rapidocr contains the small PP-OCRv6 and downloads other
+    weights next to it. In a container, or if an administrator installed the
+    package, the server may not write there.
+
+    Returns
+    -------
+    Path
+        The folder of the package, or one in the home directory with a copy of
+        the weights that come with the package.
+    """
+    bundled = DEFAULT_CFG_PATH.parent / "models"
+    if os.access(bundled, os.W_OK):
+        return bundled
+    folder = Path.home() / ".cache" / "anybatch" / "paddleocr"
+    folder.mkdir(parents=True, exist_ok=True)
+    for weights in bundled.glob("*.onnx"):
+        if not (folder / weights.name).exists():
+            _ = shutil.copyfile(weights, folder / weights.name)
+    return folder
 
 
 def _find_recognizer(model: str, size: ModelType) -> tuple[OCRVersion, ModelType]:

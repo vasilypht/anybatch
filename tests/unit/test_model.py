@@ -82,6 +82,18 @@ def test_engine_rejects_a_model_without_task() -> None:
         _ = Engine(NoTask())
 
 
+def test_engine_rejects_a_run_without_parameters() -> None:
+    class Short(Model):
+        task = "predict"
+
+        @override
+        async def run(self, item: str) -> str:  # pyright: ignore[reportIncompatibleMethodOverride]
+            return item
+
+    with pytest.raises(TypeError, match=r"Short.run must take two arguments"):
+        _ = Engine(Short())
+
+
 def test_engine_rejects_a_model_with_nothing_to_run() -> None:
     class Undecorated(Model):
         task = "predict"

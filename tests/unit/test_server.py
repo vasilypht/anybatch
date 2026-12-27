@@ -403,3 +403,35 @@ def test_reserved_parameter_name_is_rejected() -> None:
 
     with pytest.raises(TypeError, match=r"reserved by the API: \['input'\]"):
         _ = create_app(Engine(BadModel()), SETTINGS, ServerMetrics())
+
+
+async def test_large_file_stays_in_memory(client_for: ClientFor, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: object, **__: object) -> None:
+        raise AssertionError("A temporary file was created.")
+
+    monkeypatch.setattr("tempfile.TemporaryFile", fail)
+    noise = np.random.default_rng(0).integers(0, 256, (800, 800, 3), dtype=np.uint8)
+    buffer = io.BytesIO()
+    PilImage.fromarray(noise).save(buffer, "PNG")
+    assert len(buffer.getvalue()) > 1024 * 1024
+    async with client_for(Detector()) as client:
+        response = await client.post("/v1/detect", files={"file": buffer.getvalue()}, data={"conf": "0"})
+    assert response.status_code == 200, response.text
+    assert response.json()["data"][0]["detections"][0]["box"] == [0, 0, 800, 800]
+
+
+async def test_deeply_nested_form_field_is_a_client_error(client_for: ClientFor) -> None:
+    async with client_for(Detector()) as client, asyncio.timeout(10):
+        # The first depth used to stall an API server, the second one gave 500.
+        for depth in (5_000, 200_000):
+            data = {"classes": "[" * depth + "]" * depth}
+            response = await client.post("/v1/detect", files={"file": png()}, data=data)
+            assert response.status_code == 400, response.text
+
+
+async def test_media_type_of_a_form_may_have_capitals(client_for: ClientFor) -> None:
+    async with client_for(Detector()) as client:
+        request = client.build_request("POST", "/v1/detect", files={"file": png()})
+        request.headers["content-type"] = request.headers["content-type"].replace("multipart", "Multipart")
+        response = await client.send(request)
+    assert response.status_code == 200, response.text
