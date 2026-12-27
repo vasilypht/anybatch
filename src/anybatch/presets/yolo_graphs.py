@@ -11,9 +11,11 @@ in batches of every size::
 Batches are not padded, unlike those of texts. More pixels around a photo change
 its boxes, and an empty image takes a convolution as long as a full one.
 
-``torch.compile``, which the presets for texts use, was slower here on an RTX
+One compilation of ``torch.compile`` for all shapes, as in the presets for texts,
+was slower here on an RTX
 5060 Ti: 15.9 ms for 16 images and ``yolo11n.pt``, against 9.5 ms with these
-graphs, and compiling took a minute.
+graphs, and compiling took a minute. A compilation for one fixed shape was faster,
+5.7 ms, but takes 4 to 9 seconds, and there are over a hundred shapes here.
 """
 
 from collections.abc import Callable, Iterable
