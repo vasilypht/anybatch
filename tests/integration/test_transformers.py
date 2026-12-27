@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from compiled import COMPILE_OR_NOT, needs_compiler
 from transformers import (
     BertConfig,
     BertForSequenceClassification,
@@ -63,7 +64,7 @@ def texts() -> list[str]:
     return [" ".join(generator.choice(words, int(size))) for size in generator.integers(1, 30, 60)]
 
 
-@pytest.mark.parametrize("compile", [False, True], ids=["as is", "compiled"])
+@pytest.mark.parametrize("compile", COMPILE_OR_NOT)
 @pytest.mark.parametrize(
     ("options", "function"),
     [
@@ -90,7 +91,7 @@ async def test_classifier_matches_pipeline(
         np.testing.assert_allclose(scores, [entry["score"] for entry in expected], atol=1e-4)
 
 
-@pytest.mark.parametrize("compile", [False, True], ids=["as is", "compiled"])
+@pytest.mark.parametrize("compile", COMPILE_OR_NOT)
 @pytest.mark.parametrize("names", [LABELS, OTHER_LABELS], ids=["BIO", "other"])
 async def test_entities_match_pipeline(tmp_path: Path, names: list[str], compile: bool) -> None:
     weights = save(tmp_path, BertForTokenClassification, id2label=dict(enumerate(names)))
@@ -145,6 +146,7 @@ async def test_long_text_is_refused_or_cut(tmp_path: Path, network: type[PreTrai
     assert result.tokens == 64
 
 
+@needs_compiler
 @pytest.mark.parametrize("network", [BertForSequenceClassification, BertForTokenClassification])
 def test_requests_never_wait_for_the_compiler(tmp_path: Path, network: type[PreTrainedModel]) -> None:
     model = create(save(tmp_path, network), device="cpu", compile=True)

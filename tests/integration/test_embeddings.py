@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from compiled import COMPILE_OR_NOT, needs_compiler
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Normalize, Pooling, Transformer
 from transformers import BertConfig, BertModel, BertTokenizer
@@ -72,7 +73,7 @@ def weights(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(folder / "model")
 
 
-@pytest.mark.parametrize("compile", [False, True], ids=["as is", "compiled"])
+@pytest.mark.parametrize("compile", COMPILE_OR_NOT)
 async def test_batch_matches_single_texts(weights: str, compile: bool) -> None:
     generator = np.random.default_rng(0)
     texts = [" ".join(generator.choice(WORDS, int(size))) for size in generator.integers(1, 55, 60)] + ["", "unknown"]
@@ -174,6 +175,7 @@ async def test_prompts_of_requests_and_options_match_the_library(weights: str) -
         )
 
 
+@needs_compiler
 def test_requests_never_wait_for_the_compiler(weights: str) -> None:
     model = create(weights, device="cpu", compile=True)
     model.load()

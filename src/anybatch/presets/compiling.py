@@ -102,7 +102,8 @@ class CompiledNetwork:
                     raise
                 except Exception as exc:  # The compiler has no common error type.
                     raise PresetError(
-                        f"PyTorch cannot compile this model; start it without --compile. {type(exc).__name__}: {exc}"
+                        "PyTorch cannot compile this model. Update torch, transformers, and sentence-transformers, "
+                        + f"or start it without --compile. {type(exc).__name__}: {exc}"
                     ) from exc
 
     def run(self, texts: Sequence[Mapping[str, list[int]]], *, ahead: bool) -> torch.Tensor | None:

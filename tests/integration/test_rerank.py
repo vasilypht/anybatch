@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from compiled import COMPILE_OR_NOT, needs_compiler
 from sentence_transformers import CrossEncoder
 from sentence_transformers.base.modules import Transformer
 from sentence_transformers.cross_encoder.modules import LogitScore
@@ -107,7 +108,7 @@ def weights(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFac
     return request.param(tmp_path_factory.mktemp("reranker"))
 
 
-@pytest.mark.parametrize("compile", [False, True], ids=["as is", "compiled"])
+@pytest.mark.parametrize("compile", COMPILE_OR_NOT)
 async def test_batch_matches_single_pairs(weights: str, compile: bool) -> None:
     generator = np.random.default_rng(0)
     texts = [" ".join(generator.choice(WORDS, int(size))) for size in generator.integers(1, 40, 60)] + ["", "unknown"]
@@ -170,6 +171,7 @@ async def test_language_model_computes_only_the_last_word(tmp_path: Path) -> Non
     assert shapes
 
 
+@needs_compiler
 def test_requests_never_wait_for_the_compiler(weights: str) -> None:
     model = create(weights, device="cpu", compile=True)
     model.load()
