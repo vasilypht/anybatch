@@ -63,6 +63,7 @@ def texts() -> list[str]:
     return [" ".join(generator.choice(words, int(size))) for size in generator.integers(1, 30, 60)]
 
 
+@pytest.mark.parametrize("compile", [False, True], ids=["as is", "compiled"])
 @pytest.mark.parametrize(
     ("options", "function"),
     [
@@ -72,9 +73,11 @@ def texts() -> list[str]:
     ],
     ids=["one label", "many labels", "regression"],
 )
-async def test_classifier_matches_pipeline(tmp_path: Path, options: dict[str, object], function: str) -> None:
+async def test_classifier_matches_pipeline(
+    tmp_path: Path, options: dict[str, object], function: str, compile: bool
+) -> None:
     weights = save(tmp_path, BertForSequenceClassification, **options)
-    async with Engine(create(weights, device="cpu")) as engine:
+    async with Engine(create(weights, device="cpu", compile=compile)) as engine:
         results = await asyncio.gather(*(engine.infer(text) for text in texts()))
     assert max(result.stages["forward"].largest_batch for result in results) > 2
     reference = pipeline("text-classification", model=weights, device="cpu")
@@ -87,12 +90,13 @@ async def test_classifier_matches_pipeline(tmp_path: Path, options: dict[str, ob
         np.testing.assert_allclose(scores, [entry["score"] for entry in expected], atol=1e-4)
 
 
+@pytest.mark.parametrize("compile", [False, True], ids=["as is", "compiled"])
 @pytest.mark.parametrize("names", [LABELS, OTHER_LABELS], ids=["BIO", "other"])
-async def test_entities_match_pipeline(tmp_path: Path, names: list[str]) -> None:
+async def test_entities_match_pipeline(tmp_path: Path, names: list[str], compile: bool) -> None:
     weights = save(tmp_path, BertForTokenClassification, id2label=dict(enumerate(names)))
     strategies = ["simple", "first", "average", "max"]
     chosen = [strategies[index % 4] for index in range(60)]
-    async with Engine(create(weights, device="cpu")) as engine:
+    async with Engine(create(weights, device="cpu", compile=compile)) as engine:
         results = await asyncio.gather(
             *(engine.infer(text, {"aggregation": name}) for text, name in zip(texts(), chosen, strict=True))
         )

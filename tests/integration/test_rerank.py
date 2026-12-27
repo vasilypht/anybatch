@@ -107,7 +107,8 @@ def weights(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFac
     return request.param(tmp_path_factory.mktemp("reranker"))
 
 
-async def test_batch_matches_single_pairs(weights: str) -> None:
+@pytest.mark.parametrize("compile", [False, True], ids=["as is", "compiled"])
+async def test_batch_matches_single_pairs(weights: str, compile: bool) -> None:
     generator = np.random.default_rng(0)
     texts = [" ".join(generator.choice(WORDS, int(size))) for size in generator.integers(1, 40, 60)] + ["", "unknown"]
     searches = [
@@ -115,7 +116,7 @@ async def test_batch_matches_single_pairs(weights: str) -> None:
         for start in range(0, 60, 9)
     ]
     prompts = [("find счёт : ", None)[index % 2] for index in range(len(searches))]
-    async with Engine(create(weights, device="cpu")) as engine:
+    async with Engine(create(weights, device="cpu", compile=compile)) as engine:
         results = await asyncio.gather(
             *(engine.infer(search, {"prompt": prompt}) for search, prompt in zip(searches, prompts, strict=True))
         )

@@ -25,6 +25,7 @@ from transformers.utils.logging import disable_progress_bar
 from anybatch.errors import InvalidInputError
 from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
+from anybatch.presets.compiling import CompiledNetwork
 from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device
 from anybatch.presets.texts import copy_backend, length_group, pad, read_fields, samples
 
@@ -123,14 +124,17 @@ class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
         PyTorch device, or ``"auto"``.
     half : bool
         Use 16-bit floats.
+    compile : bool
+        Compile the network; see :mod:`anybatch.presets.compiling`.
     """
 
     task = "rerank"
 
-    def __init__(self, weights: str, *, device: str, half: bool) -> None:
+    def __init__(self, weights: str, *, device: str, half: bool, compile: bool = False) -> None:
         self._weights: str = weights
         self._device: torch.device = resolve_device(device)
         self._half: bool = half
+        self._compile: bool = compile
         # Tokenizers keep the truncation setting inside, so two threads must
         # not use one with different settings.
         self._lock: threading.Lock = threading.Lock()
@@ -168,8 +172,13 @@ class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
         }
         self._names: tuple[str, ...] = tuple(name for name in features if name not in self._settings)
         self._backend: Tokenizer | None = self._copy_backend()
+        self._compiled: CompiledNetwork | None = None
         warm_up = RerankInput(query="warm-up", documents=["short", "a longer one"])
-        _ = self.forward.direct(self._tokenize(warm_up, self._default_prompt, truncate=True))
+        pairs = self._tokenize(warm_up, self._default_prompt, truncate=True)
+        _ = self.forward.direct(pairs)
+        if self._compile:
+            self._compiled = CompiledNetwork(self._score, self._tokenizer, self._device, self._limit)
+            self._compiled.warm_up(pairs[0].fields)
 
     @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
     def forward(self, pairs: list[_Pair]) -> Iterable[float] | Deferred[float]:
@@ -185,11 +194,28 @@ class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
         Iterable[float] | Deferred[float]
             One score for each pair, higher for a more relevant document.
         """
-        features = pad(self._tokenizer, [pair.fields for pair in pairs], self._device, ahead=self._ahead)
+        fields = [pair.fields for pair in pairs]
         with torch.inference_mode():
-            scores = self._network({**features, **self._settings})["scores"]
+            scores = self._compiled.run(fields, ahead=self._ahead) if self._compiled is not None else None
+            if scores is None:
+                scores = self._score(pad(self._tokenizer, fields, self._device, ahead=self._ahead))
             # In 16 bits the sigmoid would make close scores equal.
             return finish_later((self._activation(scores.float()).reshape(-1),), torch.Tensor.tolist, ahead=self._ahead)
+
+    def _score(self, fields: dict[str, torch.Tensor]) -> torch.Tensor:
+        """Run the network.
+
+        Parameters
+        ----------
+        fields : dict[str, torch.Tensor]
+            What the tokenizer returned, ``(pairs, tokens)`` each.
+
+        Returns
+        -------
+        torch.Tensor
+            Scores before the activation, a row for each pair.
+        """
+        return self._network({**fields, **self._settings})["scores"]
 
     @override
     async def run(self, item: RerankInput, params: RerankParams) -> dict[str, object]:
@@ -359,7 +385,7 @@ class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
                 )
 
 
-def create(weights: str, *, device: str = "auto", half: bool = False) -> Reranker:
+def create(weights: str, *, device: str = "auto", half: bool = False, compile: bool = False) -> Reranker:
     """Create the preset.
 
     Parameters
@@ -370,10 +396,12 @@ def create(weights: str, *, device: str = "auto", half: bool = False) -> Reranke
         PyTorch device; ``"auto"`` takes a GPU if there is one.
     half : bool
         Use 16-bit floats.
+    compile : bool
+        Compile the network; see :mod:`anybatch.presets.compiling`.
 
     Returns
     -------
     Reranker
         Model, not loaded.
     """
-    return Reranker(weights, device=device, half=half)
+    return Reranker(weights, device=device, half=half, compile=compile)

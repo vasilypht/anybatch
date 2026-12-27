@@ -49,6 +49,22 @@ shows which one it is when it starts, on the line `prepare ahead` and in the log
 Everything else runs one batch after another, whatever the option: OCR, ONNX, your own models, and any
 model on the CPU. The option changes when a batch starts, not how it is computed.
 
+### Compiled networks
+
+`--compile` is for small text models on an NVIDIA GPU, in the presets `embeddings`, `rerank`, and `transformers`.
+Such models spend most of a batch starting operations from Python. The option compiles the network with
+`torch.compile` and records its operations into CUDA graphs, which start all of them at once. **The gain has
+not been measured yet**, so compare both ways with [`anybatch bench`](#measure-first).
+
+- **The start takes longer**: the network is compiled once, and then a graph is recorded for each of up to 40
+  shapes. PyTorch keeps the compiled code in a temporary folder, so the next start is faster; set
+  `TORCHINDUCTOR_CACHE_DIR` to a folder that outlives the container to keep it there.
+- **Batches are padded to a few shapes**: 2, 4, 8, 16, or 32 texts of 16, 32, 64, 128, 160, 192, 224, or 256
+  tokens. Larger batches and longer texts run as without the option.
+- **Some requests are not compiled**: those with a prompt, for embedding models that leave the prompt out of the
+  average.
+- On a CPU the option works too, but needs a C++ compiler.
+
 ## Measure first
 
 `anybatch bench` loads a running server. Each client sends its next request when the previous one is

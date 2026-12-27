@@ -72,11 +72,12 @@ def weights(tmp_path_factory: pytest.TempPathFactory) -> str:
     return str(folder / "model")
 
 
-async def test_batch_matches_single_texts(weights: str) -> None:
+@pytest.mark.parametrize("compile", [False, True], ids=["as is", "compiled"])
+async def test_batch_matches_single_texts(weights: str, compile: bool) -> None:
     generator = np.random.default_rng(0)
     texts = [" ".join(generator.choice(WORDS, int(size))) for size in generator.integers(1, 55, 60)] + ["", "unknown"]
     prompts = [("query", "long", None)[index % 3] for index in range(len(texts))]
-    async with Engine(create(weights, device="cpu")) as engine:
+    async with Engine(create(weights, device="cpu", compile=compile)) as engine:
         results = await asyncio.gather(
             *(engine.infer(text, {"prompt_name": name}) for text, name in zip(texts, prompts, strict=True))
         )
