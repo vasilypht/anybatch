@@ -247,6 +247,14 @@ export OTEL_TRACES_SAMPLER=parentbased_traceidratio OTEL_TRACES_SAMPLER_ARG=0.01
   work on its inputs.
 - Spans have no inputs, results, or keys, and only the type of an exception.
 
+## Telemetry of ONNX Runtime
+
+ONNX Runtime 1.32 [sends telemetry](https://github.com/microsoft/onnxruntime/blob/main/docs/Privacy.md) to
+Microsoft by default. anybatch turns it off: it sets `ORT_DISABLE_TELEMETRY=1` when it is imported, unless
+the variable is already set. `ORT_DISABLE_TELEMETRY=0` turns the telemetry on again.
+
+In a script of your own, import `anybatch` before `onnxruntime`, which reads the variable only once.
+
 ## Starting and stopping
 
 The port opens only after the model has loaded, so `GET /health` works as a readiness check: no
