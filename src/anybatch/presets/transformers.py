@@ -36,6 +36,7 @@ from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
 from anybatch.presets.compiling import CompiledNetwork
 from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device
+from anybatch.presets.packing import MAX_COMPILED_TOKENS, MAX_PACKED_TEXTS, PackedNetwork, PacksTexts, can_pack
 from anybatch.presets.texts import (
     SHORT_CHARACTERS,
     check_length,
@@ -105,7 +106,8 @@ class _Tokens:
     offsets : list[tuple[int, int]]
         Where each token starts and ends in the text.
     group : int
-        Texts of one group may share a batch; see :func:`length_group`.
+        Texts of one group may share a batch; see :func:`length_group`. The
+        same for all if batches are packed.
     """
 
     fields: Mapping[str, list[int]]
@@ -157,6 +159,8 @@ class _Encoder:
         Compile the network; see :mod:`anybatch.presets.compiling`.
     ahead : bool
         Start a batch without waiting for the one before.
+    packing : bool
+        Leave out the padding of batches, if the network can do it.
 
     Attributes
     ----------
@@ -178,6 +182,7 @@ class _Encoder:
         half: bool,
         compile: bool,
         ahead: bool,
+        packing: bool,
     ) -> None:
         # Typed as a function that only takes the model itself, because of a decorator.
         module = cast(torch.nn.Module, network.eval())
@@ -185,6 +190,7 @@ class _Encoder:
         self.network: PreTrainedModel = network
         self.tokenizer: PreTrainedTokenizerBase = tokenizer
         self.lock: threading.Lock = threading.Lock()
+        self.packed: PackedNetwork | None = None
         self._device: torch.device = device
         self._ahead: bool = ahead
         self._limit: int | None = _token_limit(network, tokenizer)
@@ -198,6 +204,9 @@ class _Encoder:
         if compile:
             self._compiled = CompiledNetwork(self._score, tokenizer, device, self._limit)
             self._compiled.warm_up(self.tokenize("warm-up", truncate=True).fields)
+        if packing:
+            sample = self.tokenize("warm-up", truncate=True).fields
+            self.packed = PackedNetwork.create(network, tokenizer, device, sample=sample, compute=self._score)
 
     def is_quick(self, text: str) -> bool:
         """Tell whether a text is tokenized faster than another thread could start on it.
@@ -251,8 +260,7 @@ class _Encoder:
         assert self._backend is not None, "callers check it"
         encoding = self._backend.encode(text)
         fields = read_fields(encoding, self._names)
-        group = length_group(len(encoding), self._shortest_group)
-        return _Tokens(fields, encoding.special_tokens_mask, encoding.offsets, group)
+        return _Tokens(fields, encoding.special_tokens_mask, encoding.offsets, self._group(len(encoding)))
 
     def _call_tokenizer(self, text: str, *, truncate: bool) -> _Tokens:
         """Split a text into tokens the way the pipelines of transformers do.
@@ -282,7 +290,22 @@ class _Encoder:
         fields = cast(dict[str, list[int]], dict(encoded))
         special = fields.pop("special_tokens_mask")
         offsets = cast(list[tuple[int, int]], cast(object, fields.pop("offset_mapping")))
-        return _Tokens(fields, special, offsets, length_group(len(special), self._shortest_group))
+        return _Tokens(fields, special, offsets, self._group(len(special)))
+
+    def _group(self, count: int) -> int:
+        """Choose the group of a text.
+
+        Parameters
+        ----------
+        count : int
+            Its tokens.
+
+        Returns
+        -------
+        int
+            The group; see :class:`_Tokens`.
+        """
+        return length_group(count, self._shortest_group) if self.packed is None else 0
 
     def run(self, texts: Sequence[_Tokens]) -> torch.Tensor:
         """Run the network on a batch.
@@ -290,17 +313,24 @@ class _Encoder:
         Parameters
         ----------
         texts : Sequence[_Tokens]
-            Texts; shorter ones are padded.
+            Texts, of any length if batches are packed.
 
         Returns
         -------
         torch.Tensor
             Logits as 32-bit floats, on the device; a GPU may still be
-            computing them.
+            computing them. Those of tokens are padded to the longest text or
+            further.
         """
         fields = [text.fields for text in texts]
         with torch.inference_mode():
-            logits = self._compiled.run(fields, ahead=self._ahead) if self._compiled is not None else None
+            logits = None
+            if self._compiled is not None:
+                max_tokens = None if self.packed is None else MAX_COMPILED_TOKENS
+                logits = self._compiled.run(fields, ahead=self._ahead, max_tokens=max_tokens)
+            # One text has no padding, and preparing a row takes time.
+            if logits is None and self.packed is not None and len(texts) > 1:
+                logits = self.packed.run(fields, self._score, ahead=self._ahead)
             if logits is None:
                 logits = self._score(pad(self.tokenizer, fields, self._device, ahead=self._ahead))
             return logits.float()
@@ -356,6 +386,7 @@ class TextClassifier(PreparesOnGpu, Model[str, TextClassifyParams]):
             half=self._half,
             compile=self._compile,
             ahead=self._ahead,
+            packing=isinstance(self, PacksTexts),
         )
         config = network.config
         self._names: list[str] = [str(config.id2label[index]) for index in range(config.num_labels)]
@@ -381,6 +412,21 @@ class TextClassifier(PreparesOnGpu, Model[str, TextClassifyParams]):
         Iterable[Logits] | Deferred[Logits]
             Score of every class for each text: probabilities, unless the
             model was trained for regression.
+        """
+        return self._classify_batch(texts)
+
+    def _classify_batch(self, texts: list[_Tokens]) -> Iterable[Logits] | Deferred[Logits]:
+        """Do the work of :meth:`forward`, for a batch of any limits.
+
+        Parameters
+        ----------
+        texts : list[_Tokens]
+            The texts.
+
+        Returns
+        -------
+        Iterable[Logits] | Deferred[Logits]
+            As from :meth:`forward`.
         """
 
         def finish(logits: torch.Tensor) -> Iterable[Logits]:
@@ -446,7 +492,13 @@ class EntityRecognizer(PreparesOnGpu, Model[str, NerParams]):
         network = AutoModelForTokenClassification.from_pretrained(self._weights)
         tokenizer = _load_tokenizer(self._weights)
         self._encoder: _Encoder = _Encoder(
-            network, tokenizer, self._device, half=self._half, compile=self._compile, ahead=self._ahead
+            network,
+            tokenizer,
+            self._device,
+            half=self._half,
+            compile=self._compile,
+            ahead=self._ahead,
+            packing=isinstance(self, PacksTexts),
         )
         names = [str(network.config.id2label[index]) for index in range(network.config.num_labels)]
         # As the pipeline reads them: whether the label always starts an entity, what
@@ -475,6 +527,21 @@ class EntityRecognizer(PreparesOnGpu, Model[str, NerParams]):
         -------
         Iterable[Logits] | Deferred[Logits]
             Logits by token and label for each text, without padding.
+        """
+        return self._label_batch(texts)
+
+    def _label_batch(self, texts: list[_Tokens]) -> Iterable[Logits] | Deferred[Logits]:
+        """Do the work of :meth:`forward`, for a batch of any limits.
+
+        Parameters
+        ----------
+        texts : list[_Tokens]
+            The texts.
+
+        Returns
+        -------
+        Iterable[Logits] | Deferred[Logits]
+            As from :meth:`forward`.
         """
 
         def finish(logits: torch.Tensor) -> Iterable[Logits]:
@@ -626,8 +693,66 @@ class EntityRecognizer(PreparesOnGpu, Model[str, NerParams]):
         ]
 
 
+class PackedTextClassifier(PacksTexts, TextClassifier):
+    """Classifies batches without padding; see :mod:`anybatch.presets.packing`.
+
+    A class of its own because the limits of a batch belong to the class. If
+    the network turns out not to support it, batches are padded.
+    """
+
+    @override
+    def load(self) -> None:
+        """Load the weights, and try a batch without padding."""
+        super().load()
+        self._packed = self._encoder.packed
+
+    @batched(max_batch_size=MAX_PACKED_TEXTS, max_wait_ms=0, key=_batch_key)
+    @override
+    def forward(self, texts: list[_Tokens]) -> Iterable[Logits] | Deferred[Logits]:
+        """Score the classes for a batch.
+
+        Parameters
+        ----------
+        texts : list[_Tokens]
+            Texts of any length.
+
+        Returns
+        -------
+        Iterable[Logits] | Deferred[Logits]
+            As from :class:`TextClassifier`.
+        """
+        return self._classify_batch(texts)
+
+
+class PackedEntityRecognizer(PacksTexts, EntityRecognizer):
+    """Labels batches without padding; see :class:`PackedTextClassifier`."""
+
+    @override
+    def load(self) -> None:
+        """Load the weights, and try a batch without padding."""
+        super().load()
+        self._packed = self._encoder.packed
+
+    @batched(max_batch_size=MAX_PACKED_TEXTS, max_wait_ms=0, key=_batch_key)
+    @override
+    def forward(self, texts: list[_Tokens]) -> Iterable[Logits] | Deferred[Logits]:
+        """Score the labels of every token in a batch.
+
+        Parameters
+        ----------
+        texts : list[_Tokens]
+            Texts of any length.
+
+        Returns
+        -------
+        Iterable[Logits] | Deferred[Logits]
+            As from :class:`EntityRecognizer`.
+        """
+        return self._label_batch(texts)
+
+
 def create(
-    weights: str, *, device: str = "auto", half: bool = False, compile: bool = False
+    weights: str, *, device: str = "auto", half: bool = False, compile: bool = False, packing: bool = True
 ) -> TextClassifier | EntityRecognizer:
     """Create the preset.
 
@@ -641,6 +766,9 @@ def create(
         Use 16-bit floats.
     compile : bool
         Compile the network; see :mod:`anybatch.presets.compiling`.
+    packing : bool
+        Leave out the padding of batches where possible, on an NVIDIA GPU with
+        `half`; see :mod:`anybatch.presets.packing`.
 
     Returns
     -------
@@ -656,11 +784,14 @@ def create(
         config = AutoConfig.from_pretrained(weights)
     except (OSError, ValueError) as exc:
         raise PresetError(f"Cannot read the configuration of {weights}: {exc}") from exc
+    is_packed = packing and can_pack(resolve_device(device), half=half)
     architecture = next(iter(config.architectures or ()), "unknown")
     if architecture.endswith("ForSequenceClassification"):
-        return TextClassifier(weights, device=device, half=half, compile=compile)
+        classifier = PackedTextClassifier if is_packed else TextClassifier
+        return classifier(weights, device=device, half=half, compile=compile)
     if architecture.endswith("ForTokenClassification"):
-        return EntityRecognizer(weights, device=device, half=half, compile=compile)
+        recognizer = PackedEntityRecognizer if is_packed else EntityRecognizer
+        return recognizer(weights, device=device, half=half, compile=compile)
     raise PresetError(
         f"{weights} is neither a text classifier nor a model for entities, but {architecture}. "
         + "For text embeddings, use the preset 'embeddings'."

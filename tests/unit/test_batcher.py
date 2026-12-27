@@ -46,10 +46,17 @@ async def running(
     key: Callable[[str], Hashable] | None = None,
     slot: ModelSlot | None = None,
     name: str = "stage",
+    max_tokens: int | None = None,
     on_batch: Callable[[BatchReport], None] | None = None,
 ) -> AsyncGenerator[Batcher[str, str], None]:
     batcher = Batcher(
-        name, stage, config=BatchConfig(size, wait_ms), key=key, slot=slot or ModelSlot(), on_batch=on_batch
+        name,
+        stage,
+        config=BatchConfig(size, wait_ms),
+        key=key,
+        slot=slot or ModelSlot(),
+        max_tokens=max_tokens,
+        on_batch=on_batch,
     )
     batcher.start()
     try:
@@ -69,6 +76,34 @@ async def test_full_batch_starts_without_waiting() -> None:
     assert results == [["A"], ["B"]]
     assert stage.batches == [["a", "b"]]
     assert stage.started_at == [0.0]
+
+
+async def test_batch_is_limited_by_tokens() -> None:
+    stage = FakeStage()
+    async with running(stage, size=4, wait_ms=0, max_tokens=5) as batcher:
+        # An item over the limit runs alone, and "e" does not pass the longer "dddd".
+        items = ["aa", "bbb", "cccccccc", "f", "dddd", "gg", "e"]
+        assert await batcher.map(items, request()) == [item.upper() for item in items]
+    assert stage.batches == [["aa", "bbb"], ["cccccccc"], ["f", "dddd"], ["gg", "e"]]
+
+
+async def test_batch_full_of_tokens_starts_without_waiting() -> None:
+    stage = FakeStage()
+    async with running(stage, size=4, wait_ms=10, max_tokens=5) as batcher:
+        assert await batcher.map(["aa", "bbb", "c"], request()) == ["AA", "BBB", "C"]
+    assert stage.batches == [["aa", "bbb"], ["c"]]
+    assert stage.started_at == pytest.approx([0.0, 0.010])
+
+
+async def test_cancelled_items_do_not_count_as_tokens() -> None:
+    stage = FakeStage()
+    async with running(stage, size=4, wait_ms=10, max_tokens=5) as batcher:
+        cancelled = asyncio.create_task(batcher.map(["aaaa"], request("cancelled")))
+        await asyncio.sleep(0.001)
+        _ = cancelled.cancel()
+        _ = await asyncio.gather(cancelled, return_exceptions=True)
+        assert await batcher.map(["bbbb"], request()) == ["BBBB"]
+    assert stage.started_at == pytest.approx([0.011])
 
 
 async def test_partial_batch_starts_after_max_wait() -> None:

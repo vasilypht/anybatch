@@ -29,7 +29,8 @@ stage. One thread runs the batches of all stages, one at a time.
   company, unless the batch fills up earlier.
 - **Only items with the same key share a batch.** The presets for YOLO and EasyOCR group images by
   their shape after resizing, because one tensor holds images of one shape. The ONNX
-  preset does the same for arrays. The other presets batch any inputs together.
+  preset does the same for arrays. Texts are grouped by length, unless they are batched
+  [without padding](#batches-without-padding). The other presets batch any inputs together.
 - **Requests take turns inside a batch.** A document with 500 lines does not hold back a receipt with 5.
 - **Overdue items go first,** before full batches with another key, so rare image sizes are not
   starved.
@@ -73,12 +74,47 @@ been measured, but they keep the GPU busy anyway.
   network is compiled once, and then a graph is recorded for each of up to 40 shapes. PyTorch keeps the compiled
   code in a temporary folder; set `TORCHINDUCTOR_CACHE_DIR` to a folder that outlives the container to keep it.
 - **Batches are padded to a few shapes**: 2, 4, 8, 16, or 32 texts of 16, 32, 64, 128, 160, 192, 224, or 256
-  tokens. Larger batches and longer texts run as without the option.
+  tokens. Larger batches and longer texts run as without the option. With `--half` on an NVIDIA GPU so do all
+  batches over 1024 tokens, because they are faster [without padding](#batches-without-padding).
 - **Some requests are not compiled**: those with a prompt, for embedding models that leave the prompt out of the
   average.
 - **It needs recent libraries**, tested with PyTorch from 2.9 on, transformers 5.27, and sentence-transformers 6.3.
   With older ones the server may refuse to start and say that the model cannot be compiled.
 - On a CPU the option works too, but needs a C++ compiler.
+
+### Batches without padding
+
+A usual batch of texts is a rectangle: short texts are padded to the longest one, so only texts of similar length
+share a batch. On an NVIDIA GPU with `--half`, `embeddings`, `rerank`, and `transformers` put all texts into one row
+instead, and each text pays attention only to itself. Texts of any length then share a batch of up to 4096 tokens and
+128 texts. It is on by default, and `--no-packing` turns it off.
+
+Requests per second with `--no-packing` and without it, on an RTX 5060 Ti with `--half`, for a mix of short and long
+texts, most of them short; for the rerankers, up to 10 of them in a request:
+
+| Model | 1 client | 8 clients | 64 clients, 32 for large models |
+|---|---:|---:|---:|
+| `ms-marco-MiniLM-L6-v2` | 127 → 381 (3.0x) | 458 → 911 (2.0x) | 675 → 908 (1.3x) |
+| `bge-reranker-v2-m3` | 34 → 63 (1.8x) | 57 → 71 (1.2x) | 58 → 68 (1.2x) |
+| `Qwen3-Reranker-0.6B` | 14 → 21 (1.5x) | 17 → 19 (1.2x) | 16 → 19 (1.2x) |
+| `Qwen3-Embedding-0.6B` | 86 → 86 (1.0x) | 212 → 252 (1.2x) | 318 → 400 (1.3x) |
+| DistilBERT classifier | 553 → 554 (1.0x) | 1260 → 1451 (1.2x) | 1937 → 2499 (1.3x) |
+| `multilingual-e5-small` | 358 → 361 (1.0x) | 1140 → 941 (0.8x) | 2035 → 2681 (1.3x) |
+
+`multilingual-e5-small` lost 17% with 8 clients, although its network took no longer for the same batches. Up to
+about 32 clients it is fastest with `--compile --no-packing`: about 1.6 times as fast with 8 clients and 1.2 times
+with 32. Compare the options for your own small model with [`anybatch bench`](#measure-first).
+
+A single text is computed the usual way: it has no padding, and small models were 16% to 19% slower with a row of one
+text. Labels were the same as in padded batches; scores differed by up to 0.05 for `Qwen3-Reranker-0.6B` and 0.008
+for the others, and the numbers of a vector by up to 0.0008.
+
+- **Nothing to install**: the attention for it, Flash Attention, is a part of recent versions of PyTorch; it was
+  measured with 2.16. With older ones batches are padded.
+- **Architectures**: BERT, RoBERTa, XLM-RoBERTa, DistilBERT, and Qwen3. For others the server logs
+  `packing_unavailable` at the start and pads batches.
+- **With `--compile`** batches of up to 1024 tokens, padding included, run compiled, and larger ones in a row.
+- `--max-batch-size` still limits the number of texts, 128 by default here. The limit of tokens is fixed.
 
 ### CUDA graphs of YOLO
 

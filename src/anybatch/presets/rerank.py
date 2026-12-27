@@ -18,6 +18,7 @@ from typing import ClassVar, cast, override
 import torch
 from pydantic import BaseModel, ConfigDict, Field
 from sentence_transformers import CrossEncoder
+from sentence_transformers.base.modules import Transformer
 from tokenizers import Tokenizer
 from transformers import PreTrainedTokenizerBase
 from transformers.utils.logging import disable_progress_bar
@@ -27,6 +28,7 @@ from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.compiling import CompiledNetwork
 from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device
+from anybatch.presets.packing import MAX_COMPILED_TOKENS, MAX_PACKED_TEXTS, PackedNetwork, PacksTexts, can_pack
 from anybatch.presets.texts import copy_backend, length_group, pad, read_fields, samples
 
 
@@ -82,9 +84,13 @@ class _Pair:
     fields : Mapping[str, list[int]]
         ``input_ids``, ``attention_mask``, and whatever else the tokenizer
         returns for each token.
+    group : int
+        Pairs of one group may share a batch; see :func:`length_group`. The
+        same for all if batches are packed.
     """
 
     fields: Mapping[str, list[int]]
+    group: int
 
     def __len__(self) -> int:
         """Count the tokens.
@@ -110,7 +116,7 @@ def _batch_key(pair: _Pair) -> int:
     int
         Group of its length.
     """
-    return length_group(len(pair))
+    return pair.group
 
 
 class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
@@ -138,6 +144,7 @@ class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
         # Tokenizers keep the truncation setting inside, so two threads must
         # not use one with different settings.
         self._lock: threading.Lock = threading.Lock()
+        self._packed: PackedNetwork | None = None
 
     @override
     def load(self) -> None:
@@ -194,9 +201,30 @@ class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
         Iterable[float] | Deferred[float]
             One score for each pair, higher for a more relevant document.
         """
+        return self._score_batch(pairs)
+
+    def _score_batch(self, pairs: list[_Pair]) -> Iterable[float] | Deferred[float]:
+        """Score a batch in the way that is fastest for it.
+
+        Parameters
+        ----------
+        pairs : list[_Pair]
+            As in :meth:`forward`; of any length if batches are packed.
+
+        Returns
+        -------
+        Iterable[float] | Deferred[float]
+            One score for each pair.
+        """
         fields = [pair.fields for pair in pairs]
         with torch.inference_mode():
-            scores = self._compiled.run(fields, ahead=self._ahead) if self._compiled is not None else None
+            scores = None
+            if self._compiled is not None:
+                max_tokens = None if self._packed is None else MAX_COMPILED_TOKENS
+                scores = self._compiled.run(fields, ahead=self._ahead, max_tokens=max_tokens)
+            # One pair has no padding, and preparing a row takes time.
+            if scores is None and self._packed is not None and len(pairs) > 1:
+                scores = self._packed.run(fields, self._score, ahead=self._ahead)
             if scores is None:
                 scores = self._score(pad(self._tokenizer, fields, self._device, ahead=self._ahead))
             # In 16 bits the sigmoid would make close scores equal.
@@ -323,7 +351,7 @@ class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
         columns = {name: value for name, value in features.items() if isinstance(value, torch.Tensor)}
         # The padding is dropped: a batch mixes documents of several requests.
         return [
-            _Pair({name: cast(list[int], value[row][mask].tolist()) for name, value in columns.items()})
+            self._pair({name: cast(list[int], value[row][mask].tolist()) for name, value in columns.items()})
             for row, mask in enumerate(kept)
         ]
 
@@ -347,7 +375,22 @@ class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
         """
         assert self._backend is not None, "callers check it"
         encodings = self._backend.encode_batch([(query, document) for document in documents])
-        return [_Pair(read_fields(encoding, self._names)) for encoding in encodings]
+        return [self._pair(read_fields(encoding, self._names)) for encoding in encodings]
+
+    def _pair(self, fields: Mapping[str, list[int]]) -> _Pair:
+        """Put a pair into its group.
+
+        Parameters
+        ----------
+        fields : Mapping[str, list[int]]
+            What the tokenizer returned.
+
+        Returns
+        -------
+        _Pair
+            The pair.
+        """
+        return _Pair(fields, length_group(len(fields["input_ids"])) if self._packed is None else 0)
 
     def _copy_backend(self) -> Tokenizer | None:
         """Copy the tokenizer written in Rust, if it alone gives the right tokens.
@@ -385,7 +428,45 @@ class Reranker(PreparesOnGpu, Model[RerankInput, RerankParams]):
                 )
 
 
-def create(weights: str, *, device: str = "auto", half: bool = False, compile: bool = False) -> Reranker:
+class PackedReranker(PacksTexts, Reranker):
+    """Scores batches without padding; see :mod:`anybatch.presets.packing`.
+
+    A class of its own because the limits of a batch belong to the class. If
+    the network turns out not to support it, batches are padded.
+    """
+
+    @override
+    def load(self) -> None:
+        """Load the weights, and try a batch without padding."""
+        super().load()
+        warm_up = RerankInput(query="warm-up", documents=["short"])
+        (pair,) = self._tokenize(warm_up, self._default_prompt, truncate=True)
+        network = cast(Transformer, self._network[0]).auto_model
+        self._packed = PackedNetwork.create(
+            network, self._tokenizer, self._device, sample=pair.fields, compute=self._score
+        )
+
+    @batched(max_batch_size=MAX_PACKED_TEXTS, max_wait_ms=0, key=_batch_key)
+    @override
+    def forward(self, pairs: list[_Pair]) -> Iterable[float] | Deferred[float]:
+        """Score a batch.
+
+        Parameters
+        ----------
+        pairs : list[_Pair]
+            Pairs of any length.
+
+        Returns
+        -------
+        Iterable[float] | Deferred[float]
+            One score for each pair, higher for a more relevant document.
+        """
+        return self._score_batch(pairs)
+
+
+def create(
+    weights: str, *, device: str = "auto", half: bool = False, compile: bool = False, packing: bool = True
+) -> Reranker:
     """Create the preset.
 
     Parameters
@@ -398,10 +479,14 @@ def create(weights: str, *, device: str = "auto", half: bool = False, compile: b
         Use 16-bit floats.
     compile : bool
         Compile the network; see :mod:`anybatch.presets.compiling`.
+    packing : bool
+        Leave out the padding of batches where possible, on an NVIDIA GPU with
+        `half`; see :mod:`anybatch.presets.packing`.
 
     Returns
     -------
     Reranker
         Model, not loaded.
     """
-    return Reranker(weights, device=device, half=half, compile=compile)
+    preset = PackedReranker if packing and can_pack(resolve_device(device), half=half) else Reranker
+    return preset(weights, device=device, half=half, compile=compile)
