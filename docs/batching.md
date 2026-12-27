@@ -23,10 +23,8 @@ stage. One thread runs the batches of all stages, one at a time.
   batch runs, so batches grow with the load by themselves.
 - **On a GPU the next batch starts while the current one is computed.** One thread prepares it and
   queues it on the GPU, another waits for the results. It starts early only if it is full or at least as
-  large as the running batch; otherwise it goes on collecting items until the GPU is free. This works for
-  YOLO and timm in PyTorch; `yolo11n.pt` with `--half` and 64 clients answered 14% to 20% more requests on
-  an RTX 5060 Ti. Text models gained at most 6% and lost as much with few clients, so they run one batch
-  after another, as do OCR, ONNX, your own models, and everything on the CPU.
+  large as the running batch; otherwise it goes on collecting items until the GPU is free. See
+  [Preparing batches ahead](#preparing-batches-ahead).
 - **`max_wait_ms` matters only while the model is idle.** The first item then waits this long for
   company, unless the batch fills up earlier.
 - **Only items with the same key share a batch.** The presets for YOLO and EasyOCR group images by
@@ -37,6 +35,19 @@ stage. One thread runs the batches of all stages, one at a time.
   starved.
 - **A failed batch is split in halves** until the item at fault is found. Its neighbors get their
   results. A batch that ran out of memory gets through in smaller parts the same way.
+
+### Preparing batches ahead
+
+`--no-prepare-ahead` turns it off, `--prepare-ahead` turns it on where it is off by default. The server
+shows which one it is when it starts, on the line `prepare ahead` and in the log event `model_loaded`.
+
+| Preset, in PyTorch on an NVIDIA GPU | Default | Why |
+|---|---|---|
+| `yolo`, `timm` | on | `yolo11n.pt` with `--half` and 64 clients answered 14% to 20% more requests on an RTX 5060 Ti, and no fewer with one client. `timm` was not measured |
+| `embeddings`, `rerank`, `transformers` | off | From 6% fewer to 6% more. A MiniLM reranker gained 3% to 6% with 64 clients, so try it under a heavy load |
+
+Everything else runs one batch after another, whatever the option: OCR, ONNX, your own models, and any
+model on the CPU. The option changes when a batch starts, not how it is computed.
 
 ## Measure first
 

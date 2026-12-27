@@ -22,7 +22,19 @@ import inspect
 import re
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from types import get_original_bases
-from typing import Any, ClassVar, ForwardRef, Generic, Protocol, Self, cast, get_args, get_origin, overload
+from typing import (
+    Any,
+    ClassVar,
+    ForwardRef,
+    Generic,
+    Protocol,
+    Self,
+    cast,
+    get_args,
+    get_origin,
+    overload,
+    runtime_checkable,
+)
 
 import structlog
 from pydantic import BaseModel, ConfigDict
@@ -100,6 +112,29 @@ class ModelRuntime(Protocol):
         -------
         T
             Its result.
+        """
+        ...
+
+
+@runtime_checkable
+class PreparesAhead(Protocol):
+    """A model that can start a batch while a device still computes another one.
+
+    Not part of the public API yet; see :class:`Deferred`.
+    """
+
+    def set_prepare_ahead(self, wanted: bool | None) -> bool:
+        """Turn it on or off; called before ``load``.
+
+        Parameters
+        ----------
+        wanted : bool | None
+            What the operator chose; ``None`` leaves it to the model.
+
+        Returns
+        -------
+        bool
+            Whether it is on. It stays off on a device that cannot do it.
         """
         ...
 

@@ -10,7 +10,7 @@ in it.
 """
 
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast, override
 
@@ -31,10 +31,10 @@ from transformers import (
 from transformers.pipelines.token_classification import AggregationStrategy
 from transformers.utils.logging import disable_progress_bar
 
-from anybatch.model import Model, Params, batched
+from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
-from anybatch.presets.devices import resolve_device
+from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device
 from anybatch.presets.texts import (
     SHORT_CHARACTERS,
     check_length,
@@ -152,6 +152,8 @@ class _Encoder:
         Where to run the network.
     half : bool
         Use 16-bit floats.
+    ahead : bool
+        Start a batch without waiting for the one before.
 
     Attributes
     ----------
@@ -165,7 +167,13 @@ class _Encoder:
     """
 
     def __init__(
-        self, network: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, device: torch.device, *, half: bool
+        self,
+        network: PreTrainedModel,
+        tokenizer: PreTrainedTokenizerBase,
+        device: torch.device,
+        *,
+        half: bool,
+        ahead: bool,
     ) -> None:
         # Typed as a function that only takes the model itself, because of a decorator.
         module = cast(torch.nn.Module, network.eval())
@@ -174,6 +182,7 @@ class _Encoder:
         self.tokenizer: PreTrainedTokenizerBase = tokenizer
         self.lock: threading.Lock = threading.Lock()
         self._device: torch.device = device
+        self._ahead: bool = ahead
         self._limit: int | None = _token_limit(network, tokenizer)
         self._shortest_group: int = _SHORT_WITH_HALF if half and device.type == "cuda" else 1
         self._names: list[str] = list(self._call_tokenizer("warm-up", truncate=False).fields)
@@ -278,14 +287,17 @@ class _Encoder:
         Returns
         -------
         torch.Tensor
-            Logits as 32-bit floats, on the CPU.
+            Logits as 32-bit floats, on the device; a GPU may still be
+            computing them.
         """
         with torch.inference_mode():
-            outputs = self.network(**pad(self.tokenizer, [text.fields for text in texts], self._device))
-            return outputs.logits.float().cpu()
+            outputs = self.network(
+                **pad(self.tokenizer, [text.fields for text in texts], self._device, ahead=self._ahead)
+            )
+            return outputs.logits.float()
 
 
-class TextClassifier(Model[str, TextClassifyParams]):
+class TextClassifier(PreparesOnGpu, Model[str, TextClassifyParams]):
     """Classifies texts.
 
     Parameters
@@ -310,7 +322,9 @@ class TextClassifier(Model[str, TextClassifyParams]):
         """Load the weights and classify two texts."""
         disable_progress_bar()
         network = AutoModelForSequenceClassification.from_pretrained(self._weights)
-        self._encoder: _Encoder = _Encoder(network, _load_tokenizer(self._weights), self._device, half=self._half)
+        self._encoder: _Encoder = _Encoder(
+            network, _load_tokenizer(self._weights), self._device, half=self._half, ahead=self._ahead
+        )
         config = network.config
         self._names: list[str] = [str(config.id2label[index]) for index in range(config.num_labels)]
         # The choice that the pipeline of transformers makes.
@@ -322,7 +336,7 @@ class TextClassifier(Model[str, TextClassifyParams]):
         _ = self.forward.direct([self._encoder.tokenize(text, truncate=True) for text in ("warm-up", "a longer one")])
 
     @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
-    def forward(self, texts: list[_Tokens]) -> list[Logits]:
+    def forward(self, texts: list[_Tokens]) -> Iterable[Logits] | Deferred[Logits]:
         """Score the classes for a batch.
 
         Parameters
@@ -332,16 +346,19 @@ class TextClassifier(Model[str, TextClassifyParams]):
 
         Returns
         -------
-        list[Logits]
+        Iterable[Logits] | Deferred[Logits]
             Score of every class for each text: probabilities, unless the
             model was trained for regression.
         """
-        logits = self._encoder.run(texts)
-        if self._activation == "softmax":
-            logits = logits.softmax(-1)
-        elif self._activation == "sigmoid":
-            logits = logits.sigmoid()
-        return list(logits.numpy())
+
+        def finish(logits: torch.Tensor) -> Iterable[Logits]:
+            if self._activation == "softmax":
+                logits = logits.softmax(-1)
+            elif self._activation == "sigmoid":
+                logits = logits.sigmoid()
+            return logits.numpy()
+
+        return finish_later((self._encoder.run(texts),), finish, ahead=self._ahead)
 
     @override
     async def run(self, item: str, params: TextClassifyParams) -> dict[str, object]:
@@ -367,7 +384,7 @@ class TextClassifier(Model[str, TextClassifyParams]):
         return describe_classes(await self.forward(tokens), self._names, params)
 
 
-class EntityRecognizer(Model[str, NerParams]):
+class EntityRecognizer(PreparesOnGpu, Model[str, NerParams]):
     """Finds names, places, and other entities in texts.
 
     Parameters
@@ -393,7 +410,7 @@ class EntityRecognizer(Model[str, NerParams]):
         disable_progress_bar()
         network = AutoModelForTokenClassification.from_pretrained(self._weights)
         tokenizer = _load_tokenizer(self._weights)
-        self._encoder: _Encoder = _Encoder(network, tokenizer, self._device, half=self._half)
+        self._encoder: _Encoder = _Encoder(network, tokenizer, self._device, half=self._half, ahead=self._ahead)
         names = [str(network.config.id2label[index]) for index in range(network.config.num_labels)]
         # As the pipeline reads them: whether the label always starts an entity, what
         # neighbors must share to be joined, and the name in the response. Only "B-"
@@ -409,7 +426,7 @@ class EntityRecognizer(Model[str, NerParams]):
         _ = self.forward.direct([self._encoder.tokenize(text, truncate=True) for text in ("warm-up", "a longer one")])
 
     @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
-    def forward(self, texts: list[_Tokens]) -> list[Logits]:
+    def forward(self, texts: list[_Tokens]) -> Iterable[Logits] | Deferred[Logits]:
         """Score the labels of every token in a batch.
 
         Parameters
@@ -419,13 +436,17 @@ class EntityRecognizer(Model[str, NerParams]):
 
         Returns
         -------
-        list[Logits]
+        Iterable[Logits] | Deferred[Logits]
             Logits by token and label for each text, without padding.
         """
-        logits = self._encoder.run(texts).numpy()
-        if self._encoder.tokenizer.padding_side == "left":
-            return [scores[-len(text) :] for scores, text in zip(logits, texts, strict=True)]
-        return [scores[: len(text)] for scores, text in zip(logits, texts, strict=True)]
+
+        def finish(logits: torch.Tensor) -> Iterable[Logits]:
+            pairs = zip(logits.numpy(), texts, strict=True)
+            if self._encoder.tokenizer.padding_side == "left":
+                return [scores[-len(text) :] for scores, text in pairs]
+            return [scores[: len(text)] for scores, text in pairs]
+
+        return finish_later((self._encoder.run(texts),), finish, ahead=self._ahead)
 
     @override
     async def run(self, item: str, params: NerParams) -> dict[str, object]:

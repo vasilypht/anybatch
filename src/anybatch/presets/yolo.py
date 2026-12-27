@@ -46,7 +46,7 @@ from anybatch.inputs import Image
 from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
-from anybatch.presets.devices import finish_later, new_buffer, resolve_device, upload, upload_batch
+from anybatch.presets.devices import PreparesOnGpu, finish_later, new_buffer, resolve_device, upload, upload_batch
 
 if TYPE_CHECKING:
     # onnxruntime is not among the packages of this preset.
@@ -261,7 +261,7 @@ class _OnnxNetwork:
         return self.exported_size
 
 
-class _Yolo[P: DetectParams](Model[Image, P]):
+class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
     """What detection and segmentation have in common.
 
     Parameters
@@ -279,6 +279,8 @@ class _Yolo[P: DetectParams](Model[Image, P]):
         Network to use instead of the weights. It has a device and a precision
         of its own; the others then refer to the code around it.
     """
+
+    ahead_by_default = True
 
     def __init__(
         self,
@@ -329,9 +331,9 @@ class _Yolo[P: DetectParams](Model[Image, P]):
             Candidates of each image.
         """
         with torch.inference_mode():
-            pixels = new_buffer((len(batch), *batch[0].pixels.shape), torch.uint8, self._device)
+            pixels = new_buffer((len(batch), *batch[0].pixels.shape), torch.uint8, ahead=self._ahead)
             _ = np.stack([item.pixels for item in batch], out=pixels.numpy())
-            pixels = upload(pixels, self._device).to(self._dtype) / 255
+            pixels = upload(pixels, self._device, ahead=self._ahead).to(self._dtype) / 255
             predictions, prototypes = _split_predictions(self._network(pixels))
             rows = self._arrange(predictions)
 
@@ -340,7 +342,7 @@ class _Yolo[P: DetectParams](Model[Image, P]):
                 found = boxes[boxes[:, 4] > np.float32(item.conf)]
                 yield _Raw(found, None if prototypes is None else prototypes[index])
 
-        return finish_later((rows,) if prototypes is None else (rows, prototypes.float()), finish)
+        return finish_later((rows,) if prototypes is None else (rows, prototypes.float()), finish, ahead=self._ahead)
 
     def _arrange(self, predictions: torch.Tensor) -> torch.Tensor:
         """Give the output of any network the columns of :attr:`_Raw.candidates`.
@@ -556,7 +558,7 @@ class YoloSegmenter(_Yolo[SegmentParams]):
         return {"width": original[1], "height": original[0], "detections": detections}
 
 
-class YoloClassifier(Model[Image, ClassifyParams]):
+class YoloClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
     """Image classification.
 
     Parameters
@@ -574,6 +576,7 @@ class YoloClassifier(Model[Image, ClassifyParams]):
     """
 
     task = "classify"
+    ahead_by_default = True
 
     def __init__(
         self,
@@ -625,10 +628,10 @@ class YoloClassifier(Model[Image, ClassifyParams]):
             Probability of every class for each image.
         """
         with torch.inference_mode():
-            pixels = upload_batch(images, self._dtype, self._device)
+            pixels = upload_batch(images, self._dtype, self._device, ahead=self._ahead)
             output = self._network(pixels)
             probabilities = cast(torch.Tensor, output[0] if isinstance(output, tuple | list) else output)
-            return finish_later((probabilities.float(),), torch.Tensor.numpy)
+            return finish_later((probabilities.float(),), torch.Tensor.numpy, ahead=self._ahead)
 
     @override
     async def run(self, item: Image, params: ClassifyParams) -> dict[str, object]:

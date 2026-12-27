@@ -2,10 +2,12 @@
 
 PyTorch only queues the work of a GPU. An ordinary copy to or from it waits until
 the queue is empty, so the thread that makes the copy cannot queue the next batch
-meanwhile. The copies here wait only for what they need.
+meanwhile. With `ahead`, the copies here wait only for what they need. It
+is off where it brought nothing; see :class:`PreparesOnGpu`.
 """
 
 from collections.abc import Callable, Iterable, Sequence
+from typing import ClassVar
 
 import torch
 
@@ -40,7 +42,39 @@ def resolve_device(name: str) -> torch.device:
     return device
 
 
-def new_buffer(shape: tuple[int, ...], dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+class PreparesOnGpu:
+    """Base of the presets that can prepare the next batch while a GPU computes.
+
+    Attributes
+    ----------
+    ahead_by_default : ClassVar[bool]
+        Whether to do it when the operator does not say. On an RTX 5060 Ti it
+        gave 14% to 20% more requests per second for YOLO, but from 6% fewer to
+        6% more for texts: transformers waits for the GPU while a batch starts.
+    """
+
+    ahead_by_default: ClassVar[bool] = False
+    _device: torch.device
+    _ahead: bool = False
+
+    def set_prepare_ahead(self, wanted: bool | None) -> bool:
+        """Turn it on or off; see :class:`anybatch.model.PreparesAhead`.
+
+        Parameters
+        ----------
+        wanted : bool | None
+            What the operator chose, if anything.
+
+        Returns
+        -------
+        bool
+            Whether it is on.
+        """
+        self._ahead = self._device.type == "cuda" and (self.ahead_by_default if wanted is None else wanted)
+        return self._ahead
+
+
+def new_buffer(shape: tuple[int, ...], dtype: torch.dtype, *, ahead: bool) -> torch.Tensor:
     """Create a tensor on the CPU to fill and pass to :func:`upload`.
 
     Parameters
@@ -49,19 +83,19 @@ def new_buffer(shape: tuple[int, ...], dtype: torch.dtype, device: torch.device)
         Its shape.
     dtype : torch.dtype
         Type of its values.
-    device : torch.device
-        Where it will be copied. A GPU reads pinned memory without the CPU.
+    ahead : bool
+        Pin the memory, so that a GPU can read it without the CPU.
 
     Returns
     -------
     torch.Tensor
         The tensor, with arbitrary values.
     """
-    return torch.empty(shape, dtype=dtype, pin_memory=device.type == "cuda")
+    return torch.empty(shape, dtype=dtype, pin_memory=ahead)
 
 
-def upload(buffer: torch.Tensor, device: torch.device) -> torch.Tensor:
-    """Copy a buffer to the device without waiting for the work queued there.
+def upload(buffer: torch.Tensor, device: torch.device, *, ahead: bool) -> torch.Tensor:
+    """Copy a buffer to the device.
 
     Parameters
     ----------
@@ -70,16 +104,20 @@ def upload(buffer: torch.Tensor, device: torch.device) -> torch.Tensor:
         may not have begun. Dropping it is fine, PyTorch keeps the memory.
     device : torch.device
         Where to copy it.
+    ahead : bool
+        Do not wait for the work queued there.
 
     Returns
     -------
     torch.Tensor
         The copy; `buffer` itself if the device is the CPU.
     """
-    return buffer.to(device, non_blocking=device.type == "cuda")
+    return buffer.to(device, non_blocking=ahead)
 
 
-def upload_batch(items: Sequence[torch.Tensor], dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+def upload_batch(
+    items: Sequence[torch.Tensor], dtype: torch.dtype, device: torch.device, *, ahead: bool
+) -> torch.Tensor:
     """Join tensors of one shape into a batch on the device; see :func:`upload`.
 
     Parameters
@@ -90,22 +128,24 @@ def upload_batch(items: Sequence[torch.Tensor], dtype: torch.dtype, device: torc
         Type of the batch.
     device : torch.device
         Where to put it.
+    ahead : bool
+        Do not wait for the work queued there.
 
     Returns
     -------
     torch.Tensor
         The batch, ``(items, ...)``.
     """
-    buffer = new_buffer((len(items), *items[0].shape), dtype, device)
+    buffer = new_buffer((len(items), *items[0].shape), dtype, ahead=ahead)
     for row, item in zip(buffer, items, strict=True):
         _ = row.copy_(item)
-    return upload(buffer, device)
+    return upload(buffer, device, ahead=ahead)
 
 
 def finish_later[Out](
-    results: tuple[torch.Tensor, ...], finish: Callable[..., Iterable[Out]]
+    results: tuple[torch.Tensor, ...], finish: Callable[..., Iterable[Out]], *, ahead: bool
 ) -> Iterable[Out] | Deferred[Out]:
-    """Copy results to the CPU and convert them, without holding up the next batch on a GPU.
+    """Copy results to the CPU and convert them.
 
     Parameters
     ----------
@@ -114,20 +154,21 @@ def finish_later[Out](
     finish : Callable[..., Iterable[Out]]
         Takes the results on the CPU and returns one output per item. It must
         not use the GPU.
+    ahead : bool
+        Leave the wait for later, so that the next batch can start. Only for
+        results on a GPU.
 
     Returns
     -------
     Iterable[Out] | Deferred[Out]
-        The outputs, for a batched method to return. Not deferred unless the
-        results are on a GPU: a CPU has computed them by now.
+        The outputs, for a batched method to return.
     """
-    device = results[0].device
-    if device.type != "cuda":
+    if not ahead:
         return finish(*(result.cpu() for result in results))
     # Queued now, in front of the next batch. The memory is pinned by PyTorch.
     copies = [result.to("cpu", non_blocking=True) for result in results]
     copied = torch.cuda.Event()
-    copied.record(torch.cuda.current_stream(device))
+    copied.record(torch.cuda.current_stream(results[0].device))
 
     def wait() -> Iterable[Out]:
         copied.synchronize()

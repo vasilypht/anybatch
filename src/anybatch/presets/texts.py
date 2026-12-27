@@ -3,12 +3,12 @@
 from collections.abc import Collection, Mapping, Sequence
 from typing import cast
 
-import numpy as np
 import torch
 from tokenizers import Encoding, Tokenizer
 from transformers import PreTrainedTokenizerBase
 
 from anybatch.errors import InvalidInputError
+from anybatch.presets.devices import new_buffer, upload
 
 # Tokenizing a text up to this many characters takes less time than a trip to
 # another thread.
@@ -127,7 +127,11 @@ def samples(tokenizer: PreTrainedTokenizerBase) -> list[str]:
 
 
 def pad(
-    tokenizer: PreTrainedTokenizerBase, texts: Sequence[Mapping[str, list[int]]], device: torch.device
+    tokenizer: PreTrainedTokenizerBase,
+    texts: Sequence[Mapping[str, list[int]]],
+    device: torch.device,
+    *,
+    ahead: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Join tokenized texts into a batch.
 
@@ -142,6 +146,8 @@ def pad(
         Fields of each text, such as ``input_ids``; at least one text.
     device : torch.device
         Where to put the batch.
+    ahead : bool
+        Do not wait for the work queued on the device.
 
     Returns
     -------
@@ -159,13 +165,13 @@ def pad(
         return {name: cast(torch.Tensor, value).to(device) for name, value in padded.items()}
     width = max(len(text["input_ids"]) for text in texts)
     is_left = tokenizer.padding_side == "left"
-    batch = np.empty((len(names), len(texts), width), dtype=np.int64)
-    for field, name in zip(batch, names, strict=True):
+    batch = new_buffer((len(names), len(texts), width), torch.int64, ahead=ahead)
+    for field, name in zip(batch.numpy(), names, strict=True):
         field.fill(cast(int, fillers[name]))
         for row, text in zip(field, texts, strict=True):
             values = text[name]
             row[width - len(values) if is_left else 0 : width if is_left else len(values)] = values
-    return dict(zip(names, torch.from_numpy(batch).to(device).unbind(), strict=True))
+    return dict(zip(names, upload(batch, device, ahead=ahead).unbind(), strict=True))
 
 
 def check_length(count: int, limit: int | None) -> None:

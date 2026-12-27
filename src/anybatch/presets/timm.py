@@ -26,10 +26,10 @@ from anybatch.inputs import Image
 from anybatch.model import Deferred, Model, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
-from anybatch.presets.devices import finish_later, resolve_device, upload_batch
+from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device, upload_batch
 
 
-class TimmClassifier(Model[Image, ClassifyParams]):
+class TimmClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
     """Classifies images with a network from timm.
 
     Parameters
@@ -49,6 +49,7 @@ class TimmClassifier(Model[Image, ClassifyParams]):
     """
 
     task = "classify"
+    ahead_by_default = True
 
     def __init__(
         self, weights: str, *, checkpoint: str | None, labels: list[str] | None, device: str, half: bool
@@ -94,8 +95,8 @@ class TimmClassifier(Model[Image, ClassifyParams]):
             Probability of every class for each image.
         """
         with torch.inference_mode():
-            pixels = upload_batch(images, self._dtype, self._device)
-            return finish_later((self._network(pixels).float().softmax(1),), torch.Tensor.numpy)
+            pixels = upload_batch(images, self._dtype, self._device, ahead=self._ahead)
+            return finish_later((self._network(pixels).float().softmax(1),), torch.Tensor.numpy, ahead=self._ahead)
 
     @override
     async def run(self, item: Image, params: ClassifyParams) -> dict[str, object]:

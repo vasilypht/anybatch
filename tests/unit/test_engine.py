@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from typing import override
 
 import pytest
+from structlog.testing import capture_logs
 
 from anybatch import (
     BatchConfig,
@@ -120,6 +121,27 @@ async def test_model_thread_starts_the_next_batch_before_the_results_are_there()
     assert [result.output for result in results] == ["A", "B"]
     assert len(model.threads["start"]) == len(model.threads["finish"]) == 1
     assert model.threads["start"].isdisjoint(model.threads["finish"])
+
+
+class Choosy(Multiplier):
+    """Can prepare ahead, and does not unless asked."""
+
+    def set_prepare_ahead(self, wanted: bool | None) -> bool:
+        return bool(wanted)
+
+
+@pytest.mark.parametrize(
+    ("model", "wanted", "is_on"),
+    [(Choosy, None, False), (Choosy, True, True), (Choosy, False, False), (Multiplier, True, False)],
+    ids=["left to the model", "on", "off", "impossible"],
+)
+def test_preparing_ahead_is_chosen_by_the_operator_or_the_model(
+    model: type[Multiplier], wanted: bool | None, is_on: bool
+) -> None:
+    with capture_logs() as logs:
+        engine = Engine(model(), prepare_ahead=wanted)
+    assert engine.prepares_ahead is is_on
+    assert [log["event"] for log in logs] == (["prepare_ahead_ignored"] if wanted and not is_on else [])
 
 
 def test_direct_call_waits_for_the_results() -> None:
