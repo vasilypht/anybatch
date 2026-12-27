@@ -67,6 +67,7 @@ and some change the results, so they would be options.
 - Keep the anchors of YOLO for each shape: ultralytics builds them again whenever the shape of a batch changes.
 - Warm up on typical sizes and lengths at the start, so that the first requests are not slow.
 - Reuse the memory of input batches instead of allocating it each time.
+- AMD GPUs and Apple chips: PyTorch supports them, but no preset has been tried there.
 
 **Images**
 
@@ -75,6 +76,8 @@ and some change the results, so they would be options.
 - Similar shapes in one batch with a little padding, as an option: it changes some of the boxes.
 - Skip decoding for clients that send ready pixels.
 - Cut large photos into tiles and put the tiles into one batch, for small objects.
+- Skip video frames that hardly differ from the previous one, and answer with its result.
+- Merge similar tokens in vision transformers (ToMe), for `timm`.
 
 **OCR**
 
@@ -94,6 +97,7 @@ and some change the results, so they would be options.
 - Cut long documents into parts on the server and combine the results.
 - Drop most documents with a small reranker and score the rest with a large one.
 - Leave out the last layers of a model, for models trained for it.
+- Drop unimportant words of a document before scoring it, for rerankers trained for it.
 
 **Batching**
 
@@ -102,6 +106,7 @@ and some change the results, so they would be options.
 - Different limits for short and long inputs.
 - Priorities of requests. Now only background jobs give way to the others.
 - Refuse a request early if it cannot finish before its timeout.
+- Put the requests with the nearest deadline first.
 
 **CPU and classic models**
 
@@ -110,6 +115,7 @@ and some change the results, so they would be options.
 - Boosting on a GPU, for large batches.
 - Intel's extension for scikit-learn.
 - `bfloat16` on processors that support it.
+- Bind the threads to cores and to the memory next to them (NUMA), on servers with several processors.
 
 **Server**
 
@@ -125,8 +131,16 @@ and some change the results, so they would be options.
 - Load `safetensors` straight to the GPU.
 - Import fewer libraries.
 
+**Models**
+
+- A small model for all inputs and a large one only for those it is unsure of.
+- Several heads or LoRA adapters on one shared base, computed in one batch.
+- A guide to smaller models: distillation, and pruning with training afterwards.
+- Several models that take turns on one GPU, with idle ones moved to the main memory. This goes against
+  one model per service, so it has to be decided first.
+
 ### Not planned
 
 - **Continuous batching and paged attention**, as in vLLM. They are for models that generate text token by token.
-- **A rewrite of the whole server and the models in Rust or C++.** Models are written in Python, which is what makes adding one easy. Items 1, 2,
-  and 12 go after the same overhead.
+- **A rewrite of the whole server and the models in Rust or C++.** Models are written in Python, which is what
+  makes adding one easy. Items 1, 2, and 12 go after the same overhead.
