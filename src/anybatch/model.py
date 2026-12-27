@@ -139,6 +139,25 @@ class PreparesAhead(Protocol):
         ...
 
 
+@runtime_checkable
+class LimitsTokens(Protocol):
+    """A model that also limits its batches by the total length of their items.
+
+    Not part of the public API yet. The items of all its stages need ``len()``.
+    """
+
+    def max_batch_tokens(self) -> int:
+        """Tell the limit; called once, after ``load``.
+
+        Returns
+        -------
+        int
+            Most tokens in a batch, next to ``max_batch_size``. An item over
+            it runs alone.
+        """
+        ...
+
+
 class Deferred[Out]:
     """Outputs of a batch that a device is still computing.
 

@@ -30,7 +30,17 @@ from anybatch.batcher import BatchConfig, Batcher, BatchReport, ModelSlot, Outco
 from anybatch.context import RequestContext, StageTiming, Step, current_request
 from anybatch.errors import EngineStoppedError, InvalidInputError, OverloadedError, RequestTimeoutError
 from anybatch.inputs import InputParser, build_parser, describe_problems
-from anybatch.model import Deferred, InputT, Model, ParamsT, PreparesAhead, Stage, attach_runtime, check_runnable
+from anybatch.model import (
+    Deferred,
+    InputT,
+    LimitsTokens,
+    Model,
+    ParamsT,
+    PreparesAhead,
+    Stage,
+    attach_runtime,
+    check_runnable,
+)
 
 _logger = structlog.get_logger(__name__)
 
@@ -285,6 +295,7 @@ class Engine(Generic[InputT, ParamsT]):
             self._shut_down(wait=False)
             raise
         slot = ModelSlot()
+        max_batch_tokens = self._model.max_batch_tokens() if isinstance(self._model, LimitsTokens) else None
         for name, method in self._model.stages().items():
             self._batchers[name] = Batcher(
                 name,
@@ -292,6 +303,7 @@ class Engine(Generic[InputT, ParamsT]):
                 config=self._config(name),
                 key=method.key,
                 slot=slot,
+                max_tokens=max_batch_tokens,
                 on_batch=self._on_batch,
             )
             self._batchers[name].start()
@@ -302,6 +314,7 @@ class Engine(Generic[InputT, ParamsT]):
             task=self._model.task,
             stages=list(self._batchers),
             max_batch_size={name: self._config(name).max_batch_size for name in self._batchers},
+            max_batch_tokens=max_batch_tokens,
             prepare_ahead=self._prepares_ahead,
             load_seconds=round(loop.time() - started_at, 3),
         )

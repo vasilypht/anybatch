@@ -29,8 +29,9 @@ The batcher runs on one event loop and knows nothing about threads: it awaits
 
 import asyncio
 from collections import deque
-from collections.abc import Awaitable, Callable, Hashable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Sequence, Sized
 from dataclasses import dataclass
+from typing import cast
 
 import structlog
 
@@ -118,12 +119,15 @@ class _Pending[In, Out]:
         Event loop time at which it was submitted.
     future : asyncio.Future[Out]
         Resolved with the item's own output; cancelled when the request is.
+    tokens : int
+        Length of the item; 0 if batches are not limited by it.
     """
 
     item: In
     owner: RequestContext
     enqueued_at: float
     future: asyncio.Future[Out]
+    tokens: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,12 +148,18 @@ class _Bucket[In, Out]:
 
     Background requests have queues of their own. They get only the places in
     a batch that the others leave free.
+
+    Attributes
+    ----------
+    tokens : int
+        Total length of the waiting items.
     """
 
     def __init__(self) -> None:
         self._queues: dict[RequestContext, deque[_Pending[In, Out]]] = {}
         self._background: dict[RequestContext, deque[_Pending[In, Out]]] = {}
         self._size: int = 0
+        self.tokens: int = 0
 
     def __len__(self) -> int:
         """Count the waiting items.
@@ -187,8 +197,9 @@ class _Bucket[In, Out]:
         """
         self._queues_of(pending.owner).setdefault(pending.owner, deque()).append(pending)
         self._size += 1
+        self.tokens += pending.tokens
 
-    def take(self, limit: int) -> list[_Pending[In, Out]]:
+    def take(self, limit: int, max_tokens: int | None = None) -> list[_Pending[In, Out]]:
         """Remove up to `limit` items, one per request in turn.
 
         The turn order survives between calls, so a request skipped in this
@@ -199,6 +210,10 @@ class _Bucket[In, Out]:
         ----------
         limit : int
             Most items to take.
+        max_tokens : int | None
+            Most tokens to take, but at least one item. An item that does not
+            fit ends the batch rather than letting shorter ones pass it, or a
+            long text might wait forever.
 
         Returns
         -------
@@ -206,15 +221,23 @@ class _Bucket[In, Out]:
             Taken items; shorter than `limit` when the bucket runs out.
         """
         taken: list[_Pending[In, Out]] = []
+        tokens = 0
+        is_full = False
         for queues in (self._queues, self._background):
-            while queues and len(taken) < limit:
+            while queues and len(taken) < limit and not is_full:
                 owner = next(iter(queues))
+                following = tokens + queues[owner][0].tokens
+                if taken and max_tokens is not None and following > max_tokens:
+                    is_full = True
+                    break
+                tokens = following
                 queue = queues.pop(owner)
                 taken.append(queue.popleft())
                 if queue:
                     # Re-inserting moves the request to the end of the dict.
                     queues[owner] = queue
         self._size -= len(taken)
+        self.tokens -= tokens
         return taken
 
     def discard_cancelled(self, owner: RequestContext) -> None:
@@ -232,6 +255,7 @@ class _Bucket[In, Out]:
             return
         kept = deque(pending for pending in queue if not pending.future.cancelled())
         self._size -= len(queue) - len(kept)
+        self.tokens -= sum(pending.tokens for pending in queue) - sum(pending.tokens for pending in kept)
         if kept:
             queues[owner] = kept
         else:
@@ -436,6 +460,9 @@ class Batcher[In, Out]:
         ``None`` lets any items share a batch.
     slot : ModelSlot
         Stages of one model share it, which makes them take turns.
+    max_tokens : int | None
+        Most tokens in a batch, by ``len()`` of the items; one longer item
+        runs alone. ``None`` for no such limit.
     on_batch : Callable[[BatchReport], None] | None
         Called on the event loop after every batch; must be quick.
 
@@ -453,6 +480,7 @@ class Batcher[In, Out]:
         config: BatchConfig,
         key: Callable[[In], Hashable] | None,
         slot: ModelSlot,
+        max_tokens: int | None = None,
         on_batch: Callable[[BatchReport], None] | None = None,
     ) -> None:
         self._name: str = name
@@ -460,6 +488,7 @@ class Batcher[In, Out]:
         self._config: BatchConfig = config
         self._key: Callable[[In], Hashable] | None = key
         self._slot: ModelSlot = slot
+        self._max_tokens: int | None = max_tokens
         self._on_batch: Callable[[BatchReport], None] | None = on_batch
         self._buckets: dict[Hashable, _Bucket[In, Out]] = {}
         self._wakeup: asyncio.Event = asyncio.Event()
@@ -521,14 +550,14 @@ class Batcher[In, Out]:
         loop = asyncio.get_running_loop()
         now = loop.time()
         # Keys first: if one of them fails, nothing has been queued yet.
-        keyed_items = [(self._key(item) if self._key else None, item) for item in items]
+        keyed_items = [(self._key(item) if self._key else None, self._count_tokens(item), item) for item in items]
         futures: list[asyncio.Future[Out]] = []
         try:
             # Inside, because a key that cannot be hashed fails only here.
-            for key, item in keyed_items:
+            for key, tokens, item in keyed_items:
                 future: asyncio.Future[Out] = loop.create_future()
                 futures.append(future)
-                self._buckets.setdefault(key, _Bucket()).add(_Pending(item, owner, now, future))
+                self._buckets.setdefault(key, _Bucket()).add(_Pending(item, owner, now, future, tokens))
             self._wakeup.set()
             if len(futures) == 1:
                 # The usual case, and gather() costs as much as the rest here.
@@ -541,6 +570,38 @@ class Batcher[In, Out]:
                 _ = future.cancel()
             self._discard_cancelled(owner)
             raise
+
+    def _count_tokens(self, item: In) -> int:
+        """Measure an item, if batches are limited by tokens.
+
+        Parameters
+        ----------
+        item : In
+            Input of the stage.
+
+        Returns
+        -------
+        int
+            Its length, or 0 without such a limit.
+        """
+        return 0 if self._max_tokens is None else len(cast(Sized, item))
+
+    def _is_full(self, bucket: _Bucket[In, Out]) -> bool:
+        """Tell whether more items would not make the next batch larger.
+
+        Parameters
+        ----------
+        bucket : _Bucket[In, Out]
+            Bucket the batch would come from.
+
+        Returns
+        -------
+        bool
+            Whether one of the limits is reached.
+        """
+        if len(bucket) >= self._config.max_batch_size:
+            return True
+        return self._max_tokens is not None and bucket.tokens >= self._max_tokens
 
     def _discard_cancelled(self, owner: RequestContext) -> None:
         """Remove the cancelled items of one request from every bucket.
@@ -632,7 +693,7 @@ class Batcher[In, Out]:
         if deadline <= now + _CLOCK_TOLERANCE_SECONDS:
             return (key,)
         for key, bucket in candidates.items():
-            if len(bucket) >= self._config.max_batch_size:
+            if self._is_full(bucket):
                 return (key,)
         return None
 
@@ -651,7 +712,9 @@ class Batcher[In, Out]:
             return None
         bucket = self._buckets[ready[0]]
         limit = self._config.max_batch_size
-        return ready if self._slot.has_room(self._name, len(bucket), bucket.oldest_enqueued_at(), limit) else None
+        # A few long texts can be a full batch; it need not wait for more items.
+        size = limit if self._is_full(bucket) else len(bucket)
+        return ready if self._slot.has_room(self._name, size, bucket.oldest_enqueued_at(), limit) else None
 
     def _take_batch(self) -> list[_Pending[In, Out]]:
         """Remove the next batch from its bucket.
@@ -666,7 +729,7 @@ class Batcher[In, Out]:
             return []
         (key,) = ready
         bucket = self._buckets[key]
-        batch = bucket.take(self._config.max_batch_size)
+        batch = bucket.take(self._config.max_batch_size, self._max_tokens)
         if not len(bucket):
             del self._buckets[key]
         return batch

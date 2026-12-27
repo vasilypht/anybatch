@@ -30,6 +30,7 @@ from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.compiling import CompiledNetwork
 from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device
+from anybatch.presets.packing import MAX_COMPILED_TOKENS, MAX_PACKED_TEXTS, PackedNetwork, PacksTexts, can_pack
 from anybatch.presets.texts import (
     SHORT_CHARACTERS,
     check_length,
@@ -92,7 +93,8 @@ class _Tokens:
         Tokens of the prompt, if the model leaves them out of the average.
         ``None`` for other models, so that any prompts share a batch.
     group : int
-        Texts of one group may share a batch; see :func:`length_group`.
+        Texts of one group may share a batch; see :func:`length_group`. The
+        same for all if batches are packed.
     """
 
     fields: Mapping[str, list[int]]
@@ -159,6 +161,7 @@ class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
         # not use one with different settings.
         self._tokenizer_lock: threading.Lock = threading.Lock()
         self._shortest_group: int = _SHORT_ON_GPU if self._device.type == "cuda" else 1
+        self._packed: PackedNetwork | None = None
 
     @override
     def load(self) -> None:
@@ -195,6 +198,21 @@ class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
         Iterable[Vector] | Deferred[Vector]
             One vector for each text.
         """
+        return self._embed_batch(texts)
+
+    def _embed_batch(self, texts: list[_Tokens]) -> Iterable[Vector] | Deferred[Vector]:
+        """Embed a batch in the way that is fastest for it.
+
+        Parameters
+        ----------
+        texts : list[_Tokens]
+            As in :meth:`forward`; of any length if batches are packed.
+
+        Returns
+        -------
+        Iterable[Vector] | Deferred[Vector]
+            One vector for each text.
+        """
         fields = [text.fields for text in texts]
         prompt_length = texts[0].prompt_length
         with torch.inference_mode():
@@ -202,7 +220,11 @@ class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
             # The length of a prompt becomes a part of the compiled code, and
             # clients can send prompts of any length.
             if self._compiled is not None and prompt_length is None:
-                vectors = self._compiled.run(fields, ahead=self._ahead)
+                max_tokens = None if self._packed is None else MAX_COMPILED_TOKENS
+                vectors = self._compiled.run(fields, ahead=self._ahead, max_tokens=max_tokens)
+            # One text has no padding, and preparing a row takes time.
+            if vectors is None and self._packed is not None and len(texts) > 1:
+                vectors = self._packed.run(fields, lambda padded: self._embed(padded, prompt_length), ahead=self._ahead)
             if vectors is None:
                 vectors = self._embed(pad(self._tokenizer, fields, self._device, ahead=self._ahead), prompt_length)
             return finish_later((vectors.float(),), torch.Tensor.numpy, ahead=self._ahead)
@@ -319,7 +341,8 @@ class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
         count = len(fields["input_ids"])
         check_length(count, self._limit)
         prompt_length = self._measure_prompt(prompt) if self._needs_prompt_length else None
-        return _Tokens(fields, prompt_length, length_group(count, self._shortest_group))
+        group = length_group(count, self._shortest_group) if self._packed is None else 0
+        return _Tokens(fields, prompt_length, group)
 
     def _preprocess(self, text: str, prompt: str, *, truncate: bool) -> tuple[Mapping[str, list[int]], int | None]:
         """Split a text into tokens the way ``SentenceTransformer.encode`` does.
@@ -412,6 +435,45 @@ class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
         return self._backend
 
 
+class PackedTextEmbedder(PacksTexts, TextEmbedder):
+    """Embeds batches without padding; see :mod:`anybatch.presets.packing`.
+
+    A class of its own because the limits of a batch belong to the class. If
+    the network turns out not to support it, batches are padded.
+    """
+
+    @override
+    def load(self) -> None:
+        """Load the weights, and try a batch without padding."""
+        super().load()
+        text = self._tokenize("warm-up", "", truncate=True)
+        network = cast(Transformer, self._network[0]).auto_model
+        self._packed = PackedNetwork.create(
+            network,
+            self._tokenizer,
+            self._device,
+            sample=text.fields,
+            compute=lambda padded: self._embed(padded, text.prompt_length),
+        )
+
+    @batched(max_batch_size=MAX_PACKED_TEXTS, max_wait_ms=0, key=_batch_key)
+    @override
+    def forward(self, texts: list[_Tokens]) -> Iterable[Vector] | Deferred[Vector]:
+        """Embed a batch.
+
+        Parameters
+        ----------
+        texts : list[_Tokens]
+            Texts of any length whose prompts are equally long.
+
+        Returns
+        -------
+        Iterable[Vector] | Deferred[Vector]
+            One vector for each text.
+        """
+        return self._embed_batch(texts)
+
+
 def _needs_prompt_length(network: SentenceTransformer) -> bool:
     """Tell whether vectors depend on where the prompt ends.
 
@@ -443,6 +505,7 @@ def create(
     device: str = "auto",
     half: bool = False,
     compile: bool = False,
+    packing: bool = True,
     prompts: Mapping[str, str] | None = None,
 ) -> TextEmbedder:
     """Create the preset.
@@ -458,6 +521,9 @@ def create(
         Use 16-bit floats.
     compile : bool
         Compile the network; see :mod:`anybatch.presets.compiling`.
+    packing : bool
+        Leave out the padding of batches where possible, on an NVIDIA GPU with
+        `half`; see :mod:`anybatch.presets.packing`.
     prompts : Mapping[str, str] | None
         Prompts by name for the parameter ``prompt_name``, such as
         ``{"query": "query: ", "passage": "passage: "}`` for E5. Added to those
@@ -468,4 +534,5 @@ def create(
     TextEmbedder
         Model, not loaded.
     """
-    return TextEmbedder(weights, device=device, half=half, compile=compile, prompts=prompts)
+    preset = PackedTextEmbedder if packing and can_pack(resolve_device(device), half=half) else TextEmbedder
+    return preset(weights, device=device, half=half, compile=compile, prompts=prompts)

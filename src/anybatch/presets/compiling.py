@@ -106,7 +106,9 @@ class CompiledNetwork:
                         + f"or start it without --compile. {type(exc).__name__}: {exc}"
                     ) from exc
 
-    def run(self, texts: Sequence[Mapping[str, list[int]]], *, ahead: bool) -> torch.Tensor | None:
+    def run(
+        self, texts: Sequence[Mapping[str, list[int]]], *, ahead: bool, max_tokens: int | None = None
+    ) -> torch.Tensor | None:
         """Run the network on a batch, if there is a shape for it.
 
         Parameters
@@ -115,6 +117,8 @@ class CompiledNetwork:
             Fields of each text; at least one text.
         ahead : bool
             Do not wait for the work queued on the device.
+        max_tokens : int | None
+            Largest shape to use, in tokens with the padding; ``None`` for any.
 
         Returns
         -------
@@ -126,7 +130,7 @@ class CompiledNetwork:
         longest = max(len(text["input_ids"]) for text in texts)
         width = next((width for width in self._widths if width >= longest), None)
         size = next((size for size in _SIZES if size >= len(texts)), None)
-        if width is None or size is None:
+        if width is None or size is None or (max_tokens is not None and size * width > max_tokens):
             return None
         return self._run(texts, size, width, ahead=ahead)
 
