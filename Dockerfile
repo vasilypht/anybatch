@@ -13,8 +13,11 @@ FROM ${BASE} AS build
 ARG PRESETS=
 # cpu or gpu.
 ARG DEVICE=cpu
-ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never VIRTUAL_ENV=/opt/anybatch
+ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_INSTALL_DIR=/opt/python VIRTUAL_ENV=/opt/anybatch
 RUN pip install --no-cache-dir --root-user-action=ignore "uv>=0.11.32,<0.12"
+# Networks for small inputs wait for Python, and that of the base image is
+# slower: embeddings on a GPU lost 5-10% of their throughput with it.
+RUN uv python install --no-bin 3.12
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
 COPY client/pyproject.toml client/
@@ -36,7 +39,7 @@ uv export --quiet --locked --all-extras --no-dev --no-emit-workspace --no-hashes
 opencv="$(sed -n 's/^opencv-python==\([^ ;]*\).*/\1/p' constraints.txt)"
 echo "opencv-python; sys_platform == 'never'" > overrides.txt
 # With pip, so that an image built on this one can add packages.
-uv venv --quiet --seed "$VIRTUAL_ENV"
+uv venv --quiet --seed --managed-python --python 3.12 "$VIRTUAL_ENV"
 uv pip install --constraints constraints.txt --overrides overrides.txt $extras \
     --requirements pyproject.toml "opencv-python-headless==$opencv"
 
@@ -52,6 +55,7 @@ COPY src src
 RUN --mount=type=cache,target=/root/.cache/uv uv pip install --no-deps .
 
 FROM ${BASE}
+COPY --from=build /opt/python /opt/python
 COPY --from=build /opt/anybatch /opt/anybatch
 # Weights that a preset downloads are kept in the home directory, and YOLO's in
 # the working directory. Both are /data, so one volume keeps them all.

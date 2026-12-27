@@ -18,8 +18,8 @@ docker build -t anybatch:yolo-gpu --build-arg PRESETS=yolo --build-arg DEVICE=gp
 Versions of packages come from `uv.lock`. Every image can also keep
 [jobs in Redis](background-jobs.md#several-servers) and send [traces](production.md#tracing).
 
-An image with ONNX, PaddleOCR, and scikit-learn takes 1.2 GB, and one with all PyTorch presets for
-the CPU 2.6 GB. With `DEVICE=gpu` and PyTorch it is about 10 GB, most of it CUDA.
+An image with ONNX, PaddleOCR, and scikit-learn takes 1.4 GB, and one with all PyTorch presets for
+the CPU 2.8 GB. With `DEVICE=gpu` and PyTorch it is about 10 GB, most of it CUDA.
 
 ## Run
 
@@ -37,6 +37,9 @@ docker run -p 127.0.0.1:8000:8000 -v anybatch:/data --gpus all anybatch:yolo-gpu
 
 - **Weights** that a preset downloads are kept in `/data`. With a volume there, as above, they are
   downloaded once.
+- **Without a network**, add `-e HF_HUB_OFFLINE=1` once the weights are on the volume. Otherwise presets
+  that use Hugging Face, such as `embeddings`, keep trying to reach it: a start took two minutes instead
+  of 7 seconds.
 - **Settings** can be given as [variables](production.md#configuration) too, such as
   `-e ANYBATCH_API_KEYS_FILE=/run/secrets/keys`.
 - **Logs** in the container are JSON, one object per line. `-e ANYBATCH_LOG_FORMAT=console` makes them
