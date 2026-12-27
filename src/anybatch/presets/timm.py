@@ -26,7 +26,7 @@ from anybatch.inputs import Image
 from anybatch.model import Deferred, Model, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
-from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device, upload_batch
+from anybatch.presets.devices import PreparesOnGpu, channels_last, finish_later, resolve_device, upload_batch
 
 
 class TimmClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
@@ -70,6 +70,7 @@ class TimmClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
             # timm reads checkpoints with weights_only=True.
             network = timm.create_model(self._weights, num_classes=len(self._labels), checkpoint_path=self._checkpoint)
         self._network: torch.nn.Module = network.eval().to(self._device, self._dtype)
+        _ = self._network.to(memory_format=torch.channels_last)
         self._names: list[str] = self._labels or _class_names(network)
         config = resolve_model_data_config(network)
         self._transform = cast(Callable[[PilImage.Image], torch.Tensor], create_transform(**config, is_training=False))
@@ -95,7 +96,7 @@ class TimmClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
             Probability of every class for each image.
         """
         with torch.inference_mode():
-            pixels = upload_batch(images, self._dtype, self._device, ahead=self._ahead)
+            pixels = channels_last(upload_batch(images, self._dtype, self._device, ahead=self._ahead))
             return finish_later((self._network(pixels).float().softmax(1),), torch.Tensor.numpy, ahead=self._ahead)
 
     @override

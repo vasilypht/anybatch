@@ -88,6 +88,7 @@ the endpoint. Other tasks, such as pose, are rejected at startup.
 | `--device` | `auto` | PyTorch device |
 | `--imgsz` | 640; 224 for classification | Longer side of the image given to the network |
 | `--half` | off | 16-bit floats, meant for GPUs |
+| `--cuda-graphs` | off | Record [CUDA graphs](batching.md#cuda-graphs-of-yolo), for detection and segmentation on an NVIDIA GPU |
 
 ### Detection
 

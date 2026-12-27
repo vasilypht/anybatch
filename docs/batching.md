@@ -80,6 +80,30 @@ been measured, but they keep the GPU busy anyway.
   With older ones the server may refuse to start and say that the model cannot be compiled.
 - On a CPU the option works too, but needs a C++ compiler.
 
+### CUDA graphs of YOLO
+
+`yolo` has `--cuda-graphs` instead, for detection and segmentation on an NVIDIA GPU. It records the operations of
+the network at the start and then launches them together, without `torch.compile`: one compilation for any shape was
+slower for YOLO and took a minute.
+
+Requests per second of `yolo11n.pt` with `--half` on an RTX 5060 Ti, photos of 810x1080 and 1280x720:
+
+| Clients | As is | `--cuda-graphs` |
+| --- | --- | --- |
+| 1 | 168 | 258 |
+| 8 | 552 | 1103 |
+| 64 | 981 | 1244 |
+
+The boxes were the same. The server started in 5 to 6 seconds instead of 2 to 3 and took about 1.2 GB more memory of
+the GPU.
+
+- **Usual photos only**: square, 4:3, 3:2, and 16:9, standing or lying, in batches of 1 to 16. Others run as without
+  the option, because padding them to a usual shape would change the boxes.
+- **For small networks.** The network of `yolo11n.pt` alone took 1.1 ms instead of 2.4 for one photo and as long as
+  without the option for 16, but starting a batch took less of the time of Python. The network of `yolo11m.pt` gained nothing.
+- It is off unless you ask for it. `--no-cuda-graphs` turns it off when a configuration file or a variable has turned
+  it on. Without an NVIDIA GPU it only logs a warning.
+
 ## Measure first
 
 `anybatch bench` loads a running server. Each client sends its next request when the previous one is

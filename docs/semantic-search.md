@@ -91,3 +91,16 @@ client.rerank(model="rerank", query="When will the oven be fixed?", documents=no
 ```
 
 If the server has [API keys](production.md#api-keys), put one in place of `none`.
+
+## Make it faster
+
+On an NVIDIA GPU, start small models with 16-bit floats and compiled:
+
+```bash
+anybatch serve embeddings --weights intfloat/multilingual-e5-small --half --compile \
+  --prompts '{"query": "query: ", "passage": "passage: "}'
+```
+
+With `--half` already on, `--compile` gave [1.4 to 2.1 times more answers](batching.md#compiled-networks) for this model
+and 1.2 to 2 times more for a small reranker, `ms-marco-MiniLM-L6-v2`. The start takes 9 to 16 seconds instead of 3 to
+5. Large models, such as `bge-reranker-v2-m3`, have not been measured with it.

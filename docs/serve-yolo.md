@@ -79,7 +79,15 @@ Each frame is handled on its own: anybatch does not track objects from one frame
 
 - On a GPU, 32 clients got [3.9 times more answers](batching.md#on-a-gpu) than when ultralytics was called
   for each request. On a CPU, batches of YOLO bring next to nothing.
-- `--half` uses 16-bit floats, meant for GPUs.
+- On an NVIDIA GPU, start small models for detection and segmentation with both options:
+
+  ```bash
+  anybatch serve yolo11n.pt --half --cuda-graphs
+  ```
+
+  `--half` uses 16-bit floats. `--cuda-graphs` gave [1.3 to 2 times more answers](batching.md#cuda-graphs-of-yolo) for
+  `yolo11n.pt` with the same boxes, for about 1.2 GB of the GPU's memory and 3 more seconds at the start. The network of
+  `yolo11m.pt` gained nothing from it, so leave it out for models from `m` up.
 - `anybatch tune yolo11n.pt photos/*.jpg --clients 32` [tries the options](batching.md#tuning) on your
   machine.
 
