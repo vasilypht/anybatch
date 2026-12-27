@@ -90,7 +90,8 @@ a minute.
   the option, because padding them to a usual shape would change the boxes.
 - **It helps with small batches.** The network of `yolo11n.pt` with `--half` took 1.1 ms instead of 2.3 for one photo on
   an RTX 5060 Ti, and as long as without the option for 8 and more. The gain on requests has not been measured.
-- Without an NVIDIA GPU it only logs a warning.
+- It is off unless you ask for it. `--no-cuda-graphs` turns it off when a configuration file or a variable has turned
+  it on. Without an NVIDIA GPU it only logs a warning.
 
 ## Measure first
 
