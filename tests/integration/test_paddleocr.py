@@ -11,6 +11,8 @@ downloads a model, of about 8 MB.
 import asyncio
 import importlib.metadata
 import io
+import os
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -144,3 +146,16 @@ def test_unknown_language_and_device_are_explained() -> None:
         _ = paddleocr_preset.create("xx")
     with pytest.raises(PresetError, match="Unknown device"):
         _ = paddleocr_preset.create(device="gpu")
+
+
+def test_weights_go_to_the_home_directory_if_the_package_is_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "access", lambda *_: False)
+        model = paddleocr_preset.create(device="cpu")
+    model.load()
+    folder = tmp_path / ".cache" / "anybatch" / "paddleocr"
+    assert model._config.Global.model_root_dir == folder  # pyright: ignore[reportPrivateUsage]
+    assert any(folder.glob("*rec_small.onnx"))
