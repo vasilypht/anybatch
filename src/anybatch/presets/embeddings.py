@@ -28,6 +28,7 @@ from transformers.utils.logging import disable_progress_bar
 from anybatch.errors import InvalidInputError
 from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
+from anybatch.presets.compiling import CompiledNetwork
 from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device
 from anybatch.presets.texts import (
     SHORT_CHARACTERS,
@@ -137,6 +138,8 @@ class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
         PyTorch device, or ``"auto"``.
     half : bool
         Use 16-bit floats.
+    compile : bool
+        Compile the network; see :mod:`anybatch.presets.compiling`.
     prompts : Mapping[str, str] | None
         Prompts by name, added to those of the weights. The same name replaces
         the prompt of the weights.
@@ -144,10 +147,13 @@ class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
 
     task = "embeddings"
 
-    def __init__(self, weights: str, *, device: str, half: bool, prompts: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self, weights: str, *, device: str, half: bool, compile: bool = False, prompts: Mapping[str, str] | None = None
+    ) -> None:
         self._weights: str = weights
         self._device: torch.device = resolve_device(device)
         self._half: bool = half
+        self._compile: bool = compile
         self._own_prompts: dict[str, str] = dict(prompts or {})
         # Tokenizers keep the truncation setting inside, so two threads must
         # not use one with different settings.
@@ -169,7 +175,11 @@ class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
         if not {"input_ids", "attention_mask"} <= set(self._names):
             raise PresetError(f"{self._weights} is not a transformer for text, so it cannot be served as embeddings.")
         self._backend: Tokenizer | None = self._copy_backend()
+        self._compiled: CompiledNetwork | None = None
         self._size: int = len(self.forward.direct([self._tokenize("warm-up", "", truncate=True)])[0])
+        if self._compile:
+            self._compiled = CompiledNetwork(self._embed, self._tokenizer, self._device, self._limit)
+            self._compiled.warm_up(self._tokenize("warm-up", "", truncate=True).fields)
 
     @batched(max_batch_size=32, max_wait_ms=0, key=_batch_key)
     def forward(self, texts: list[_Tokens]) -> Iterable[Vector] | Deferred[Vector]:
@@ -185,14 +195,37 @@ class TextEmbedder(PreparesOnGpu, Model[str, EmbeddingsParams]):
         Iterable[Vector] | Deferred[Vector]
             One vector for each text.
         """
-        features: dict[str, object] = {
-            **pad(self._tokenizer, [text.fields for text in texts], self._device, ahead=self._ahead)
-        }
-        if texts[0].prompt_length is not None:
-            features["prompt_length"] = texts[0].prompt_length
+        fields = [text.fields for text in texts]
+        prompt_length = texts[0].prompt_length
         with torch.inference_mode():
-            vectors = self._network({**features, "modality": "text"})["sentence_embedding"]
+            vectors = None
+            # The length of a prompt becomes a part of the compiled code, and
+            # clients can send prompts of any length.
+            if self._compiled is not None and prompt_length is None:
+                vectors = self._compiled.run(fields, ahead=self._ahead)
+            if vectors is None:
+                vectors = self._embed(pad(self._tokenizer, fields, self._device, ahead=self._ahead), prompt_length)
             return finish_later((vectors.float(),), torch.Tensor.numpy, ahead=self._ahead)
+
+    def _embed(self, fields: dict[str, torch.Tensor], prompt_length: int | None = None) -> torch.Tensor:
+        """Run the network and the layers after it.
+
+        Parameters
+        ----------
+        fields : dict[str, torch.Tensor]
+            What the tokenizer returned, ``(texts, tokens)`` each.
+        prompt_length : int | None
+            Tokens to leave out of the average, if the model does so.
+
+        Returns
+        -------
+        torch.Tensor
+            Vectors, ``(texts, dimensions)``.
+        """
+        features: dict[str, object] = {**fields, "modality": "text"}
+        if prompt_length is not None:
+            features["prompt_length"] = prompt_length
+        return self._network(features)["sentence_embedding"]
 
     @override
     async def run(self, item: str, params: EmbeddingsParams) -> dict[str, object]:
@@ -405,7 +438,12 @@ def _needs_prompt_length(network: SentenceTransformer) -> bool:
 
 
 def create(
-    weights: str, *, device: str = "auto", half: bool = False, prompts: Mapping[str, str] | None = None
+    weights: str,
+    *,
+    device: str = "auto",
+    half: bool = False,
+    compile: bool = False,
+    prompts: Mapping[str, str] | None = None,
 ) -> TextEmbedder:
     """Create the preset.
 
@@ -418,6 +456,8 @@ def create(
         PyTorch device; ``"auto"`` takes a GPU if there is one.
     half : bool
         Use 16-bit floats.
+    compile : bool
+        Compile the network; see :mod:`anybatch.presets.compiling`.
     prompts : Mapping[str, str] | None
         Prompts by name for the parameter ``prompt_name``, such as
         ``{"query": "query: ", "passage": "passage: "}`` for E5. Added to those
@@ -428,4 +468,4 @@ def create(
     TextEmbedder
         Model, not loaded.
     """
-    return TextEmbedder(weights, device=device, half=half, prompts=prompts)
+    return TextEmbedder(weights, device=device, half=half, compile=compile, prompts=prompts)

@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from compiled import COMPILE_OR_NOT, needs_compiler
 from transformers import (
     BertConfig,
     BertForSequenceClassification,
@@ -63,6 +64,7 @@ def texts() -> list[str]:
     return [" ".join(generator.choice(words, int(size))) for size in generator.integers(1, 30, 60)]
 
 
+@pytest.mark.parametrize("compile", COMPILE_OR_NOT)
 @pytest.mark.parametrize(
     ("options", "function"),
     [
@@ -72,9 +74,11 @@ def texts() -> list[str]:
     ],
     ids=["one label", "many labels", "regression"],
 )
-async def test_classifier_matches_pipeline(tmp_path: Path, options: dict[str, object], function: str) -> None:
+async def test_classifier_matches_pipeline(
+    tmp_path: Path, options: dict[str, object], function: str, compile: bool
+) -> None:
     weights = save(tmp_path, BertForSequenceClassification, **options)
-    async with Engine(create(weights, device="cpu")) as engine:
+    async with Engine(create(weights, device="cpu", compile=compile)) as engine:
         results = await asyncio.gather(*(engine.infer(text) for text in texts()))
     assert max(result.stages["forward"].largest_batch for result in results) > 2
     reference = pipeline("text-classification", model=weights, device="cpu")
@@ -87,12 +91,13 @@ async def test_classifier_matches_pipeline(tmp_path: Path, options: dict[str, ob
         np.testing.assert_allclose(scores, [entry["score"] for entry in expected], atol=1e-4)
 
 
+@pytest.mark.parametrize("compile", COMPILE_OR_NOT)
 @pytest.mark.parametrize("names", [LABELS, OTHER_LABELS], ids=["BIO", "other"])
-async def test_entities_match_pipeline(tmp_path: Path, names: list[str]) -> None:
+async def test_entities_match_pipeline(tmp_path: Path, names: list[str], compile: bool) -> None:
     weights = save(tmp_path, BertForTokenClassification, id2label=dict(enumerate(names)))
     strategies = ["simple", "first", "average", "max"]
     chosen = [strategies[index % 4] for index in range(60)]
-    async with Engine(create(weights, device="cpu")) as engine:
+    async with Engine(create(weights, device="cpu", compile=compile)) as engine:
         results = await asyncio.gather(
             *(engine.infer(text, {"aggregation": name}) for text, name in zip(texts(), chosen, strict=True))
         )
@@ -139,6 +144,17 @@ async def test_long_text_is_refused_or_cut(tmp_path: Path, network: type[PreTrai
         same = await engine.infer("invoice " * 62)
     assert result.output == same.output
     assert result.tokens == 64
+
+
+@needs_compiler
+@pytest.mark.parametrize("network", [BertForSequenceClassification, BertForTokenClassification])
+def test_requests_never_wait_for_the_compiler(tmp_path: Path, network: type[PreTrainedModel]) -> None:
+    model = create(save(tmp_path, network), device="cpu", compile=True)
+    model.load()
+    # An error instead of compiling again, which would stop the server for seconds.
+    with torch.compiler.set_stance("fail_on_recompile"):
+        for count in (1, 3, 32):
+            _ = model.forward.direct([model._encoder.tokenize("invoice total", truncate=False)] * count)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_weights_for_another_task_are_refused(tmp_path: Path) -> None:

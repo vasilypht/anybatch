@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from compiled import COMPILE_OR_NOT, needs_compiler
 from sentence_transformers import CrossEncoder
 from sentence_transformers.base.modules import Transformer
 from sentence_transformers.cross_encoder.modules import LogitScore
@@ -107,7 +108,8 @@ def weights(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFac
     return request.param(tmp_path_factory.mktemp("reranker"))
 
 
-async def test_batch_matches_single_pairs(weights: str) -> None:
+@pytest.mark.parametrize("compile", COMPILE_OR_NOT)
+async def test_batch_matches_single_pairs(weights: str, compile: bool) -> None:
     generator = np.random.default_rng(0)
     texts = [" ".join(generator.choice(WORDS, int(size))) for size in generator.integers(1, 40, 60)] + ["", "unknown"]
     searches = [
@@ -115,7 +117,7 @@ async def test_batch_matches_single_pairs(weights: str) -> None:
         for start in range(0, 60, 9)
     ]
     prompts = [("find счёт : ", None)[index % 2] for index in range(len(searches))]
-    async with Engine(create(weights, device="cpu")) as engine:
+    async with Engine(create(weights, device="cpu", compile=compile)) as engine:
         results = await asyncio.gather(
             *(engine.infer(search, {"prompt": prompt}) for search, prompt in zip(searches, prompts, strict=True))
         )
@@ -167,6 +169,18 @@ async def test_language_model_computes_only_the_last_word(tmp_path: Path) -> Non
         _ = await engine.infer(RerankInput(query="invoice", documents=["goods total", "order"]))
     assert [shape[1] for shape in shapes] == [1] * len(shapes)
     assert shapes
+
+
+@needs_compiler
+def test_requests_never_wait_for_the_compiler(weights: str) -> None:
+    model = create(weights, device="cpu", compile=True)
+    model.load()
+    # An error instead of compiling again, which would stop the server for seconds.
+    with torch.compiler.set_stance("fail_on_recompile"):
+        for count in (1, 3, 32):
+            _ = model.forward.direct(
+                [*model._tokenize(RerankInput(query="goods", documents=["order"]), None, truncate=False)] * count  # pyright: ignore[reportPrivateUsage]
+            )
 
 
 async def test_top_n_and_documents(weights: str) -> None:

@@ -241,6 +241,7 @@ normalization, and prompts come with the weights.
 | `--weights` | required | A name on Hugging Face, or a folder |
 | `--device` | `auto` | PyTorch device |
 | `--half` | off | 16-bit floats, meant for GPUs |
+| `--compile` | off | Compile the network with `torch.compile`; [for small models on an NVIDIA GPU](batching.md#compiled-networks) |
 | `--prompts` | those of the weights | More [prompts](#prompts) by name, as JSON: `'{"query": "query: "}'` |
 
 | Parameter | Default | |
@@ -370,6 +371,7 @@ and `documents`, or a list of them, and `data` has an entry with `results` for e
 | `--weights` | required | Name on Hugging Face, or a folder |
 | `--device` | `auto` | |
 | `--half` | off | 16-bit floats; on a GPU [1.6 to 4 times faster](batching.md#on-a-gpu) for MiniLM and BGE |
+| `--compile` | off | Compile the network with `torch.compile`; [for small models on an NVIDIA GPU](batching.md#compiled-networks) |
 
 > [!NOTE]
 > 16-bit models, such as Qwen3-Reranker, give a slightly different score when other documents share the
@@ -387,6 +389,7 @@ it is. Weights for other tasks are refused at startup.
 | `--weights` | required | A name on Hugging Face, or a folder |
 | `--device` | `auto` | PyTorch device |
 | `--half` | off | 16-bit floats, meant for GPUs |
+| `--compile` | off | Compile the network with `torch.compile`; [for small models on an NVIDIA GPU](batching.md#compiled-networks) |
 
 Both tasks take one text per input. A text over the limit of the model, often 512 tokens, is answered
 with 400; `truncate=true` cuts it instead.

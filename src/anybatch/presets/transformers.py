@@ -34,6 +34,7 @@ from transformers.utils.logging import disable_progress_bar
 from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
+from anybatch.presets.compiling import CompiledNetwork
 from anybatch.presets.devices import PreparesOnGpu, finish_later, resolve_device
 from anybatch.presets.texts import (
     SHORT_CHARACTERS,
@@ -152,6 +153,8 @@ class _Encoder:
         Where to run the network.
     half : bool
         Use 16-bit floats.
+    compile : bool
+        Compile the network; see :mod:`anybatch.presets.compiling`.
     ahead : bool
         Start a batch without waiting for the one before.
 
@@ -173,6 +176,7 @@ class _Encoder:
         device: torch.device,
         *,
         half: bool,
+        compile: bool,
         ahead: bool,
     ) -> None:
         # Typed as a function that only takes the model itself, because of a decorator.
@@ -190,6 +194,10 @@ class _Encoder:
         for sample in samples(tokenizer):
             if self._backend and self._encode(sample) != self._call_tokenizer(sample, truncate=False):
                 self._backend = None
+        self._compiled: CompiledNetwork | None = None
+        if compile:
+            self._compiled = CompiledNetwork(self._score, tokenizer, device, self._limit)
+            self._compiled.warm_up(self.tokenize("warm-up", truncate=True).fields)
 
     def is_quick(self, text: str) -> bool:
         """Tell whether a text is tokenized faster than another thread could start on it.
@@ -290,11 +298,27 @@ class _Encoder:
             Logits as 32-bit floats, on the device; a GPU may still be
             computing them.
         """
+        fields = [text.fields for text in texts]
         with torch.inference_mode():
-            outputs = self.network(
-                **pad(self.tokenizer, [text.fields for text in texts], self._device, ahead=self._ahead)
-            )
-            return outputs.logits.float()
+            logits = self._compiled.run(fields, ahead=self._ahead) if self._compiled is not None else None
+            if logits is None:
+                logits = self._score(pad(self.tokenizer, fields, self._device, ahead=self._ahead))
+            return logits.float()
+
+    def _score(self, fields: dict[str, torch.Tensor]) -> torch.Tensor:
+        """Run the network.
+
+        Parameters
+        ----------
+        fields : dict[str, torch.Tensor]
+            What the tokenizer returned, ``(texts, tokens)`` each.
+
+        Returns
+        -------
+        torch.Tensor
+            Logits, a row for each text.
+        """
+        return self.network(**fields).logits
 
 
 class TextClassifier(PreparesOnGpu, Model[str, TextClassifyParams]):
@@ -308,14 +332,17 @@ class TextClassifier(PreparesOnGpu, Model[str, TextClassifyParams]):
         PyTorch device, or ``"auto"``.
     half : bool
         Use 16-bit floats.
+    compile : bool
+        Compile the network; see :mod:`anybatch.presets.compiling`.
     """
 
     task = "classify"
 
-    def __init__(self, weights: str, *, device: str, half: bool) -> None:
+    def __init__(self, weights: str, *, device: str, half: bool, compile: bool = False) -> None:
         self._weights: str = weights
         self._device: torch.device = resolve_device(device)
         self._half: bool = half
+        self._compile: bool = compile
 
     @override
     def load(self) -> None:
@@ -323,7 +350,12 @@ class TextClassifier(PreparesOnGpu, Model[str, TextClassifyParams]):
         disable_progress_bar()
         network = AutoModelForSequenceClassification.from_pretrained(self._weights)
         self._encoder: _Encoder = _Encoder(
-            network, _load_tokenizer(self._weights), self._device, half=self._half, ahead=self._ahead
+            network,
+            _load_tokenizer(self._weights),
+            self._device,
+            half=self._half,
+            compile=self._compile,
+            ahead=self._ahead,
         )
         config = network.config
         self._names: list[str] = [str(config.id2label[index]) for index in range(config.num_labels)]
@@ -395,14 +427,17 @@ class EntityRecognizer(PreparesOnGpu, Model[str, NerParams]):
         PyTorch device, or ``"auto"``.
     half : bool
         Use 16-bit floats.
+    compile : bool
+        Compile the network; see :mod:`anybatch.presets.compiling`.
     """
 
     task = "ner"
 
-    def __init__(self, weights: str, *, device: str, half: bool) -> None:
+    def __init__(self, weights: str, *, device: str, half: bool, compile: bool = False) -> None:
         self._weights: str = weights
         self._device: torch.device = resolve_device(device)
         self._half: bool = half
+        self._compile: bool = compile
 
     @override
     def load(self) -> None:
@@ -410,7 +445,9 @@ class EntityRecognizer(PreparesOnGpu, Model[str, NerParams]):
         disable_progress_bar()
         network = AutoModelForTokenClassification.from_pretrained(self._weights)
         tokenizer = _load_tokenizer(self._weights)
-        self._encoder: _Encoder = _Encoder(network, tokenizer, self._device, half=self._half, ahead=self._ahead)
+        self._encoder: _Encoder = _Encoder(
+            network, tokenizer, self._device, half=self._half, compile=self._compile, ahead=self._ahead
+        )
         names = [str(network.config.id2label[index]) for index in range(network.config.num_labels)]
         # As the pipeline reads them: whether the label always starts an entity, what
         # neighbors must share to be joined, and the name in the response. Only "B-"
@@ -589,7 +626,9 @@ class EntityRecognizer(PreparesOnGpu, Model[str, NerParams]):
         ]
 
 
-def create(weights: str, *, device: str = "auto", half: bool = False) -> TextClassifier | EntityRecognizer:
+def create(
+    weights: str, *, device: str = "auto", half: bool = False, compile: bool = False
+) -> TextClassifier | EntityRecognizer:
     """Create the preset.
 
     Parameters
@@ -600,6 +639,8 @@ def create(weights: str, *, device: str = "auto", half: bool = False) -> TextCla
         PyTorch device; ``"auto"`` takes a GPU if there is one.
     half : bool
         Use 16-bit floats.
+    compile : bool
+        Compile the network; see :mod:`anybatch.presets.compiling`.
 
     Returns
     -------
@@ -617,9 +658,9 @@ def create(weights: str, *, device: str = "auto", half: bool = False) -> TextCla
         raise PresetError(f"Cannot read the configuration of {weights}: {exc}") from exc
     architecture = next(iter(config.architectures or ()), "unknown")
     if architecture.endswith("ForSequenceClassification"):
-        return TextClassifier(weights, device=device, half=half)
+        return TextClassifier(weights, device=device, half=half, compile=compile)
     if architecture.endswith("ForTokenClassification"):
-        return EntityRecognizer(weights, device=device, half=half)
+        return EntityRecognizer(weights, device=device, half=half, compile=compile)
     raise PresetError(
         f"{weights} is neither a text classifier nor a model for entities, but {architecture}. "
         + "For text embeddings, use the preset 'embeddings'."

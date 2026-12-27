@@ -49,6 +49,37 @@ shows which one it is when it starts, on the line `prepare ahead` and in the log
 Everything else runs one batch after another, whatever the option: OCR, ONNX, your own models, and any
 model on the CPU. The option changes when a batch starts, not how it is computed.
 
+### Compiled networks
+
+`--compile` is for small text models on an NVIDIA GPU, in the presets `embeddings`, `rerank`, and `transformers`.
+Such models spend most of a batch starting operations from Python. The option compiles the network with
+`torch.compile` and records its operations into CUDA graphs, which start all of them at once.
+
+Requests per second without the option and with it, on an RTX 5060 Ti with `--half`, for sentences of 4 to 63
+words and, for the reranker, 10 of them in a request:
+
+| Model | 1 client | 8 clients | 64 clients |
+|---|---:|---:|---:|
+| `multilingual-e5-small` | 367 → 769 (2.1x) | 1046 → 2138 (2.0x) | 3141 → 4497 (1.4x) |
+| `ms-marco-MiniLM-L6-v2` | 171 → 337 (2.0x) | 720 → 930 (1.3x) | 887 → 1097 (1.2x) |
+| DistilBERT classifier | 571 → 502 (0.9x) | 1596 → 1930 (1.2x) | 3338 → 4038 (1.2x) |
+
+DistilBERT lost 12% with one client, so compare both ways with [`anybatch bench`](#measure-first). The labels were
+the same; scores differed by up to 0.008 and the numbers of a vector by up to 0.0003. The larger the batch and the
+longer the texts, the smaller the gain: 32 texts of 256 tokens took 4% to 12% less time. Large models have not
+been measured, but they keep the GPU busy anyway.
+
+- **The start takes longer**, 9 to 16 seconds instead of 3 to 5 for these models, and 7 to 10 the next time: the
+  network is compiled once, and then a graph is recorded for each of up to 40 shapes. PyTorch keeps the compiled
+  code in a temporary folder; set `TORCHINDUCTOR_CACHE_DIR` to a folder that outlives the container to keep it.
+- **Batches are padded to a few shapes**: 2, 4, 8, 16, or 32 texts of 16, 32, 64, 128, 160, 192, 224, or 256
+  tokens. Larger batches and longer texts run as without the option.
+- **Some requests are not compiled**: those with a prompt, for embedding models that leave the prompt out of the
+  average.
+- **It needs recent libraries**, tested with PyTorch from 2.9 on, transformers 5.27, and sentence-transformers 6.3.
+  With older ones the server may refuse to start and say that the model cannot be compiled.
+- On a CPU the option works too, but needs a C++ compiler.
+
 ## Measure first
 
 `anybatch bench` loads a running server. Each client sends its next request when the previous one is

@@ -25,7 +25,7 @@ What is done, and what comes next.
 
 What can make the server faster, the most valuable first. The order weighs the expected gain, how many
 models get it, and the work it takes. Figures marked *measured* come from an RTX 5060 Ti with 16 CPU cores;
-the rest are guesses until a prototype has been measured. Only item 1 is done.
+the rest are guesses until a prototype has been measured. Items 1 and 2 are done, item 2 for texts only.
 
 Small models leave the GPU idle: with `--half` and many clients it was busy about 40% of the time for
 `multilingual-e5-small` and 57% for `yolo11n.pt` (*measured*). Items 1, 2, and 8 are for them. BGE, Qwen3, and
@@ -34,7 +34,7 @@ Small models leave the GPU idle: with `--half` and many clients it was busy abou
 | | What | For | What to expect |
 |---:|---|---|---|
 | 1 | ✅ **Prepare the next batch while the GPU computes the current one** | `yolo` and `timm`; `--prepare-ahead` for texts | 14% to 20% more requests per second for `yolo11n.pt` with `--half` and 64 clients (*measured*). Nothing for `resnet18` and `resnet50` from timm, -1% to +1% (*measured*). Text models gained at most 6% and lost as much with few clients, so it is off for them by default: `multilingual-e5-small` waits for operations to start, which is item 2 |
-| 2 | **`torch.compile` and CUDA graphs**, as an option. With `--half`, `multilingual-e5-small` takes 2.3 ms for 1 text and 2.9 ms for 32 (*measured*): most of it is starting operations | Small models on PyTorch | Unknown. Slower start, and lengths have to be rounded up to a few sizes |
+| 2 | ✅ **`torch.compile` and CUDA graphs** for texts: [`--compile`](batching.md#compiled-networks). With `--half`, `multilingual-e5-small` takes 2.3 ms for 1 text and 2.9 ms for 32 (*measured*): most of it is starting operations | `embeddings`, `rerank`, `transformers`; not done for `yolo` and `timm` | With `--half`, 2 times more requests per second for `multilingual-e5-small` with up to 8 clients and 1.4 times more with 64; 1.2 times more for MiniLM and DistilBERT with 64, but 12% fewer for DistilBERT with one client (*measured*). The networks of `yolo11n` and `resnet18` alone took 45% and 15% less time for 16 images (*measured*) |
 | 3 | **Batches without padding**, limited by the number of tokens rather than texts. Needs Flash Attention and 16-bit floats | `embeddings` first, as `sentence-transformers` can do it already; `rerank` and `transformers` need code of our own | At 500 tokens, a batch without padding and its mask took 9% less time for BGE, 17% for Qwen3-Reranker, and 30% for MiniLM (*measured*). More for texts of mixed length |
 | 4 | **TensorRT** for exported models | `yolo`, then `timm` and `onnx` | 3 times for the network of YOLO26m alone, [by the figures of ultralytics](https://docs.ultralytics.com/integrations/tensorrt) for another GPU. Most for models from `m` up |
 | 5 | **Compute the instruction and the query once** for all documents of a request | Qwen3-Reranker | Up to 2 times for short documents, about 20% for long ones |

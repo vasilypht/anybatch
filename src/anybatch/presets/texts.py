@@ -132,6 +132,7 @@ def pad(
     device: torch.device,
     *,
     ahead: bool = False,
+    width: int | None = None,
 ) -> dict[str, torch.Tensor]:
     """Join tokenized texts into a batch.
 
@@ -148,6 +149,9 @@ def pad(
         Where to put the batch.
     ahead : bool
         Do not wait for the work queued on the device.
+    width : int | None
+        Pad to this many tokens, at least as many as the longest text has.
+        ``None`` pads to the longest text.
 
     Returns
     -------
@@ -161,9 +165,14 @@ def pad(
     }
     names = list(texts[0])
     if fillers["input_ids"] is None or not set(names) <= fillers.keys():
-        padded = tokenizer.pad([dict(text) for text in texts], return_tensors="pt")
+        padded = tokenizer.pad(
+            [dict(text) for text in texts],
+            padding=True if width is None else "max_length",
+            max_length=width,
+            return_tensors="pt",
+        )
         return {name: cast(torch.Tensor, value).to(device) for name, value in padded.items()}
-    width = max(len(text["input_ids"]) for text in texts)
+    width = width or max(len(text["input_ids"]) for text in texts)
     is_left = tokenizer.padding_side == "left"
     batch = new_buffer((len(names), len(texts), width), torch.int64, ahead=ahead)
     for field, name in zip(batch.numpy(), names, strict=True):
