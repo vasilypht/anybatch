@@ -99,6 +99,7 @@ texts, most of them short; for the rerankers, up to 10 of them in a request:
 | `Qwen3-Reranker-0.6B` | 14 → 21 (1.5x) | 17 → 19 (1.2x) | 16 → 19 (1.2x) |
 | `Qwen3-Embedding-0.6B` | 86 → 86 (1.0x) | 212 → 252 (1.2x) | 318 → 400 (1.3x) |
 | DistilBERT classifier | 553 → 554 (1.0x) | 1260 → 1451 (1.2x) | 1937 → 2499 (1.3x) |
+| `bert-base-NER` | 295 → 298 (1.0x) | 762 → 818 (1.1x) | 1123 → 1437 (1.3x) |
 | `multilingual-e5-small` | 358 → 361 (1.0x) | 1140 → 941 (0.8x) | 2035 → 2681 (1.3x) |
 
 `multilingual-e5-small` lost 17% with 8 clients, although its network took no longer for the same batches. Up to
