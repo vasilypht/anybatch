@@ -237,6 +237,7 @@ lines read with it. anybatch uses 32-bit floats, so scores equal those of
 | `--device` | `auto` | PyTorch device |
 | `--model-dir` | `~/.EasyOCR` | Folder with the weights; missing ones are downloaded |
 | `--canvas-size` | 2560 | Pages with a longer side are shrunk to this for finding lines |
+| `--half` | off | 16-bit floats, meant for GPUs |
 
 | Parameter | Default | |
 |---|---|---|
