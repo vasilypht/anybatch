@@ -17,6 +17,7 @@ import torch.nn.functional as F
 from compiled import COMPILE_OR_NOT
 from sentence_transformers import CrossEncoder, SentenceTransformer
 from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
+from test_rerank import save_language_model
 from transformers import (
     BertConfig,
     BertForSequenceClassification,
@@ -196,6 +197,56 @@ async def test_scores_match_single_pairs(tmp_path: Path, rows: list[int], archit
         scores = {row["index"]: row["relevance_score"] for row in result.output["results"]}
         expected = [float(reference.predict([("total", document)])[0]) for document in documents[:count]]
         np.testing.assert_allclose([scores[index] for index in range(count)], expected, atol=1e-5)
+
+
+@pytest.mark.parametrize("rectangle", [128 * 512, 700], ids=["one row", "several rows"])
+def test_instruction_and_query_are_computed_once(
+    tmp_path: Path, rows: list[int], monkeypatch: pytest.MonkeyPatch, rectangle: int
+) -> None:
+    monkeypatch.setattr(packing, "_MAX_RECTANGLE", rectangle)
+    weights = save_language_model(tmp_path)
+    documents = [text.replace("query", "find").replace("passage", ":") for text in some_texts(20)]
+    documents += [documents[3], "", "total", "total order"]
+    queries = ["goods " * 9 + word for word in ("total", "invoice")]
+    texts = [(queries[index % 2], document) for index, document in enumerate(documents)]
+    computed: list[int] = []
+
+    def count(module: torch.nn.Module, inputs: tuple[torch.Tensor], _output: torch.Tensor) -> None:
+        if isinstance(module, torch.nn.Embedding):
+            computed.append(inputs[0].numel())
+
+    model = rerank.create(weights, device="cpu")
+    model.load()
+    pairs = [
+        pair
+        for query, document in texts
+        for pair in model._tokenize(  # pyright: ignore[reportPrivateUsage]
+            rerank.RerankInput(query=query, documents=[document]), "find goods", truncate=True
+        )
+    ]
+    rows.clear()
+    with torch.nn.modules.module.register_module_forward_hook(count):
+        scores = list(model.forward.direct(pairs))
+    assert (max(rows) == len(texts)) is (rectangle > 700)
+    # The instruction and the query are more than 10 tokens of each pair.
+    assert sum(computed) < sum(map(len, pairs)) - 5 * len(pairs)
+    reference = CrossEncoder(weights, device="cpu")
+    expected = [float(reference.predict([pair])[0]) for pair in texts]
+    np.testing.assert_allclose(scores, expected, atol=1e-4)
+    assert np.std(expected) > 1e-3
+
+
+def test_common_beginnings_are_found() -> None:
+    generator = np.random.default_rng(0)
+    # Two different tokens, so that many texts begin alike and some are equal.
+    texts = [generator.integers(0, 2, int(size)).tolist() for size in generator.integers(1, 9, 60)]
+    starts = [0, *np.cumsum([len(text) for text in texts]).tolist()]
+    ids = np.concatenate(texts)
+    sources, kept = packing._find_shared(ids, starts)  # pyright: ignore[reportPrivateUsage]
+    beginnings = [tuple(text[: end + 1]) for text in texts for end in range(len(text))]
+    # Tokens share a place exactly when everything up to them is equal.
+    assert len(set(zip(sources.tolist(), beginnings, strict=True))) == len(set(beginnings)) == len(kept)
+    assert sources[kept].tolist() == list(range(len(kept)))
 
 
 @pytest.mark.parametrize("rectangle", [128 * 512, 300], ids=["one row", "several rows"])
