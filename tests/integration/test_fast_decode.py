@@ -22,6 +22,7 @@ from anybatch.console.files import _draw_result  # pyright: ignore[reportPrivate
 from anybatch.console.inputs import Item
 from anybatch.console.session import Result, Session
 from anybatch.inputs import ImageDecoder, full_size
+from anybatch.presets import PresetError
 from anybatch.presets import paddleocr as paddleocr_preset
 from anybatch.presets import timm as timm_preset
 from anybatch.presets import yolo as yolo_preset
@@ -178,3 +179,28 @@ def test_reduced_pixels_are_those_of_pillow(reduction: int, options: dict[str, o
     _ = image.draft("RGB", (405 // reduction, 539 // reduction))
     np.testing.assert_array_equal(pixels, np.array(ImageOps.exif_transpose(image)))
     assert full_size(pixels) == (539, 405)
+
+
+@pytest.mark.parametrize(("margin", "height"), [(0.5, 376), (1, 751), (2, 1501), (2.7, 1501), (3, 3001)])
+@pytest.mark.usefixtures("workdir")
+async def test_margin_decides_how_small_a_photo_gets(margin: float, height: int) -> None:
+    photo = large_photo("zidane.jpg", height=3001)
+    model = yolo_preset.create("yolo11n.pt", device="cpu", imgsz=960, fast_decode=True, decode_margin=margin)
+    (output,), shapes = await answers(model, [photo])
+    assert shapes[0][0] == height
+    assert output["height"] == 3001
+    boxes = [found["box"] for found in cast(list[dict[str, list[float]]], output["detections"])]
+    assert max(box[3] for box in boxes) > 2900
+
+
+@pytest.mark.parametrize("name", ["yolo", "timm", "paddleocr"])
+def test_wrong_margin_is_refused(name: str) -> None:
+    create, options = {
+        "yolo": (yolo_preset.create, {"weights": "yolo11n.pt"}),
+        "timm": (timm_preset.create, {"weights": "resnet18"}),
+        "paddleocr": (paddleocr_preset.create, {}),
+    }[name]
+    with pytest.raises(PresetError, match="without --fast-decode"):
+        _ = create(**options, decode_margin=2)
+    with pytest.raises(PresetError, match="must be positive"):
+        _ = create(**options, fast_decode=True, decode_margin=0)

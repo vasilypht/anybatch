@@ -53,6 +53,7 @@ from anybatch.errors import InvalidInputError
 from anybatch.inputs import Image, full_size
 from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
+from anybatch.presets.decoding import pick_margin
 from anybatch.presets.onnx_session import check_gpu, pick_gpu, warn_if_gpu_lost
 
 if TYPE_CHECKING:
@@ -169,18 +170,18 @@ class PaddleOcr(Model[Image, OcrParams]):
         ``"cpu"``, ``"cuda"``, ``"cuda:1"``, or ``"auto"``.
     is_rtl : bool
         Whether the language is written from right to left.
-    fast_decode : bool
-        Decode large JPEG files at a reduced size, but not smaller than the
-        models see it. Results change slightly.
+    decode_margin : float | None
+        Decode large JPEG files at a reduced size that leaves at least this
+        many times more pixels per side than the models see. ``None`` for the full size.
     """
 
     task = "ocr"
 
-    def __init__(self, config: "DictConfig", *, device: str, is_rtl: bool, fast_decode: bool = False) -> None:
+    def __init__(self, config: "DictConfig", *, device: str, is_rtl: bool, decode_margin: float | None = None) -> None:
         self._config: DictConfig = config
         self._device: str = device
         self._is_rtl: bool = is_rtl
-        self._fast_decode: bool = fast_decode
+        self._decode_margin: float | None = decode_margin
 
     @override
     def load(self) -> None:
@@ -222,9 +223,13 @@ class PaddleOcr(Model[Image, OcrParams]):
         Returns
         -------
         float
-            The scale; 1 without ``fast_decode``.
+            The scale; 1 without ``decode_margin``.
         """
-        return self._config.Global.max_side_len / max(height, width) if self._fast_decode else 1.0
+        return (
+            1.0
+            if self._decode_margin is None
+            else self._decode_margin * self._config.Global.max_side_len / max(height, width)
+        )
 
     @batched(max_batch_size=1, max_wait_ms=0, key=_shape)
     def detect(self, pages: list[npt.NDArray[np.float32]]) -> list[npt.NDArray[np.float32]]:
@@ -442,6 +447,7 @@ def create(
     device: str = "auto",
     model_dir: str | None = None,
     fast_decode: bool = False,
+    decode_margin: float | None = None,
 ) -> PaddleOcr:
     """Create the preset.
 
@@ -461,8 +467,10 @@ def create(
         Folder with the weights; missing ones are downloaded there. By default
         see :func:`_default_folder`.
     fast_decode : bool
-        Decode large JPEG files at a reduced size, but not smaller than the
-        models see it. Results change slightly.
+        Decode large JPEG files at a reduced size. Results change slightly.
+    decode_margin : float | None
+        With `fast_decode`, how many times more pixels per side to leave than
+        the models see, 2000. By default 1.
 
     Returns
     -------
@@ -472,8 +480,10 @@ def create(
     Raises
     ------
     PresetError
-        If there is no model for the language, or the device is not available.
+        If there is no model for the language, or the device is not available,
+        or `decode_margin` does not fit.
     """
+    margin = pick_margin(fast_decode, decode_margin, default=1.0)
     gpu = pick_gpu(device)
     # rapidocr prints through a handler of its own, which would break the JSON
     # log. Its warnings now take the same path as all others.
@@ -493,7 +503,7 @@ def create(
     # Not RapidOCR(params=...).cfg: before version 3.10 it loads the networks at once.
     config = ParseParams.update_batch(ParseParams.load(DEFAULT_CFG_PATH), settings)
     config.Global.model_root_dir = model_dir or _default_folder()
-    return PaddleOcr(config, device=device, is_rtl=model == "arabic", fast_decode=fast_decode)
+    return PaddleOcr(config, device=device, is_rtl=model == "arabic", decode_margin=margin)
 
 
 def _default_folder() -> Path:

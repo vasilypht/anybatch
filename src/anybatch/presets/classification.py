@@ -8,12 +8,6 @@ from pydantic import Field
 
 from anybatch.model import Params
 
-# With --fast-decode, an image keeps this many times more pixels per side than the
-# network takes. On 128 photos of 12 megapixels, mAP50 of yolo11m was 0.784 with the
-# margin, as without the option, but 0.770 without the margin. Scores of resnet50
-# changed by 0.02 with it and by 0.04 without.
-DECODE_MARGIN = 2
-
 
 class ClassifyParams(Params):
     """Parameters of a classification request.

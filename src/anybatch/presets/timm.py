@@ -26,7 +26,8 @@ from timm.data.transforms_factory import create_transform
 from anybatch.inputs import Image
 from anybatch.model import Deferred, Model, batched
 from anybatch.presets import PresetError
-from anybatch.presets.classification import DECODE_MARGIN, ClassifyParams, describe_classes
+from anybatch.presets.classification import ClassifyParams, describe_classes
+from anybatch.presets.decoding import pick_margin
 from anybatch.presets.devices import PreparesOnGpu, channels_last, finish_later, resolve_device, upload_batch
 
 
@@ -47,9 +48,9 @@ class TimmClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
         PyTorch device, or ``"auto"``.
     half : bool
         Use 16-bit floats.
-    fast_decode : bool
-        Decode large JPEG files at a reduced size, but not smaller than the
-        network needs. Results change slightly.
+    decode_margin : float | None
+        Decode large JPEG files at a reduced size that leaves at least this
+        many times more pixels per side than the network takes. ``None`` for the full size.
     """
 
     task = "classify"
@@ -63,14 +64,14 @@ class TimmClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
         labels: list[str] | None,
         device: str,
         half: bool,
-        fast_decode: bool = False,
+        decode_margin: float | None = None,
     ) -> None:
         self._weights: str = weights
         self._checkpoint: str | None = checkpoint
         self._labels: list[str] | None = labels
         self._device: torch.device = resolve_device(device)
         self._dtype: torch.dtype = torch.float16 if half else torch.float32
-        self._fast_decode: bool = fast_decode
+        self._decode_margin: float | None = decode_margin
 
     @override
     def load(self) -> None:
@@ -106,9 +107,9 @@ class TimmClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
         Returns
         -------
         float
-            The scale; 1 without ``fast_decode``.
+            The scale; 1 without ``decode_margin``.
         """
-        return DECODE_MARGIN * self._shrunk_side / min(height, width) if self._fast_decode else 1.0
+        return 1.0 if self._decode_margin is None else self._decode_margin * self._shrunk_side / min(height, width)
 
     @batched(max_batch_size=32, max_wait_ms=0)
     def forward(
@@ -158,6 +159,7 @@ def create(
     device: str = "auto",
     half: bool = False,
     fast_decode: bool = False,
+    decode_margin: float | None = None,
 ) -> TimmClassifier:
     """Create the preset.
 
@@ -175,8 +177,10 @@ def create(
     half : bool
         Use 16-bit floats.
     fast_decode : bool
-        Decode large JPEG files at a reduced size, but not smaller than the
-        network needs. Results change slightly.
+        Decode large JPEG files at a reduced size. Results change slightly.
+    decode_margin : float | None
+        With `fast_decode`, how many times more pixels per side to leave than
+        the network takes. By default 2.
 
     Returns
     -------
@@ -186,8 +190,10 @@ def create(
     Raises
     ------
     PresetError
-        If timm has no such model, or a file is missing.
+        If timm has no such model, or a file is missing,
+        or `decode_margin` does not fit.
     """
+    margin = pick_margin(fast_decode, decode_margin)
     if ":" not in weights:
         # timm.is_model() ignores the part after the dot, which names the
         # weights; without weights to load, only the architecture matters.
@@ -205,9 +211,7 @@ def create(
             raise PresetError("A checkpoint does not name its classes; add --labels cat,dog or --labels names.txt.")
         if not Path(checkpoint).is_file():
             raise PresetError(f"There is no file {checkpoint}.")
-    return TimmClassifier(
-        weights, checkpoint=checkpoint, labels=labels, device=device, half=half, fast_decode=fast_decode
-    )
+    return TimmClassifier(weights, checkpoint=checkpoint, labels=labels, device=device, half=half, decode_margin=margin)
 
 
 def _class_names(network: torch.nn.Module) -> list[str]:
