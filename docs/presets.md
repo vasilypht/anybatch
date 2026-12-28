@@ -118,11 +118,12 @@ takes the smallest of these sizes that leaves enough. For YOLO with `--imgsz 640
 |---|---|---|
 | 0.5 | 500x375 | 480x360 |
 | 1 | 1000x750 | 960x720 |
-| 1.5 | 2000x1500 | 960x720 |
+| 1.5 | 1000x750 | 960x720 |
 | 2, the default | 2000x1500 | full size |
 | 4 | full size | full size |
 
-So for photos that are only somewhat large, try 1.5:
+So for photos that are only somewhat large, try 1.5. If some are much larger, it applies to them too: 4000x3000 is
+then decoded at 1000x750, as with 1:
 
 ```bash
 anybatch serve yolo11n.pt --fast-decode --decode-margin 1.5
