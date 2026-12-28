@@ -89,9 +89,10 @@ formats. Boxes still refer to the original photo.
 |---|---|---|---|
 | `yolo`, detection and segmentation | 1000x750 | 52 ms instead of 97 | `yolo11n.pt` on 128 photos: mAP50-95 is 0.481 both ways, but only 557 of 641 boxes are nearly the same |
 | `timm`, `yolo` for classification | 1000x750 | 52 ms instead of 97, and resizing 8 ms instead of 76 | `resnet50` on 96 photos: the same class for 92 |
-| `paddleocr` | 2000x1500 | 58 ms instead of 97 | 8 drawn pages with letters from 24 pixels: the same text, no mistakes |
+| `paddleocr` | 2000x1500 | 58 ms instead of 97 | 30 drawn pages with letters of 24 to 48 pixels: mistakes in 1 line of 360 instead of 19 |
 
-The photos were small ones from COCO, enlarged and with noise added. The option is off by default, because
+The photos were small ones from COCO, enlarged and with noise added. Measured on a CPU; scans
+and phone photos of real pages have not been tried. The option is off by default, because
 the results differ a little from those of the libraries, which shrink the full photo and get other pixels.
 Turn it on if your photos are large and the CPU cores are busy.
 
