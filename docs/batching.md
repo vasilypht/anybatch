@@ -452,6 +452,23 @@ and 30% with 64.
 **EasyOCR** needs memory: the server took up to 6.6 GB with batches of 4 pages. With 64 clients it was
 slower than with 32.
 
+### EasyOCR with 16-bit floats
+
+Requests per second without `--half` and with it, on an RTX 5060 Ti, for drawn pages with the noise of a scanner:
+
+| Pages | 1 client | With `--half` | 8 clients | With `--half` | 32 clients | With `--half` |
+|---|---:|---:|---:|---:|---:|---:|
+| 600x800, 10 lines | 10.4 | 12.4 | 21.6 | 32.5 | 24.5 | 41.4 |
+| 1240x1754, 28 lines | 2.7 | 3.3 | 5.5 | 8.4 | 4.0 | 7.3 |
+
+These are means of two runs of 10 seconds, 20 with 32 clients. The server took 4.8 GB of memory instead of 6.3.
+
+The text hardly changed: 1047 of 1050 lines were the same, on these 48 pages and 128 photos of COCO. Most scores
+differ little, but about 1 line in 100 got a score up to 0.26 higher or lower with the same text. The score of
+EasyOCR leaves out the steps where the network sees no character. Where "no character" and a character are
+equally likely, the smallest difference decides whether the step counts. With 32-bit floats scores also jumped
+like that between two runs, but less often. Keep this in mind when you filter by `min_score`.
+
 To compare a preset with calling its library for each request, run this in a clone of the repository:
 
 ```bash

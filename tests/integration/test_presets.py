@@ -196,7 +196,8 @@ def page(lines: list[str], *, size: tuple[int, int] = (640, 400), tilt: float = 
 # As errors, these warnings would turn off the 8-bit numbers of EasyOCR, and the
 # test would pass even if the preset used them.
 @pytest.mark.filterwarnings("ignore:torch.ao.quantization is deprecated", "ignore:torch.quantize_per_tensor")
-async def test_easyocr_matches_readtext(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("half", "tolerance"), [(False, 1e-3), (True, 0.02)], ids=["32 bits", "16 bits"])
+async def test_easyocr_matches_readtext(tmp_path: Path, half: bool, tolerance: float) -> None:
     pages = [
         page(["Invoice 2041", "Total: 1250.00", "Thank you for your order"]),
         page(["One line"]),
@@ -205,7 +206,7 @@ async def test_easyocr_matches_readtext(tmp_path: Path) -> None:
         page(["Faint print on paper", "Total 17"], ink=235),
         page([f"Row {index} of a long page" for index in range(14)], size=(640, 900)),
     ] * 2
-    model = easyocr_preset.create(("en",), device="cpu")
+    model = easyocr_preset.create(("en",), device="cpu", half=half)
     outputs = await run_together(
         model,
         pages,
@@ -220,7 +221,7 @@ async def test_easyocr_matches_readtext(tmp_path: Path) -> None:
         lines = output["lines"]
         assert isinstance(lines, list)
         assert [line["text"] for line in lines] == [text for _, text, _ in expected]
-        np.testing.assert_allclose([line["score"] for line in lines], [score for *_, score in expected], atol=1e-3)
+        np.testing.assert_allclose([line["score"] for line in lines], [score for *_, score in expected], atol=tolerance)
         for line, (polygon, *_) in zip(lines, expected, strict=True):
             np.testing.assert_allclose(line["polygon"], np.asarray(polygon, dtype=float))
 

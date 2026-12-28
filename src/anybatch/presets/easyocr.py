@@ -148,6 +148,41 @@ class _Reader(Protocol):
     model_lang: str
 
 
+class _HalfNetwork(torch.nn.Module):
+    """A network computed with 16-bit floats behind a 32-bit interface.
+
+    EasyOCR itself feeds the recognizer and turns its output into scores. With
+    16-bit logits it would also compute the probabilities with 16 bits.
+
+    Parameters
+    ----------
+    network : torch.nn.Module
+        Network of EasyOCR; it is converted in place.
+    """
+
+    def __init__(self, network: torch.nn.Module) -> None:
+        super().__init__()
+        self._network: torch.nn.Module = network.half()
+
+    @override
+    def forward(self, lines: torch.Tensor, text: torch.Tensor) -> torch.Tensor:
+        """Compute the logits of a batch.
+
+        Parameters
+        ----------
+        lines : torch.Tensor
+            Normalized lines, ``(lines, 1, height, width)``.
+        text : torch.Tensor
+            Second argument of EasyOCR's recognizers, passed on as it is.
+
+        Returns
+        -------
+        torch.Tensor
+            Logits as 32-bit floats, ``(lines, steps, characters)``.
+        """
+        return self._network(lines.half(), text).float()
+
+
 class EasyOcr(Model[Image, OcrParams]):
     """Text detection and recognition.
 
@@ -162,6 +197,8 @@ class EasyOcr(Model[Image, OcrParams]):
         are downloaded.
     canvas_size : int
         Pages with a longer side are shrunk to it for detection.
+    half : bool
+        Use 16-bit floats in both networks; meant for GPUs.
     """
 
     task = "ocr"
@@ -173,11 +210,13 @@ class EasyOcr(Model[Image, OcrParams]):
         device: str = "auto",
         model_dir: str | None = None,
         canvas_size: int = 2560,
+        half: bool = False,
     ) -> None:
         self._langs: tuple[str, ...] = langs
         self._device: torch.device = resolve_device(device)
         self._model_dir: str | None = model_dir
         self._canvas_size: int = canvas_size
+        self._dtype: torch.dtype = torch.float16 if half else torch.float32
 
     @override
     def load(self) -> None:
@@ -193,8 +232,9 @@ class EasyOcr(Model[Image, OcrParams]):
                 quantize=False,
             ),
         )
-        self._detector: torch.nn.Module = _unwrap(reader.detector)
-        self._recognizer: torch.nn.Module = _unwrap(reader.recognizer).eval()
+        self._detector: torch.nn.Module = _unwrap(reader.detector).to(self._dtype)
+        recognizer = _unwrap(reader.recognizer).eval()
+        self._recognizer: torch.nn.Module = _HalfNetwork(recognizer) if self._dtype == torch.float16 else recognizer
         self._converter: object = reader.converter
         self._is_rtl: bool = reader.model_lang == "arabic"
         # The recognizer knows whole scripts; characters of languages that
@@ -218,7 +258,7 @@ class EasyOcr(Model[Image, OcrParams]):
             ``(height, width, 2)``, at half resolution.
         """
         with torch.inference_mode():
-            pixels = torch.from_numpy(np.stack([page.pixels for page in pages])).to(self._device)
+            pixels = torch.from_numpy(np.stack([page.pixels for page in pages])).to(self._device, self._dtype)
             maps, _ = self._detector(pixels)
             return list(maps.float().cpu().numpy())
 
@@ -330,6 +370,7 @@ def create(
     device: str = "auto",
     model_dir: str | None = None,
     canvas_size: int = 2560,
+    half: bool = False,
 ) -> EasyOcr:
     """Create the preset.
 
@@ -343,13 +384,15 @@ def create(
         Folder with the weights.
     canvas_size : int
         Pages with a longer side are shrunk to it for detection.
+    half : bool
+        Use 16-bit floats in both networks; meant for GPUs.
 
     Returns
     -------
     EasyOcr
         Model, not loaded.
     """
-    return EasyOcr(langs, device=device, model_dir=model_dir, canvas_size=canvas_size)
+    return EasyOcr(langs, device=device, model_dir=model_dir, canvas_size=canvas_size, half=half)
 
 
 def _unwrap(network: torch.nn.Module) -> torch.nn.Module:
