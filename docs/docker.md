@@ -1,35 +1,31 @@
 # Docker
 
-The [Dockerfile](https://github.com/vasilypht/anybatch/blob/main/Dockerfile) builds an image with the presets you choose, for the CPU or for
-NVIDIA GPUs. There are no ready-made images yet, so the first step is to build one:
+Ready-made images are on [Docker Hub](https://hub.docker.com/r/vasilypht/anybatch), for x86-64 machines. This one
+reads text in images on the CPU:
 
 ```bash
-git clone https://github.com/vasilypht/anybatch && cd anybatch
-
-docker build -t anybatch:yolo --build-arg PRESETS=yolo .
-docker build -t anybatch:yolo-gpu --build-arg PRESETS=yolo --build-arg DEVICE=gpu .
-docker build -t anybatch:yolo-fast --build-arg PRESETS=yolo,tensorrt --build-arg DEVICE=gpu .
+docker run -p 127.0.0.1:8000:8000 -v anybatch:/data vasilypht/anybatch paddleocr
 ```
 
-| Argument | Default | |
-|---|---|---|
-| `PRESETS` | none | [Presets](presets.md) to install, separated by commas: `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`, `transformers`, `sklearn`, `onnx`; and `tensorrt` for [`--tensorrt`](batching.md#tensorrt-for-yolo) |
-| `DEVICE` | `cpu` | `cpu` or `gpu` |
+| Tag | Presets | Device | Download | On the disk |
+|---|---|---|---:|---:|
+| `latest` | All except `yolo` | CPU | 0.7 GB | 3.1 GB |
+| `gpu` | All except `yolo` | NVIDIA GPU | 3.9 GB | 11.6 GB |
+| `yolo` | All | CPU | 0.7 GB | 3.1 GB |
+| `yolo-gpu` | All | NVIDIA GPU | 3.9 GB | 11.6 GB |
 
-Versions of packages come from `uv.lock`. Every image can also keep
-[jobs in Redis](background-jobs.md#several-servers) and send [traces](production.md#tracing).
-
-An image with ONNX, PaddleOCR, and scikit-learn takes 1.4 GB, and one with all PyTorch presets for
-the CPU 2.8 GB. With `DEVICE=gpu` and PyTorch it is about 10 GB, most of it CUDA.
+These tags move to every new release. To stay on one version, name it: `0.0.6`, `0.0.6-gpu`, `0.0.6-yolo`,
+`0.0.6-yolo-gpu`. YOLO has images of its own because of [its license](#licenses). TensorRT is in none of them;
+for [`--tensorrt`](batching.md#tensorrt-for-yolo), [build an image](#build-an-image).
 
 ## Run
 
 What follows the name of the image is what follows `anybatch serve`:
 
 ```bash
-docker run -p 127.0.0.1:8000:8000 -v anybatch:/data anybatch:yolo yolo11n.pt
-docker run -p 127.0.0.1:8000:8000 -v ./models:/models:ro anybatch:yolo /models/best.pt
-docker run -p 127.0.0.1:8000:8000 -v anybatch:/data --gpus all anybatch:yolo-gpu yolo11n.pt
+docker run -p 127.0.0.1:8000:8000 -v anybatch:/data vasilypht/anybatch:yolo yolo11n.pt
+docker run -p 127.0.0.1:8000:8000 -v ./models:/models:ro vasilypht/anybatch:yolo /models/best.pt
+docker run -p 127.0.0.1:8000:8000 -v anybatch:/data --gpus all vasilypht/anybatch:yolo-gpu yolo11n.pt
 ```
 
 > [!WARNING]
@@ -57,18 +53,39 @@ A GPU needs the
 on the host and a driver for CUDA 13. For several GPUs, start one container for each, with
 `--gpus '"device=0"'`, `--gpus '"device=1"'`, and so on.
 
-## A model of your own
+## Build an image
 
-Build an image without presets, or with the one whose packages your model uses, and add to it:
+The [Dockerfile](https://github.com/vasilypht/anybatch/blob/main/Dockerfile) builds a smaller image with only the
+presets you need, or one with TensorRT:
 
 ```bash
-docker build -t anybatch:base .
+git clone https://github.com/vasilypht/anybatch && cd anybatch
+
+docker build -t anybatch:yolo --build-arg PRESETS=yolo .
+docker build -t anybatch:yolo-gpu --build-arg PRESETS=yolo --build-arg DEVICE=gpu .
+docker build -t anybatch:yolo-fast --build-arg PRESETS=yolo,tensorrt --build-arg DEVICE=gpu .
 ```
 
+| Argument | Default | |
+|---|---|---|
+| `PRESETS` | none | [Presets](presets.md) to install, separated by commas: `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`, `transformers`, `sklearn`, `onnx`; and `tensorrt` for [`--tensorrt`](batching.md#tensorrt-for-yolo) |
+| `DEVICE` | `cpu` | `cpu` or `gpu` |
+
+Versions of packages come from `uv.lock`. Every image can also keep
+[jobs in Redis](background-jobs.md#several-servers) and send [traces](production.md#tracing).
+
+An image with ONNX, PaddleOCR, and scikit-learn takes 1.4 GB, and one with all PyTorch presets for
+the CPU 2.8 GB. With `DEVICE=gpu` and PyTorch it is about 10 GB, most of it CUDA.
+
+## A model of your own
+
+Start from a ready-made image, or from a smaller one that you [built](#build-an-image) without presets, and add
+your model, and the packages that the image lacks:
+
 ```dockerfile
-FROM anybatch:base
+FROM vasilypht/anybatch:0.0.6
 USER root
-RUN pip install --no-cache-dir "joblib>=1.4" "scikit-learn>=1.6"
+RUN pip install --no-cache-dir "catboost>=1.2"
 USER anybatch
 COPY my_model.py iris.joblib /app/
 CMD ["/app/my_model.py:Iris"]
@@ -77,5 +94,7 @@ CMD ["/app/my_model.py:Iris"]
 ## Licenses
 
 > [!IMPORTANT]
-> An image with the preset `yolo` contains [ultralytics](https://github.com/ultralytics/ultralytics)
+> The images `yolo` and `yolo-gpu`, and any you build with the preset `yolo`, contain [ultralytics](https://github.com/ultralytics/ultralytics)
 > under AGPL-3.0. Passing such an image on is passing that library on, under its license.
+
+The images for GPUs contain libraries of NVIDIA, such as CUDA and cuDNN, under NVIDIA's own licenses.
