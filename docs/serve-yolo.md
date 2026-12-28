@@ -88,6 +88,9 @@ Each frame is handled on its own: anybatch does not track objects from one frame
   `--half` uses 16-bit floats. `--cuda-graphs` gave [1.3 to 2 times more answers](batching.md#cuda-graphs-of-yolo) for
   `yolo11n.pt` with the same boxes, for about 1.2 GB of the GPU's memory and 3 more seconds at the start. The network of
   `yolo11m.pt` gained nothing from it, so leave it out for models from `m` up.
+- `--half --tensorrt` instead runs the network on NVIDIA's TensorRT: [1.5 to 1.8 times faster](batching.md#tensorrt-for-yolo)
+  than with `--cuda-graphs`, for `yolo11m.pt` as well. It needs another 3.8 GB of packages,
+  `pip install "anybatch[yolo,tensorrt]"`, and about 20 seconds at the first start.
 - `anybatch tune yolo11n.pt photos/*.jpg --clients 32` [tries the options](batching.md#tuning) on your
   machine.
 

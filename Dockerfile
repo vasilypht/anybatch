@@ -2,6 +2,7 @@
 #
 #   docker build -t anybatch:onnx --build-arg PRESETS=onnx .
 #   docker build -t anybatch:yolo-gpu --build-arg PRESETS=yolo --build-arg DEVICE=gpu .
+#   docker build -t anybatch:yolo-fast --build-arg PRESETS=yolo,tensorrt --build-arg DEVICE=gpu .
 #
 # Versions come from uv.lock, except PyTorch for the CPU, which is the same
 # version from PyTorch's own index, and onnxruntime-gpu.
@@ -49,6 +50,8 @@ if [ "$DEVICE" = gpu ] && [ -n "$onnxruntime" ]; then
     uv pip uninstall onnxruntime
     uv pip install "onnxruntime-gpu[cuda,cudnn]==$onnxruntime"
 fi
+# The package of TensorRT for Linux has the libraries for Windows too, 1.9 GB.
+rm -f "$VIRTUAL_ENV"/lib/python3.12/site-packages/tensorrt_libs/*_win_*
 SH
 COPY README.md LICENSE ./
 COPY src src

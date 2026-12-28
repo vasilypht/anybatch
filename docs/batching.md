@@ -140,6 +140,40 @@ the GPU.
 - It is off unless you ask for it. `--no-cuda-graphs` turns it off when a configuration file or a variable has turned
   it on. Without an NVIDIA GPU it only logs a warning.
 
+### TensorRT for YOLO
+
+With `--tensorrt`, NVIDIA's TensorRT runs the network of `yolo` instead of PyTorch, for detection and segmentation on
+an NVIDIA GPU. It helps large networks too, which `--cuda-graphs` does not:
+
+```bash
+pip install "anybatch[yolo,tensorrt]"
+anybatch serve yolo11m.pt --half --tensorrt
+```
+
+Milliseconds of the network alone, without a server, with 16-bit floats on an RTX 5060 Ti, photos of 640x480:
+
+| Model | Photos in a batch | `--cuda-graphs` | `--tensorrt` |
+| --- | --- | --- | --- |
+| `yolo11n.pt` | 1 | 1.1 | 0.8 |
+| `yolo11n.pt` | 16 | 9.7 | 6.1 |
+| `yolo11m.pt` | 1 | 3.3 | 1.9 |
+| `yolo11m.pt` | 16 | 42.9 | 24.3 |
+| `yolo26m.pt` | 16 | 43.0 | 24.6 |
+
+A server gains less than its network, above all with small models, where preparing the photos takes much of the time.
+On 128 photos, TensorRT found 717 of the 719 boxes that `yolo11m.pt` finds with 32-bit floats in PyTorch; PyTorch
+with `--half` found 718.
+
+- **The first start takes longer.** TensorRT tries many ways to run the network on your GPU, 17 to 22 seconds for the
+  models above, and the server keeps the result, an engine of 8 to 42 MB, in `~/.cache/anybatch/tensorrt`. The next
+  start loads it. Other weights, `--imgsz`, `--half`, another GPU, or another version of a library need an engine of their own; old
+  ones are not removed, so delete the folder if it grows.
+- **The packages are large**: pip downloads 3.8 GB, and they take 4.7 GB on the disk. They are for Linux and need a driver
+  for CUDA 13.
+- **Photos of any proportions** in batches of up to 16 use the same engine. Larger batches run on PyTorch.
+- Without `--half` it computes with 32-bit floats. `--cuda-graphs` has to be left out. Without an NVIDIA GPU
+  `--tensorrt` only logs a warning.
+
 ## Measure first
 
 `anybatch bench` loads a running server. Each client sends its next request when the previous one is
@@ -390,9 +424,9 @@ slower than with 32.
 To compare a preset with calling its library for each request, run this in a clone of the repository:
 
 ```bash
-uv run --all-extras python benchmarks/compare.py yolo
-uv run --all-extras python benchmarks/compare.py easyocr
-uv run --all-extras python benchmarks/compare.py paddleocr
-uv run --all-extras python benchmarks/compare.py embeddings
-uv run --all-extras python benchmarks/compare.py transformers
+uv run --all-extras --no-extra tensorrt python benchmarks/compare.py yolo
+uv run --all-extras --no-extra tensorrt python benchmarks/compare.py easyocr
+uv run --all-extras --no-extra tensorrt python benchmarks/compare.py paddleocr
+uv run --all-extras --no-extra tensorrt python benchmarks/compare.py embeddings
+uv run --all-extras --no-extra tensorrt python benchmarks/compare.py transformers
 ```

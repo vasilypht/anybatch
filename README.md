@@ -102,7 +102,7 @@ measurements. [The documentation](https://vasilypht.github.io/anybatch/) also co
 
 ```bash
 git clone https://github.com/vasilypht/anybatch && cd anybatch
-uv sync --all-extras
+uv sync --all-extras --no-extra tensorrt
 uv run ruff format && uv run ruff check && uv run pyright && uv run pytest
 ```
 

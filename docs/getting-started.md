@@ -34,7 +34,7 @@ Clone the repository and use [uv](https://docs.astral.sh/uv/). Commands then sta
 
 ```bash
 git clone https://github.com/vasilypht/anybatch && cd anybatch
-uv sync --all-extras
+uv sync --all-extras --no-extra tensorrt
 uv run anybatch --help
 ```
 
