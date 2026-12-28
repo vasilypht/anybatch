@@ -39,7 +39,7 @@ wheels = [
 
 [[package]]
 name = "anybatch"
-version = "0.0.6"
+version = "0.0.7"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -173,7 +173,7 @@ docs = [{ name = "zensical", specifier = ">=0.1.8" }]
 
 [[package]]
 name = "anybatch-client"
-version = "0.0.6"
+version = "0.0.7"
 source = { editable = "client" }
 dependencies = [
     { name = "anyio" },
