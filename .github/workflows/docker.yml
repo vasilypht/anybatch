@@ -18,6 +18,43 @@ concurrency:
   group: docker-${{ github.ref }}
 
 jobs:
+  # A wrong or expired token shows up here, before a release needs it. Publishes nothing.
+  access:
+    name: Access to Docker Hub
+    # Pull requests from forks get no secrets.
+    if: >-
+      vars.DOCKERHUB_USERNAME != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that the token can publish
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, sys, urllib.error, urllib.parse, urllib.request
+
+          user, token = os.environ["DOCKERHUB_USERNAME"], os.environ["DOCKERHUB_TOKEN"]
+          if not token:
+              sys.exit("::error::The secret DOCKERHUB_TOKEN is not set")
+          query = {"service": "registry.docker.io", "scope": f"repository:{user}/anybatch:pull,push"}
+          request = urllib.request.Request("https://auth.docker.io/token?" + urllib.parse.urlencode(query))
+          request.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode())
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  payload = json.load(response)["token"].split(".")[1]
+          except urllib.error.HTTPError as error:
+              sys.exit(f"::error::Docker Hub refused DOCKERHUB_USERNAME with DOCKERHUB_TOKEN: HTTP {error.code}")
+          # The answer lists what is allowed, which can be less than what was asked for.
+          access = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("access", [])
+          actions = {action for entry in access for action in entry["actions"]}
+          if "push" not in actions:
+              sys.exit(f"::error::DOCKERHUB_TOKEN allows {sorted(actions)}, but publishing needs Read & Write")
+          print("The token can publish")
+          PY
+
   image:
     name: ${{ matrix.tag }}
     if: github.event_name != 'release' || vars.DOCKERHUB_USERNAME != ''
