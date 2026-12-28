@@ -103,5 +103,5 @@ Each frame is handled on its own: anybatch does not track objects from one frame
 
 ## Next
 
-[Docker](docker.md) has an image with YOLO for the CPU and for GPUs. Before others use the server, read
+Images with YOLO for the CPU and for GPUs are on [Docker Hub](docker.md). Before others use the server, read
 [Running in production](production.md).

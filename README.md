@@ -34,6 +34,12 @@ pip install "anybatch[paddleocr]"
 anybatch serve paddleocr
 ```
 
+Or without installing it, in [Docker](https://vasilypht.github.io/anybatch/docker/):
+
+```bash
+docker run -p 127.0.0.1:8000:8000 vasilypht/anybatch paddleocr
+```
+
 In another terminal, send it a [receipt](https://github.com/vasilypht/anybatch/blob/main/examples/receipt.png):
 
 ```bash

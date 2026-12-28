@@ -18,7 +18,7 @@ What is done, and what comes next.
 | ✅ | Playground: try the served model by hand in the browser |
 | ✅ | `anybatch run`: a console for trying a model without a server, and results in JSONL |
 | ✅ | An engine in a process of its own, with one or several API servers: `--engine process`, `--api-server-count` |
-| ✅ | A Dockerfile for CPU and GPU images |
+| ✅ | Images for the CPU and for GPUs on Docker Hub, and a Dockerfile to build your own |
 | ⏳ | Several GPUs |
 
 ## Speed
