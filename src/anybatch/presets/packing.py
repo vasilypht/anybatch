@@ -67,9 +67,10 @@ With 8 clients and short sentences ``multilingual-e5-small`` was 67% faster
 compiled and no faster packed; with 64 clients it was the other way round.
 """
 
-# Putting the texts together in each layer takes time too, so a common beginning
-# of a few tokens, such as one special token, is not worth it. A guess.
-_LEAST_SHARED = 0.1
+# Putting the texts together in each layer takes time too. On an RTX 5060 Ti a
+# batch of Qwen3-Reranker-0.6B took 4% longer with nothing in common, as long as
+# before with 3% of the tokens, and 2% less time with 6%.
+_LEAST_SHARED = 0.05
 
 _ATTENTION = "anybatch_packed"
 # Others may treat positions, windows, or masks in a way that a row would break
