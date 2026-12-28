@@ -50,6 +50,7 @@ service, one model per process.
 | `tools/readme_banner.py` | Draws `docs/images/banner.png` and `banner-dark.png`. |
 | `tools/check_wheels.py` | Checks built wheels in a clean environment; run by the release workflow. |
 | `.github/workflows/release.yml` | Publishes both packages to PyPI when a GitHub release is published. |
+| `.github/workflows/docker.yml` | Publishes the images to Docker Hub when a GitHub release is published; tries them when a pull request changes the build. |
 | `.github/workflows/site.yml` | Publishes the site after a merge to `main`. |
 
 ## Commands
