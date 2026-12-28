@@ -8,11 +8,12 @@ git clone https://github.com/vasilypht/anybatch && cd anybatch
 
 docker build -t anybatch:yolo --build-arg PRESETS=yolo .
 docker build -t anybatch:yolo-gpu --build-arg PRESETS=yolo --build-arg DEVICE=gpu .
+docker build -t anybatch:yolo-fast --build-arg PRESETS=yolo,tensorrt --build-arg DEVICE=gpu .
 ```
 
 | Argument | Default | |
 |---|---|---|
-| `PRESETS` | none | [Presets](presets.md) to install, separated by commas: `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`, `transformers`, `sklearn`, `onnx` |
+| `PRESETS` | none | [Presets](presets.md) to install, separated by commas: `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`, `transformers`, `sklearn`, `onnx`; and `tensorrt` for [`--tensorrt`](batching.md#tensorrt-for-yolo) |
 | `DEVICE` | `cpu` | `cpu` or `gpu` |
 
 Versions of packages come from `uv.lock`. Every image can also keep
@@ -37,6 +38,7 @@ docker run -p 127.0.0.1:8000:8000 -v anybatch:/data --gpus all anybatch:yolo-gpu
 
 - **Weights** that a preset downloads are kept in `/data`. With a volume there, as above, they are
   downloaded once.
+- **Engines of TensorRT**, which `--tensorrt` builds at the first start, are kept in `/data` too.
 - **Without a network**, add `-e HF_HUB_OFFLINE=1` once the weights are on the volume. Otherwise presets
   that use Hugging Face, such as `embeddings`, keep trying to reach it: a start took two minutes instead
   of 7 seconds.

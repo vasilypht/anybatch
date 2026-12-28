@@ -26,6 +26,7 @@ whoever serves this preset has to follow that license or buy another one.
 import ast
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, cast, override
 
 import cv2
@@ -57,6 +58,7 @@ from anybatch.presets.devices import (
     upload_batch,
 )
 from anybatch.presets.yolo_graphs import YoloGraphs
+from anybatch.presets.yolo_tensorrt import YoloEngine, check_installed
 
 if TYPE_CHECKING:
     # onnxruntime is not among the packages of this preset.
@@ -293,6 +295,9 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
     cuda_graphs : bool
         Record CUDA graphs; see :mod:`anybatch.presets.yolo_graphs`. Without a
         GPU it only logs a warning.
+    tensorrt : bool
+        Run the network on TensorRT; see :mod:`anybatch.presets.yolo_tensorrt`.
+        Without a GPU it only logs a warning.
     onnx : _OnnxNetwork | None
         Network to use instead of the weights. It has a device and a precision
         of its own; the others then refer to the code around it.
@@ -308,12 +313,14 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
         imgsz: int | tuple[int, int] = 640,
         half: bool = False,
         cuda_graphs: bool = False,
+        tensorrt: bool = False,
         onnx: _OnnxNetwork | None = None,
     ) -> None:
         self._weights: str = weights
         self._device: torch.device = resolve_device(device)
         self._imgsz: int | tuple[int, int] = imgsz
         self._cuda_graphs: bool = cuda_graphs
+        self._tensorrt: bool = tensorrt
         self._dtype: torch.dtype = torch.float16 if half else torch.float32
         self._onnx: _OnnxNetwork | None = onnx
 
@@ -334,14 +341,27 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
         self._letterbox = LetterBox(self._imgsz, auto=not is_fixed, stride=stride)
         size = self._onnx.exported_size if self._onnx is not None else (stride, stride)
         blank = np.zeros((3, *size), dtype=np.uint8)
-        self._graphs: YoloGraphs | None = None
+        self._faster: YoloGraphs | YoloEngine | None = None
         _ = self.forward.direct([_Prepared(blank, conf=0.99)])
-        if self._cuda_graphs and self._device.type != "cuda":
-            _logger.warning("cuda_graphs_ignored", reason="there is no NVIDIA GPU", device=str(self._device))
-        elif self._cuda_graphs:
-            assert isinstance(network, BaseModel), "create() takes the option only for .pt files"
-            self._graphs = YoloGraphs(network, self._compute, self._device)
-            self._graphs.record(self._usual_sizes())
+        if not (self._cuda_graphs or self._tensorrt):
+            return
+        if self._device.type != "cuda":
+            option = "tensorrt" if self._tensorrt else "cuda_graphs"
+            _logger.warning(f"{option}_ignored", reason="there is no NVIDIA GPU", device=str(self._device))
+            return
+        assert isinstance(network, BaseModel), "create() takes the options only for .pt files"
+        if self._tensorrt:
+            assert isinstance(self._imgsz, int), "only ONNX files have a height and a width"
+            engine = YoloEngine(network, self._compute, self._device, self._imgsz)
+            engine.prepare(Path(self._weights).stem)
+            self._faster = engine
+            # The first batch of an engine is slower.
+            height, width = self._usual_sizes()[0]
+            _ = self.forward.direct([_Prepared(np.zeros((3, height, width), np.uint8), conf=0.99)])
+        else:
+            graphs = YoloGraphs(network, self._compute, self._device)
+            graphs.record(self._usual_sizes())
+            self._faster = graphs
 
     @batched(max_batch_size=16, max_wait_ms=0, key=_shape)
     def forward(self, batch: list[_Prepared]) -> Iterable[_Raw] | Deferred[_Raw]:
@@ -361,7 +381,7 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
             pixels = new_buffer((len(batch), *batch[0].pixels.shape), torch.uint8, ahead=self._ahead)
             _ = np.stack([item.pixels for item in batch], out=pixels.numpy())
             pixels = upload(pixels, self._device, ahead=self._ahead)
-            found = self._graphs.run(pixels) if self._graphs is not None else None
+            found = self._faster.run(pixels) if self._faster is not None else None
             rows, prototypes = found or self._compute(pixels)
 
         def finish(rows: torch.Tensor, prototypes: torch.Tensor | None = None) -> Iterable[_Raw]:
@@ -422,8 +442,12 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
         masks = 4 + len(self._names)
         scores, labels = predictions[:, 4:masks].max(1)
         found = predictions.transpose(1, 2)
+        # Not xywh2xyxy() of ultralytics: it writes into a tensor in two steps, which
+        # an exported network would do too.
+        centers, half = found[..., :2].float(), found[..., 2:4].float() / 2
         columns = (
-            ops.xywh2xyxy(found[..., :4].float()),
+            centers - half,
+            centers + half,
             scores[..., None].float(),
             labels[..., None].float(),
             found[..., masks:].float(),
@@ -712,7 +736,13 @@ class YoloClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
 
 
 def create(
-    weights: str, *, device: str = "auto", imgsz: int | None = None, half: bool = False, cuda_graphs: bool = False
+    weights: str,
+    *,
+    device: str = "auto",
+    imgsz: int | None = None,
+    half: bool = False,
+    cuda_graphs: bool = False,
+    tensorrt: bool = False,
 ) -> YoloDetector | YoloSegmenter | YoloClassifier:
     """Create the model that fits the weights.
 
@@ -730,6 +760,9 @@ def create(
         Use 16-bit floats.
     cuda_graphs : bool
         Record CUDA graphs; only for detection and segmentation.
+    tensorrt : bool
+        Run the network on TensorRT; only for detection and segmentation, and
+        instead of CUDA graphs.
 
     Returns
     -------
@@ -739,22 +772,31 @@ def create(
     Raises
     ------
     PresetError
-        If the weights are for another task, or `cuda_graphs` is given for a
-        classifier.
+        If the weights are for another task, `cuda_graphs` or `tensorrt` is given
+        for a classifier, both are given, or TensorRT is not installed.
     """
     if weights.endswith(".onnx"):
         raise PresetError(f"Serve ONNX files without naming the preset: anybatch serve {weights}")
+    if tensorrt and cuda_graphs:
+        raise PresetError("--tensorrt runs the network without PyTorch, so leave out --cuda-graphs.")
+    if tensorrt and resolve_device(device).type == "cuda":
+        check_installed()
     _redirect_logs()
     # Reads the file a second time in load(), but the task decides the class,
     # and with it the endpoint, before the engine starts.
     task = YOLO(weights).task
     if task == "detect":
-        return YoloDetector(weights, device=device, imgsz=imgsz or 640, half=half, cuda_graphs=cuda_graphs)
+        return YoloDetector(
+            weights, device=device, imgsz=imgsz or 640, half=half, cuda_graphs=cuda_graphs, tensorrt=tensorrt
+        )
     if task == "segment":
-        return YoloSegmenter(weights, device=device, imgsz=imgsz or 640, half=half, cuda_graphs=cuda_graphs)
+        return YoloSegmenter(
+            weights, device=device, imgsz=imgsz or 640, half=half, cuda_graphs=cuda_graphs, tensorrt=tensorrt
+        )
     if task == "classify":
-        if cuda_graphs:
-            raise PresetError("--cuda-graphs is only for detection and segmentation; leave it out for a classifier.")
+        if cuda_graphs or tensorrt:
+            option = "--tensorrt" if tensorrt else "--cuda-graphs"
+            raise PresetError(f"{option} is only for detection and segmentation; leave it out for a classifier.")
         return YoloClassifier(weights, device=device, imgsz=imgsz or 224, half=half)
     raise PresetError(f"{weights} is a {task} model; the yolo preset supports detect, segment, and classify.")
 

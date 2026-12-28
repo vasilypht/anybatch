@@ -87,6 +87,13 @@ rerank = [
     "transformers>=5.12",
 ]
 
+# Not a preset: for --tensorrt of yolo. The libraries take 3.8 GB; their version
+# decides which CUDA they need, and 13 is that of PyTorch.
+tensorrt = [
+    "onnx>=1.17",
+    "tensorrt-cu13>=11.0,<12; sys_platform == 'linux'",
+]
+
 # Not a preset: for --otlp-traces-endpoint.
 otel = [
     "opentelemetry-exporter-otlp-proto-http>=1.30",
