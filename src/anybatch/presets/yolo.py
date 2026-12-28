@@ -411,7 +411,7 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
         float
             The scale; 1 without ``fast_decode``.
         """
-        return self._letterbox_scale(height, width) if self._fast_decode else 1.0
+        return DECODE_MARGIN * self._letterbox_scale(height, width) if self._fast_decode else 1.0
 
     def _letterbox_scale(self, height: int, width: int) -> float:
         """Compute the scale that ``LetterBox`` applies to an image.

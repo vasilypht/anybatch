@@ -378,8 +378,8 @@ later in the same run, it was 639. Padding every photo to a square fills the bat
 
 **Large photos** are limited by decoding, not by the GPU: with 12 megapixels `yolo11n.pt` answered 162
 requests per second for 8 clients, 158 for 32, and 127 for 64. The network sees 640 pixels anyway, so
-shrink photos before sending them if you can, or turn on [`--fast-decode`](presets.md#large-photos). It has
-not been measured on this machine yet.
+shrink photos before sending them if you can, or turn on [`--fast-decode`](presets.md#large-photos). With it,
+`resnet50` answered about 3 times more requests with such photos on this machine.
 
 **PaddleOCR** is slower with batches than without them, at any load. Pages per second for drawn English
 pages:

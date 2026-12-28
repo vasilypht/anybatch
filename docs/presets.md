@@ -82,12 +82,13 @@ pixels are thrown away: YOLO sees 640 of them on the longer side. With `--fast-d
 anybatch serve yolo11n.pt --fast-decode
 ```
 
-A photo never gets smaller than the network needs, so small ones are decoded as before, and so are other
+YOLO and the classifiers keep at least twice as many pixels per side as the network takes, and PaddleOCR as many
+as it uses itself, so small ones are decoded as before, and so are other
 formats. Boxes still refer to the original photo.
 
 | | Photo of 4000x3000 is decoded at | Decoding, one CPU core | Results |
 |---|---|---|---|
-| `yolo`, detection and segmentation | 1000x750 | 52 ms instead of 97 | `yolo11n.pt` on 128 photos: mAP50-95 is 0.481 both ways, but only 557 of 641 boxes are nearly the same |
+| `yolo`, detection and segmentation | 2000x1500 | 58 ms instead of 97 | On 128 photos, mAP50-95 of `yolo11n.pt` is 0.484 instead of 0.481, and of `yolo11m.pt` 0.619 instead of 0.618; 593 of 641 and 709 of 766 boxes are nearly the same |
 | `timm`, `yolo` for classification | 1000x750 | 52 ms instead of 97, and resizing 8 ms instead of 76 | `resnet50` on 96 photos: the same class for 92 |
 | `paddleocr` | 2000x1500 | 58 ms instead of 97 | 30 drawn pages with letters of 24 to 48 pixels: mistakes in 1 line of 360 instead of 19 |
 
@@ -95,6 +96,11 @@ The photos were small ones from COCO, enlarged and with noise added. Measured on
 and phone photos of real pages have not been tried. The option is off by default, because
 the results differ a little from those of the libraries, which shrink the full photo and get other pixels.
 Turn it on if your photos are large and the CPU cores are busy.
+
+On an RTX 5060 Ti with 16 CPU cores and `--half`, `resnet50` from timm answered 2.9 to 3.4 times more requests with
+such photos: 207 instead of 72 per second for 8 clients, and 272 instead of 82 for 64. YOLO has not been measured
+there with 2000x1500 yet. Decoded at 1000x750, `yolo11n.pt` answered 1.9 to 3.2 times more, but `yolo11m.pt` lost
+accuracy, so it does not go that far.
 
 `easyocr` does not have the option: it reads the lines at the full size of the page, so small letters would
 suffer.
