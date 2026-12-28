@@ -158,6 +158,36 @@ class LimitsTokens(Protocol):
         ...
 
 
+@runtime_checkable
+class ShrinksImages(Protocol):
+    """A model that shrinks large images anyway and can take them decoded smaller.
+
+    Not part of the public API yet. Such a model has to read the size of an
+    image with :func:`anybatch.inputs.full_size`.
+    """
+
+    def least_image_scale(self, height: int, width: int) -> float:
+        """Tell how small an image may be decoded.
+
+        Called in the CPU pool, after ``load``, for the image as it lies in the
+        file and for the same one turned by 90 degrees; the larger scale counts.
+
+        Parameters
+        ----------
+        height : int
+            Height of the image.
+        width : int
+            Its width.
+
+        Returns
+        -------
+        float
+            The scale to which the model would shrink it. With 1 or more, the
+            image is decoded at its full size.
+        """
+        ...
+
+
 class Deferred[Out]:
     """Outputs of a batch that a device is still computing.
 

@@ -12,7 +12,7 @@ from PIL import Image as PilImage
 from structlog.testing import capture_logs
 
 from anybatch import Engine, Image, InvalidInputError, Model, batched
-from anybatch.inputs import ImageDecoder, _find_opencv, build_parser  # pyright: ignore[reportPrivateUsage]
+from anybatch.inputs import ImageDecoder, _find_opencv, build_parser, full_size  # pyright: ignore[reportPrivateUsage]
 
 
 def image_file(image: PilImage.Image, file_format: str = "PNG", **options: object) -> bytes:
@@ -154,3 +154,87 @@ async def test_missing_opencv_is_reported_once_and_only_for_images() -> None:
     assert warning["log_level"] == "warning"
     assert "libGL" in warning["reason"]
     assert "slower" in warning["hint"]
+
+
+def reducing(scale: float) -> ImageDecoder:
+    return ImageDecoder(least_scale=lambda height, width: scale)
+
+
+@pytest.mark.parametrize(
+    ("scale", "shape"),
+    [
+        (2.0, (301, 403)),
+        (0.6, (301, 403)),
+        (0.5, (151, 202)),
+        (0.3, (151, 202)),
+        (0.25, (76, 101)),
+        (0.01, (38, 51)),
+    ],
+)
+def test_jpeg_is_decoded_no_smaller_than_the_model_needs(scale: float, shape: tuple[int, int]) -> None:
+    pixels = reducing(scale).decode(image_file(PilImage.new("RGB", (403, 301), (255, 0, 0)), "JPEG"))
+    assert isinstance(pixels, np.ndarray)
+    assert pixels.shape == (*shape, 3)
+    assert pixels[0, 0, 0] > 250 and pixels[0, 0, 2] < 5
+    assert full_size(pixels) == (301, 403)
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_reduced_image_knows_its_size_after_the_exif_rotation(orientation: int) -> None:
+    exif = PilImage.Exif()
+    exif[0x0112] = orientation
+    pixels = reducing(0.25).decode(image_file(PilImage.new("RGB", (403, 301)), "JPEG", exif=exif))
+    assert isinstance(pixels, np.ndarray)
+    is_turned = orientation >= 5
+    assert pixels.shape == ((101, 76, 3) if is_turned else (76, 101, 3))
+    assert full_size(pixels) == ((403, 301) if is_turned else (301, 403))
+
+
+def test_photo_with_more_pictures_behind_it_is_reduced() -> None:
+    photo = PilImage.new("RGB", (400, 300), (255, 0, 0))
+    data = image_file(photo, "MPO", save_all=True, append_images=[photo.resize((40, 30))])
+    pixels = reducing(0.25).decode(data)
+    assert isinstance(pixels, np.ndarray)
+    assert pixels.shape == (75, 100, 3)
+    assert full_size(pixels) == (300, 400)
+
+
+def test_other_formats_are_decoded_in_full() -> None:
+    pixels = reducing(0.1).decode(image_file(PilImage.new("RGB", (400, 300))))
+    assert isinstance(pixels, np.ndarray)
+    assert pixels.shape == (300, 400, 3)
+    assert full_size(pixels) == (300, 400)
+
+
+def test_limit_of_pixels_is_for_the_full_size() -> None:
+    data = image_file(PilImage.new("RGB", (100, 100)), "JPEG")
+    with pytest.raises(InvalidInputError, match="10000 pixels"):
+        _ = ImageDecoder(max_pixels=9999, least_scale=lambda height, width: 0.1).decode(data)
+
+
+@pytest.mark.usefixtures("no_opencv")
+def test_jpeg_is_reduced_without_opencv() -> None:
+    pixels = reducing(0.25).decode(image_file(PilImage.new("RGB", (403, 301), (255, 0, 0)), "JPEG"))
+    assert isinstance(pixels, np.ndarray)
+    assert pixels.shape == (76, 101, 3)
+    assert pixels.flags.writeable
+    assert full_size(pixels) == (301, 403)
+
+
+@pytest.mark.anyio
+async def test_model_says_how_small_its_images_may_be() -> None:
+    class Sizes(Model[Image]):
+        task = "predict"
+
+        def least_image_scale(self, height: int, width: int) -> float:
+            return 100 / max(height, width)
+
+        @batched(max_wait_ms=0)
+        def forward(self, images: list[Image]) -> list[tuple[tuple[int, ...], tuple[int, int]]]:
+            return [(image.shape, full_size(image)) for image in images]
+
+    async with Engine(Sizes()) as engine:
+        result = await engine.infer_many(
+            [image_file(PilImage.new("RGB", (400, 200)), "JPEG"), np.zeros((200, 400, 3), np.uint8)]
+        )
+    assert result == [((50, 100, 3), (200, 400)), ((200, 400, 3), (200, 400))]

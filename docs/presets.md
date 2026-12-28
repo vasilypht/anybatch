@@ -72,6 +72,32 @@ JPEG files are decoded with OpenCV, which comes with `yolo`, `easyocr`, and `pad
 Without it, Pillow decodes the same pixels more slowly, and the server logs `opencv_not_available` at
 startup. Install `opencv-python-headless` to fix that.
 
+### Large photos
+
+A photo of 12 megapixels takes longer to decode than a small network takes to look at it, and most of its
+pixels are thrown away: YOLO sees 640 of them on the longer side. With `--fast-decode`, the presets `yolo`,
+`timm`, and `paddleocr` decode a JPEG file 2, 4, or 8 times smaller at once:
+
+```bash
+anybatch serve yolo11n.pt --fast-decode
+```
+
+A photo never gets smaller than the network needs, so small ones are decoded as before, and so are other
+formats. Boxes still refer to the original photo.
+
+| | Photo of 4000x3000 is decoded at | Decoding, one CPU core | Results |
+|---|---|---|---|
+| `yolo`, detection and segmentation | 1000x750 | 52 ms instead of 97 | `yolo11n.pt` on 128 photos: mAP50-95 is 0.481 both ways, but only 557 of 641 boxes are nearly the same |
+| `timm`, `yolo` for classification | 1000x750 | 52 ms instead of 97, and resizing 8 ms instead of 76 | `resnet50` on 96 photos: the same class for 92 |
+| `paddleocr` | 2000x1500 | 58 ms instead of 97 | 8 drawn pages with letters from 24 pixels: the same text, no mistakes |
+
+The photos were small ones from COCO, enlarged and with noise added. The option is off by default, because
+the results differ a little from those of the libraries, which shrink the full photo and get other pixels.
+Turn it on if your photos are large and the CPU cores are busy.
+
+`easyocr` does not have the option: it reads the lines at the full size of the page, so small letters would
+suffer.
+
 ## YOLO
 
 Detection, instance segmentation, and classification with `.pt` weights of
@@ -90,6 +116,7 @@ the endpoint. Other tasks, such as pose, are rejected at startup.
 | `--half` | off | 16-bit floats, meant for GPUs |
 | `--cuda-graphs` | off | Record [CUDA graphs](batching.md#cuda-graphs-of-yolo), for detection and segmentation on an NVIDIA GPU |
 | `--tensorrt` | off | Run the network on [TensorRT](batching.md#tensorrt-for-yolo) instead of PyTorch, for detection and segmentation on an NVIDIA GPU |
+| `--fast-decode` | off | Decode [large JPEG files](#large-photos) at a reduced size |
 
 ### Detection
 
@@ -193,6 +220,7 @@ run on ONNX Runtime through [RapidOCR](https://github.com/RapidAI/RapidOCR), wit
 | `--size` | `small` | `tiny`, `small`, or `medium`. Russian has one recognizer, so there it only concerns finding lines |
 | `--device` | `auto` | `cpu`, `cuda`, or `cuda:1`; a GPU needs [another package](#onnx) |
 | `--model-dir` | that of `rapidocr`, or `~/.cache/anybatch/paddleocr` if that is read-only, as in [Docker](docker.md) | Folder with the weights; missing ones are downloaded from ModelScope |
+| `--fast-decode` | off | Decode [large JPEG files](#large-photos) at a reduced size |
 
 One model reads a group of languages: `--lang ru` knows Russian, Ukrainian, Belarusian, and English. The
 small model for English, Chinese, and most European languages with the Latin alphabet comes with the
@@ -225,6 +253,7 @@ preprocessing timm keeps for the weights.
 | `--labels` | from the weights | Class names, `cat,dog`, or a `.txt` file with one per line. Required with `--checkpoint` |
 | `--device` | `auto` | PyTorch device |
 | `--half` | off | 16-bit floats, meant for GPUs |
+| `--fast-decode` | off | Decode [large JPEG files](#large-photos) at a reduced size |
 
 ```bash
 anybatch serve timm --weights resnet50 --checkpoint best.pth --labels cat,dog

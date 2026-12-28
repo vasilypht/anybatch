@@ -280,7 +280,7 @@ To see more, use `anybatch bench` and this table:
 |---|---|
 | The model is busy and batches reach the limit | A larger `--max-batch-size`, while memory allows and throughput grows |
 | The model is busy and batches stay small under load | Check the key: many different image sizes split the queue. Resize to a few sizes before batching |
-| The model is idle, but the CPU cores are busy | Smaller images, or more cores. For JPEG files, make sure OpenCV is installed |
+| The model is idle, but the CPU cores are busy | [`--fast-decode`](presets.md#large-photos) for large photos, smaller images, or more cores. For JPEG files, make sure OpenCV is installed |
 | About one core is busy and the model is light | [`--api-server-count 2`](production.md#several-api-servers), several copies, or more inputs per request |
 | Single requests are slow without load | A smaller `--max-wait-ms`; 0 suits models that are faster than the wait |
 | Many 429 | More capacity. A larger `--max-pending` helps with short peaks but adds latency, not throughput |
@@ -378,7 +378,8 @@ later in the same run, it was 639. Padding every photo to a square fills the bat
 
 **Large photos** are limited by decoding, not by the GPU: with 12 megapixels `yolo11n.pt` answered 162
 requests per second for 8 clients, 158 for 32, and 127 for 64. The network sees 640 pixels anyway, so
-shrink photos before sending them if you can.
+shrink photos before sending them if you can, or turn on [`--fast-decode`](presets.md#large-photos). It has
+not been measured on this machine yet.
 
 **PaddleOCR** is slower with batches than without them, at any load. Pages per second for drawn English
 pages:

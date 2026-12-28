@@ -44,10 +44,10 @@ from ultralytics.nn.autobackend import check_class_names
 from ultralytics.nn.tasks import BaseModel
 from ultralytics.utils import LOGGER, ops
 
-from anybatch.inputs import Image
+from anybatch.inputs import Image, ReducedImage, full_size
 from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
-from anybatch.presets.classification import ClassifyParams, describe_classes
+from anybatch.presets.classification import DECODE_MARGIN, ClassifyParams, describe_classes
 from anybatch.presets.devices import (
     PreparesOnGpu,
     channels_last,
@@ -298,6 +298,9 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
     tensorrt : bool
         Run the network on TensorRT; see :mod:`anybatch.presets.yolo_tensorrt`.
         Without a GPU it only logs a warning.
+    fast_decode : bool
+        Decode large JPEG files at a reduced size, but not smaller than the
+        network needs. Results change slightly.
     onnx : _OnnxNetwork | None
         Network to use instead of the weights. It has a device and a precision
         of its own; the others then refer to the code around it.
@@ -314,6 +317,7 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
         half: bool = False,
         cuda_graphs: bool = False,
         tensorrt: bool = False,
+        fast_decode: bool = False,
         onnx: _OnnxNetwork | None = None,
     ) -> None:
         self._weights: str = weights
@@ -321,6 +325,7 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
         self._imgsz: int | tuple[int, int] = imgsz
         self._cuda_graphs: bool = cuda_graphs
         self._tensorrt: bool = tensorrt
+        self._fast_decode: bool = fast_decode
         self._dtype: torch.dtype = torch.float16 if half else torch.float32
         self._onnx: _OnnxNetwork | None = onnx
 
@@ -390,6 +395,41 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
                 yield _Raw(found, None if prototypes is None else prototypes[index])
 
         return finish_later((rows,) if prototypes is None else (rows, prototypes), finish, ahead=self._ahead)
+
+    def least_image_scale(self, height: int, width: int) -> float:
+        """Tell to what scale an image is shrunk; see :class:`anybatch.model.ShrinksImages`.
+
+        Parameters
+        ----------
+        height : int
+            Height of the image.
+        width : int
+            Its width.
+
+        Returns
+        -------
+        float
+            The scale; 1 without ``fast_decode``.
+        """
+        return self._letterbox_scale(height, width) if self._fast_decode else 1.0
+
+    def _letterbox_scale(self, height: int, width: int) -> float:
+        """Compute the scale that ``LetterBox`` applies to an image.
+
+        Parameters
+        ----------
+        height : int
+            Height of the image.
+        width : int
+            Its width.
+
+        Returns
+        -------
+        float
+            The scale.
+        """
+        target = (self._imgsz, self._imgsz) if isinstance(self._imgsz, int) else self._imgsz
+        return min(target[0] / height, target[1] / width)
 
     def _usual_sizes(self) -> list[tuple[int, int]]:
         """Find what photos of the usual proportions become for the network.
@@ -469,6 +509,13 @@ class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
         _Prepared
             Input of :meth:`forward`.
         """
+        if isinstance(image, ReducedImage):
+            # Resized here to the size computed from the full image. Computed from
+            # the reduced one, it could be a pixel off, and the boxes with it.
+            height, width = image.full_size
+            scale = self._letterbox_scale(height, width)
+            size = (max(round(width * scale), 1), max(round(height * scale), 1))
+            image = cast(Image, cv2.resize(image, size, interpolation=cv2.INTER_LINEAR))
         padded = cast(Image, self._letterbox(image=image))
         return _Prepared(np.ascontiguousarray(padded.transpose(2, 0, 1)), conf)
 
@@ -545,7 +592,7 @@ class YoloDetector(_Yolo[DetectParams]):
         """
         prepared = await self.offload(self._prepare, item, params.conf)
         raw = await self.forward(prepared)
-        return await self.offload(self._finish, raw, params, _size(prepared.pixels[0]), _size(item))
+        return await self.offload(self._finish, raw, params, _size(prepared.pixels[0]), full_size(item))
 
     def _finish(
         self, raw: _Raw, params: DetectParams, padded: tuple[int, int], original: tuple[int, int]
@@ -596,7 +643,7 @@ class YoloSegmenter(_Yolo[SegmentParams]):
         """
         prepared = await self.offload(self._prepare, item, params.conf)
         raw = await self.forward(prepared)
-        return await self.offload(self._finish, raw, params, _size(prepared.pixels[0]), _size(item))
+        return await self.offload(self._finish, raw, params, _size(prepared.pixels[0]), full_size(item))
 
     def _finish(
         self, raw: _Raw, params: SegmentParams, padded: tuple[int, int], original: tuple[int, int]
@@ -653,6 +700,9 @@ class YoloClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
         Side of the square given to the network.
     half : bool
         Use 16-bit floats.
+    fast_decode : bool
+        Decode large JPEG files at a reduced size, but not smaller than the
+        network needs. Results change slightly.
     onnx : _OnnxNetwork | None
         Network to use instead of the weights.
     """
@@ -667,12 +717,14 @@ class YoloClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
         device: str = "auto",
         imgsz: int = 224,
         half: bool = False,
+        fast_decode: bool = False,
         onnx: _OnnxNetwork | None = None,
     ) -> None:
         self._onnx: _OnnxNetwork | None = onnx
         self._weights: str = weights
         self._device: torch.device = resolve_device(device)
         self._imgsz: int = imgsz
+        self._fast_decode: bool = fast_decode
         self._dtype: torch.dtype = torch.float16 if half else torch.float32
 
     @override
@@ -692,6 +744,23 @@ class YoloClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
             Callable[[PilImage.Image], torch.Tensor], saved if fits else classify_transforms(self._imgsz)
         )
         _ = self.forward.direct([torch.zeros(3, self._imgsz, self._imgsz)])
+
+    def least_image_scale(self, height: int, width: int) -> float:
+        """Tell to what scale an image is shrunk; see :class:`anybatch.model.ShrinksImages`.
+
+        Parameters
+        ----------
+        height : int
+            Height of the image.
+        width : int
+            Its width.
+
+        Returns
+        -------
+        float
+            The scale; 1 without ``fast_decode``.
+        """
+        return DECODE_MARGIN * self._imgsz / min(height, width) if self._fast_decode else 1.0
 
     @batched(max_batch_size=32, max_wait_ms=0)
     def forward(
@@ -743,6 +812,7 @@ def create(
     half: bool = False,
     cuda_graphs: bool = False,
     tensorrt: bool = False,
+    fast_decode: bool = False,
 ) -> YoloDetector | YoloSegmenter | YoloClassifier:
     """Create the model that fits the weights.
 
@@ -763,6 +833,9 @@ def create(
     tensorrt : bool
         Run the network on TensorRT; only for detection and segmentation, and
         instead of CUDA graphs.
+    fast_decode : bool
+        Decode large JPEG files at a reduced size, but not smaller than the
+        network needs. Results change slightly.
 
     Returns
     -------
@@ -787,17 +860,29 @@ def create(
     task = YOLO(weights).task
     if task == "detect":
         return YoloDetector(
-            weights, device=device, imgsz=imgsz or 640, half=half, cuda_graphs=cuda_graphs, tensorrt=tensorrt
+            weights,
+            device=device,
+            imgsz=imgsz or 640,
+            half=half,
+            cuda_graphs=cuda_graphs,
+            tensorrt=tensorrt,
+            fast_decode=fast_decode,
         )
     if task == "segment":
         return YoloSegmenter(
-            weights, device=device, imgsz=imgsz or 640, half=half, cuda_graphs=cuda_graphs, tensorrt=tensorrt
+            weights,
+            device=device,
+            imgsz=imgsz or 640,
+            half=half,
+            cuda_graphs=cuda_graphs,
+            tensorrt=tensorrt,
+            fast_decode=fast_decode,
         )
     if task == "classify":
         if cuda_graphs or tensorrt:
             option = "--tensorrt" if tensorrt else "--cuda-graphs"
             raise PresetError(f"{option} is only for detection and segmentation; leave it out for a classifier.")
-        return YoloClassifier(weights, device=device, imgsz=imgsz or 224, half=half)
+        return YoloClassifier(weights, device=device, imgsz=imgsz or 224, half=half, fast_decode=fast_decode)
     raise PresetError(f"{weights} is a {task} model; the yolo preset supports detect, segment, and classify.")
 
 
