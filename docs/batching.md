@@ -116,6 +116,26 @@ for the others, and the numbers of a vector by up to 0.0008.
 - **With `--compile`** batches of up to 1024 tokens, padding included, run compiled, and larger ones in a row.
 - `--max-batch-size` still limits the number of texts, 128 by default here. The limit of tokens is fixed.
 
+#### Common beginnings
+
+Qwen3-Reranker gets the same instruction and the same query in front of every document. In batches without padding they
+are computed once for all texts that begin with them, and so is any other common beginning, such as the instruction of
+`Qwen3-Embedding`. It works only for models where a word sees just the words before it: of the architectures above,
+that is Qwen3. There is no option of its own; `--no-packing` turns it off too.
+
+Requests per second of `Qwen3-Reranker-0.6B` before this and with it, on an RTX 5060 Ti with `--half`, with 20 documents
+in a request and queries of 8 words:
+
+| Words in a document | 1 client | 8 clients | 32 clients |
+|---|---:|---:|---:|
+| 5 to 20 | 17 → 44 (2.5x) | 16 → 54 (3.3x) | 14 → 40 (2.8x) |
+| 30 to 80 | 11 → 21 (1.9x) | 11 → 20 (1.9x) | 7.5 → 19 (2.6x) |
+| 5 to 350, most of them short | 9.4 → 16 (1.7x) | 8.8 → 18 (2.0x) | 6.4 → 13 (2.0x) |
+
+The scores were as close to those of sentence-transformers in 32-bit floats as before: within 0.04.
+`Qwen3-Embedding-0.6B` was as fast as before on texts with nothing in common. Batches where less than 5% of the tokens
+repeat are computed in full.
+
 ### CUDA graphs of YOLO
 
 `yolo` has `--cuda-graphs` instead, for detection and segmentation on an NVIDIA GPU. It records the operations of

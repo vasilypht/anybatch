@@ -25,7 +25,7 @@ What is done, and what comes next.
 
 What can make the server faster, the most valuable first. The order weighs the expected gain, how many
 models get it, and the work it takes. Figures marked *measured* come from an RTX 5060 Ti with 16 CPU cores;
-the rest are guesses until a prototype has been measured. Items 1 to 3 are done, item 2 for texts only.
+the rest are guesses until a prototype has been measured. Items 1 to 3 and 5 are done, item 2 for texts only.
 
 Small models leave the GPU idle: with `--half` and many clients it was busy about 40% of the time for
 `multilingual-e5-small` and 57% for `yolo11n.pt` (*measured*). Items 1, 2, and 8 are for them. BGE, Qwen3, and
@@ -37,7 +37,7 @@ Small models leave the GPU idle: with `--half` and many clients it was busy abou
 | 2 | ✅ **`torch.compile` and CUDA graphs** for texts: [`--compile`](batching.md#compiled-networks). With `--half`, `multilingual-e5-small` takes 2.3 ms for 1 text and 2.9 ms for 32 (*measured*): most of it is starting operations | `embeddings`, `rerank`, `transformers`; in `yolo`, graphs without the compiler: [`--cuda-graphs`](batching.md#cuda-graphs-of-yolo). `timm` gained nothing from them | With `--half`, 2 times more requests per second for `multilingual-e5-small` with up to 8 clients and 1.4 times more with 64; 1.2 times more for MiniLM and DistilBERT with 64, but 12% fewer for DistilBERT with one client (*measured*). With `--cuda-graphs`, `yolo11n` answered 1.5 times more requests with one client, 2 times more with 8, and 1.3 times more with 64 (*measured*). Not done: `torch.compile` for one fixed shape took 5.7 ms instead of 8.7 for 16 images of `yolo11n`, but 4 to 9 seconds of the start for each shape (*measured*) |
 | 3 | ✅ **[Batches without padding](batching.md#batches-without-padding)**, limited by the number of tokens rather than texts | `embeddings`, `rerank`, `transformers`, with `--half` on an NVIDIA GPU | For texts of mixed length, 1.2 to 3 times more requests per second for rerankers and up to 1.3 times more for embeddings and a DistilBERT classifier. `multilingual-e5-small` lost 17% with 8 clients and gained 32% with 64 (*measured*). Not measured for `ner` |
 | 4 | **TensorRT**. ✅ Done for `yolo`: [`--tensorrt`](batching.md#tensorrt-for-yolo) | `yolo`, then `timm` and `onnx` | 1.4 to 1.8 times more requests per second for `yolo11m` with `--half`. `yolo11n` answered as many as with `--cuda-graphs`, although its network alone took 1.6 times less time (*measured*) |
-| 5 | **Compute the instruction and the query once** for all documents of a request | Qwen3-Reranker | Up to 2 times for short documents, about 20% for long ones |
+| 5 | ✅ **[Compute the instruction and the query once](batching.md#common-beginnings)** for all documents of a batch | Qwen3-Reranker, with `--half` on an NVIDIA GPU | 2.5 to 3.3 times more requests per second for documents of 5 to 20 words, 1.9 to 2.6 times for 30 to 80 words, and 1.7 to 2 times for a mix of 5 to 350 words (*measured*) |
 | 6 | **Decode large JPEG files at a reduced size**, or on the GPU, as an option: the pixels change slightly | All models for images | Decoding 12 megapixels took 39 ms instead of 75 (*measured* on one core, a synthetic photo). With such photos the GPU was busy about 20% of the time |
 | 7 | **`--half` for EasyOCR** | `easyocr` | Unknown; the GPU is busy most of the time, so it should help |
 | 8 | **Resize and normalize images on the GPU** or with faster code than Pillow | `timm`, `yolo` | `resnet50` with `--half` kept the GPU only about 40% busy (*measured*). Has to give the pixels of the library |
@@ -93,7 +93,8 @@ and some change the results, so they would be options.
 - Compute equal texts of a batch, or of the requests in flight, only once.
 - Remember the tokens of repeated texts, such as the query of a reranker.
 - Tokenize many texts of a request with one call.
-- Share any common beginning of the texts in a batch, not only the instruction and the query (RadixMLP).
+- Keep the documents of one query in one batch, so that the query is computed fewer times. With short documents
+  Qwen3-Reranker answered 54 requests per second with 8 clients, but 40 with 32 (*measured*).
 - Cut long documents into parts on the server and combine the results.
 - Drop most documents with a small reranker and score the rest with a large one.
 - Leave out the last layers of a model, for models trained for it.

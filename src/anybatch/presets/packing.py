@@ -11,6 +11,18 @@ mask, which is slower on a GPU. PyTorch has had the attention for it since 2.10,
 Flash Attention inside :func:`torch.nn.attention.varlen.varlen_attn`, so there
 is nothing to install. It needs an NVIDIA GPU and 16-bit floats.
 
+Where a token sees only those before it, as in Qwen3, texts that begin alike
+have equal states there, so their common beginning is in the row once. For a
+reranker that is the instruction, and the query for its documents::
+
+    q q q d d
+    q q q e e e    ──>   q q q d d e e e f
+    q q q f
+
+Attention still gets every text in full, put together from the row in each
+layer; all the other operations, which take most of the time, run on the
+shorter row.
+
 Only the body of the network, its encoder or decoder, takes the row. Its output
 is put back into a rectangle, so pooling and the heads of any model stay as they
 are.
@@ -19,7 +31,8 @@ are.
 import inspect
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from itertools import accumulate
+from dataclasses import dataclass
+from itertools import accumulate, pairwise
 from typing import cast
 
 import numpy as np
@@ -53,6 +66,11 @@ MAX_COMPILED_TOKENS = 1024
 With 8 clients and short sentences ``multilingual-e5-small`` was 67% faster
 compiled and no faster packed; with 64 clients it was the other way round.
 """
+
+# Putting the texts together in each layer takes time too. On an RTX 5060 Ti a
+# batch of Qwen3-Reranker-0.6B took 4% longer with nothing in common, as long as
+# before with 3% of the tokens, and 2% less time with 6%.
+_LEAST_SHARED = 0.05
 
 _ATTENTION = "anybatch_packed"
 # Others may treat positions, windows, or masks in a way that a row would break
@@ -89,6 +107,7 @@ def _attend(
     *,
     text_starts: torch.Tensor,
     longest_text: int,
+    shared: "_Shared | None" = None,
     scaling: float | None = None,
     is_causal: bool | None = None,
     **_settings: object,
@@ -112,6 +131,9 @@ def _attend(
         Where each text begins, and the end of the last one; 32-bit integers.
     longest_text : int
         Tokens of the longest text.
+    shared : _Shared | None
+        How to get the texts from a row that has their common beginnings once;
+        ``None`` if the row has all texts in full.
     scaling : float | None
         Factor of the scores; by default from the size of a head.
     is_causal : bool | None
@@ -127,6 +149,9 @@ def _attend(
     assert varlen_attn is not None and attention_mask is None, "can_pack() checks it, and the body gets no mask"
     query, key, value = (part.transpose(1, 2)[0] for part in (query, key, value))
     causal = bool(getattr(module, "is_causal", False)) if is_causal is None else is_causal
+    if shared is not None:
+        assert causal, "otherwise the beginning of a text depends on its end"
+        query, key, value = (part[shared.sources] for part in (query, key, value))
     found = varlen_attn(
         query,
         key,
@@ -139,10 +164,27 @@ def _attend(
         window_size=(-1, 0) if causal else (-1, -1),
         enable_gqa=key.shape[1] != query.shape[1],
     )
-    return cast(torch.Tensor, found)[None], None
+    found = cast(torch.Tensor, found)
+    return (found if shared is None else found[shared.kept])[None], None
 
 
 AttentionInterface.register(_ATTENTION, _attend)
+
+
+@dataclass(frozen=True, slots=True)
+class _Shared:
+    """Ties a row with common beginnings left out to the one with all texts in full.
+
+    Attributes
+    ----------
+    sources : torch.Tensor
+        For each token of the full row, its place in the short one.
+    kept : torch.Tensor
+        For each token of the short row, one of its places in the full one.
+    """
+
+    sources: torch.Tensor
+    kept: torch.Tensor
 
 
 class PackedNetwork:
@@ -168,6 +210,7 @@ class PackedNetwork:
         self._filler: int = cast(int | None, tokenizer.pad_token_id) or 0
         self._is_left: bool = tokenizer.padding_side == "left"
         self._first_position: int = _first_position(self._body)
+        self._shares: bool = _is_causal(self._body)
 
     @classmethod
     def create(
@@ -291,12 +334,14 @@ class PackedNetwork:
                 values[3, place] = text["token_type_ids"]
         ends = new_buffer((len(starts),), torch.int32, ahead=ahead)
         ends.numpy()[:] = starts
+        shared = self._share(values[0], starts, ahead=ahead) if self._shares and not has_types else None
         ids, positions, places, *types = upload(buffer, self._device, ahead=ahead).unbind()
         row_fields: dict[str, object] = {
-            "input_ids": ids[None],
-            "position_ids": positions[None],
+            "input_ids": (ids if shared is None else ids[shared.kept])[None],
+            "position_ids": (positions if shared is None else positions[shared.kept])[None],
             "text_starts": upload(ends, self._device, ahead=ahead),
             "longest_text": width,
+            "shared": shared,
         }
         if has_types:
             row_fields["token_type_ids"] = types[0][None]
@@ -306,12 +351,40 @@ class PackedNetwork:
             "input_ids": _put_back(ids, places, shape, self._filler),
             "attention_mask": _put_back(torch.ones_like(ids), places, shape, 0),
         }
-        with self._taking_a_row(row_fields, places, shape):
+        with self._taking_a_row(row_fields, places, shape, shared):
             return compute(padded)
+
+    def _share(self, ids: np.ndarray, starts: Sequence[int], *, ahead: bool) -> _Shared | None:
+        """Leave out the repeated beginnings of texts, if that saves enough.
+
+        Parameters
+        ----------
+        ids : np.ndarray
+            Tokens of all texts in full.
+        starts : Sequence[int]
+            Where each text begins, and the end of the last one.
+        ahead : bool
+            Do not wait for the work queued on the device.
+
+        Returns
+        -------
+        _Shared | None
+            ``None`` if the texts have too little in common.
+        """
+        sources, kept = _find_shared(ids, starts)
+        if len(kept) > (1 - _LEAST_SHARED) * len(ids):
+            return None
+        buffer = new_buffer((len(sources) + len(kept),), torch.int64, ahead=ahead)
+        buffer.numpy()[:] = np.concatenate([sources, kept])
+        return _Shared(*upload(buffer, self._device, ahead=ahead).split([len(sources), len(kept)]))
 
     @contextmanager
     def _taking_a_row(
-        self, row_fields: Mapping[str, object], places: torch.Tensor, shape: tuple[int, int]
+        self,
+        row_fields: Mapping[str, object],
+        places: torch.Tensor,
+        shape: tuple[int, int],
+        shared: _Shared | None,
     ) -> Generator[None, None, None]:
         """Let the body compute a row instead of the rectangle it is called with.
 
@@ -323,6 +396,8 @@ class PackedNetwork:
             Index of each token in the rectangle.
         shape : tuple[int, int]
             Texts and tokens of the rectangle.
+        shared : _Shared | None
+            As in :func:`_attend`.
 
         Yields
         ------
@@ -352,7 +427,8 @@ class PackedNetwork:
             cache = {"use_cache": False} if "use_cache" in settings else {}
             output = cast(BaseModelOutput, usual(**row_fields, **cache))
             assert output.last_hidden_state is not None, "a body always returns it"
-            states = _put_back(output.last_hidden_state[0], places, shape, 0)
+            row = output.last_hidden_state[0]
+            states = _put_back(row if shared is None else row[shared.sources], places, shape, 0)
             output.last_hidden_state = cast(torch.FloatTensor, states)
             pooler = cast(Callable[[torch.Tensor], torch.Tensor] | None, getattr(body, "pooler", None))
             if pooler is not None:
@@ -431,6 +507,67 @@ def _first_position(body: PreTrainedModel) -> int:
     embeddings = getattr(body, "embeddings", None)
     filler = cast(object, getattr(embeddings, "padding_idx", None))
     return filler + 1 if isinstance(filler, int) else 0
+
+
+def _is_causal(body: PreTrainedModel) -> bool:
+    """Tell whether every token depends only on those before it.
+
+    Parameters
+    ----------
+    body : PreTrainedModel
+        Encoder or decoder of a network.
+
+    Returns
+    -------
+    bool
+        ``False`` also if the attention layers do not say.
+    """
+    layers = [cast(object, layer.is_causal) for layer in body.modules() if hasattr(layer, "is_causal")]
+    return bool(layers) and all(layer is True for layer in layers)
+
+
+def _find_shared(ids: np.ndarray, starts: Sequence[int]) -> tuple[np.ndarray, np.ndarray]:
+    """Find the common beginnings of texts.
+
+    Parameters
+    ----------
+    ids : np.ndarray
+        Tokens of all texts, one after another.
+    starts : Sequence[int]
+        Where each text begins, and the end of the last one.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        For each token, its place in a row without repeated beginnings; and for
+        each token of that row, one of its places in `ids`.
+
+    Examples
+    --------
+    >>> sources, kept = _find_shared(np.array([5, 6, 7, 5, 6, 8, 9]), [0, 3, 7])
+    >>> sources.tolist(), kept.tolist()
+    ([0, 1, 2, 0, 1, 3, 4], [0, 1, 2, 5, 6])
+    """
+    texts = [ids[start:end] for start, end in pairwise(starts)]
+    # In the order of a dictionary, a text has the longest beginning in common
+    # with one of its neighbours, so comparing neighbours finds everything.
+    order = sorted(range(len(texts)), key=[text.tolist() for text in texts].__getitem__)
+    sources = np.empty(len(ids), np.int64)
+    kept: list[np.ndarray] = []
+    count = 0
+    previous, previous_start = texts[order[0]][:0], 0
+    for index in order:
+        text, start = texts[index], starts[index]
+        size = min(len(text), len(previous))
+        different = np.flatnonzero(text[:size] != previous[:size])
+        common = int(different[0]) if len(different) else size
+        sources[start : start + common] = sources[previous_start : previous_start + common]
+        added = len(text) - common
+        sources[start + common : start + len(text)] = np.arange(count, count + added)
+        kept.append(np.arange(start + common, start + len(text)))
+        count += added
+        previous, previous_start = text, start
+    return sources, np.concatenate(kept)
 
 
 def _put_back(row: torch.Tensor, places: torch.Tensor, shape: tuple[int, int], filler: int) -> torch.Tensor:

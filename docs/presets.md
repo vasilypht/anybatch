@@ -377,6 +377,9 @@ and `documents`, or a list of them, and `data` has an entry with `results` for e
 | `--compile` | off | Compile the network with `torch.compile`; [for small models on an NVIDIA GPU](batching.md#compiled-networks) |
 | `--no-packing` | | Pad batches, as without an NVIDIA GPU or `--half`; see [batches without padding](batching.md#batches-without-padding) |
 
+With `--half` on an NVIDIA GPU, Qwen3-Reranker computes the instruction and the query [once for all documents of a
+batch](batching.md#common-beginnings), which makes it 1.7 to 3.3 times faster.
+
 > [!NOTE]
 > 16-bit models, such as Qwen3-Reranker, give a slightly different score when other documents share the
 > batch, in sentence-transformers as well: by up to 0.3 on a scale of about -12 to 8. Documents with nearly
