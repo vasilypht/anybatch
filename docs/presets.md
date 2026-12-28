@@ -97,10 +97,16 @@ and phone photos of real pages have not been tried. The option is off by default
 the results differ a little from those of the libraries, which shrink the full photo and get other pixels.
 Turn it on if your photos are large and the CPU cores are busy.
 
-On an RTX 5060 Ti with 16 CPU cores and `--half`, `resnet50` from timm answered 2.9 to 3.4 times more requests with
-such photos: 207 instead of 72 per second for 8 clients, and 272 instead of 82 for 64. YOLO has not been measured
-there with 2000x1500 yet. Decoded at 1000x750, `yolo11n.pt` answered 1.9 to 3.2 times more, but `yolo11m.pt` lost
-accuracy, so it does not go that far.
+Requests per second with such photos on an RTX 5060 Ti with 16 CPU cores, `--half` for YOLO and timm:
+
+| | 1 client | 8 clients | 32 clients | 64 clients |
+|---|---|---|---|---|
+| `yolo11n.pt` | 22 → 36 | 107 → 182 | 118 → 221 | 112 → 239 |
+| `yolo11m.pt` | 22 → 36 | 102 → 165 | 110 → 189 | 102 → 219 |
+| `resnet50` from timm | 11 → 38 | 72 → 207 | 85 → 274 | 82 → 272 |
+| `paddleocr`, pages of 12 lines | 7.0 → 8.6 | 11.6 → 12.2 | not reliable | not measured |
+
+PaddleOCR gains little, because reading the lines takes most of its time.
 
 `easyocr` does not have the option: it reads the lines at the full size of the page, so small letters would
 suffer.
