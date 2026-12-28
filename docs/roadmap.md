@@ -25,7 +25,7 @@ What is done, and what comes next.
 
 What can make the server faster, the most valuable first. The order weighs the expected gain, how many
 models get it, and the work it takes. Figures marked *measured* come from an RTX 5060 Ti with 16 CPU cores;
-the rest are guesses until a prototype has been measured. Items 1 to 3, 5, and 6 are done, item 2 for texts only.
+the rest are guesses until a prototype has been measured. Items 1 to 3 and 5 to 7 are done, item 2 for texts only.
 
 Small models leave the GPU idle: with `--half` and many clients it was busy about 40% of the time for
 `multilingual-e5-small` and 57% for `yolo11n.pt` (*measured*). Items 1, 2, and 8 are for them. BGE, Qwen3, and
@@ -39,7 +39,7 @@ Small models leave the GPU idle: with `--half` and many clients it was busy abou
 | 4 | **TensorRT**. ✅ Done for `yolo`: [`--tensorrt`](batching.md#tensorrt-for-yolo) | `yolo`, then `timm` and `onnx` | 1.4 to 1.8 times more requests per second for `yolo11m` with `--half`. `yolo11n` answered as many as with `--cuda-graphs`, although its network alone took 1.6 times less time (*measured*) |
 | 5 | ✅ **[Compute the instruction and the query once](batching.md#common-beginnings)** for all documents of a batch | Qwen3-Reranker, with `--half` on an NVIDIA GPU | 2.5 to 3.3 times more requests per second for documents of 5 to 20 words, 1.9 to 2.6 times for 30 to 80 words, and 1.7 to 2 times for a mix of 5 to 350 words (*measured*) |
 | 6 | ✅ **Decode large JPEG files at a reduced size**: [`--fast-decode`](presets.md#large-photos), an option, because the pixels change slightly. Decoding on the GPU is not worth it: 255 photos per second at the full size, against 514 at half of it on 16 CPU cores (*measured*) | `yolo`, `timm`, `paddleocr` | With 12 megapixels, 1.6 to 2.2 times more requests per second for `yolo`, 2.9 to 3.4 times for `resnet50`, and 1.1 to 1.2 times for `paddleocr` with up to 8 clients (*measured*) |
-| 7 | **`--half` for EasyOCR** | `easyocr` | Unknown; the GPU is busy most of the time, so it should help |
+| 7 | ✅ **[`--half` for EasyOCR](batching.md#easyocr-with-16-bit-floats)** | `easyocr` | 1.2 times more requests per second with one client, 1.5 times with 8, and 1.7 to 1.8 times with 32 (*measured*) |
 | 8 | **Resize and normalize images on the GPU** or with faster code than Pillow | `timm`, `yolo` | `resnet50` with `--half` kept the GPU only about 40% busy (*measured*). Has to give the pixels of the library |
 | 9 | **Smaller batches and another memory layout** (`channels_last`) for convolutions. ✅ The layout is done for `yolo` and `timm` | `yolo`, `timm`, `easyocr` | With the layout, the networks alone took 21% less time for `yolo11n` and 32% less for `resnet50` on 16 images (*measured*). The server with `yolo11n` answered only 1% to 4% more requests, within the noise (*measured*). `yolo11n.pt` was 9% faster with batches of 8 than of 16 (*measured*) |
 | 10 | **Less work around ONNX Runtime**: 16-bit files, outputs kept on the GPU between steps | `onnx`, `paddleocr` | Unknown. `yolo11n.onnx` is slower than the `.pt` file now: 404 against 683 requests per second (*measured*) |
