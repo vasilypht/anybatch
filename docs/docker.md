@@ -53,6 +53,109 @@ A GPU needs the
 on the host and a driver for CUDA 13. For several GPUs, start one container for each, with
 `--gpus '"device=0"'`, `--gpus '"device=1"'`, and so on.
 
+## Docker Compose
+
+With [Compose](https://docs.docker.com/compose/) the options are in a file instead of a long command. This one starts
+two models, text recognition on port 8000 and YOLO on port 8001:
+
+```yaml title="compose.yaml"
+services:
+  ocr:
+    image: vasilypht/anybatch:0.0.6
+    command: paddleocr
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["weights:/data"]
+    restart: unless-stopped
+    stop_grace_period: 1m # Time to finish the requests that are running.
+
+  detect:
+    image: vasilypht/anybatch:0.0.6-yolo
+    command: yolo11n.pt
+    ports: ["127.0.0.1:8001:8000"]
+    volumes: ["weights:/data"]
+    restart: unless-stopped
+    stop_grace_period: 1m
+
+volumes:
+  weights: # Keeps downloaded weights between starts.
+```
+
+```bash
+docker compose up --detach --wait   # returns once both models are loaded
+curl localhost:8000/v1/ocr -F file=@receipt.png
+docker compose logs --follow ocr
+docker compose down                 # the weights stay on the volume
+```
+
+`command` is what follows `anybatch serve`. For one model, delete the other service. To update, change the version
+and run `docker compose up --detach --wait` again.
+
+### On a GPU
+
+Take an image for GPUs and add `gpus`, which old versions of Compose do not know:
+
+```yaml
+  detect:
+    image: vasilypht/anybatch:0.0.6-yolo-gpu
+    command: yolo11n.pt --half
+    gpus: all
+```
+
+To choose one of several GPUs, write its number instead of `all`:
+
+```yaml
+    gpus:
+      - driver: nvidia
+        device_ids: ["0"]
+```
+
+### Your model, settings, and keys
+
+Mount the files of your model, give the settings as [variables](production.md#configuration), and the
+[API keys](production.md#api-keys) as a secret:
+
+```yaml title="compose.yaml"
+services:
+  model:
+    image: vasilypht/anybatch:0.0.6
+    command: /app/my_model.py
+    ports: ["8000:8000"]
+    volumes:
+      - ./my_model.py:/app/my_model.py:ro
+      - weights:/data
+    environment:
+      ANYBATCH_API_KEYS_FILE: /run/secrets/clients
+      ANYBATCH_MAX_PENDING: 512
+      ANYBATCH_JOBS_DIR: /data/jobs
+    secrets: [clients]
+    restart: unless-stopped
+    stop_grace_period: 1m
+
+secrets:
+  clients:
+    file: ./clients.keys
+
+volumes:
+  weights:
+```
+
+The user in the container has the id 1000 and must be able to read `clients.keys`. If your own id is another one,
+run `sudo chown 1000 clients.keys`.
+
+### Next to your application
+
+Services in one file reach each other by name, so the model needs no `ports`. The application starts once the model
+is loaded:
+
+```yaml
+  app:
+    build: .
+    environment:
+      OCR_URL: http://ocr:8000
+    depends_on:
+      ocr: {condition: service_healthy}
+```
+
 ## Build an image
 
 The [Dockerfile](https://github.com/vasilypht/anybatch/blob/main/Dockerfile) builds a smaller image with only the
