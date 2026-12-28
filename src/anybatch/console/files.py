@@ -211,9 +211,11 @@ def _draw_result(session: Session, result: Result) -> PilImage.Image | None:
     """
     if not _is_drawable(session, result):
         return None
-    # The parser of the engine, so that the rotation is the one the boxes
-    # refer to.
-    pixels = cast(npt.NDArray[np.uint8], session.engine.parser.parse(result.item.read()))
+    # The decoder of the model, so that the rotation is the one the boxes refer
+    # to. Not the parser of the engine, which may decode a smaller image.
+    decoder = session.reader.image_decoder
+    assert decoder is not None, "_is_drawable() checks it"
+    pixels = cast(npt.NDArray[np.uint8], decoder.decode(result.item.read()))
     return draw_regions(PilImage.fromarray(pixels), result.entry)
 
 

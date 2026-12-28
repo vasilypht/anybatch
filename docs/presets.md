@@ -72,6 +72,79 @@ JPEG files are decoded with OpenCV, which comes with `yolo`, `easyocr`, and `pad
 Without it, Pillow decodes the same pixels more slowly, and the server logs `opencv_not_available` at
 startup. Install `opencv-python-headless` to fix that.
 
+### Large photos
+
+A photo of 12 megapixels takes longer to decode than a small network takes to look at it, and most of its
+pixels are thrown away: YOLO sees 640 of them on the longer side. With `--fast-decode`, the presets `yolo`,
+`timm`, and `paddleocr` decode a JPEG file 2, 4, or 8 times smaller at once:
+
+```bash
+anybatch serve yolo11n.pt --fast-decode
+```
+
+By default, YOLO and the classifiers keep at least twice as many pixels per side as the network takes, and
+PaddleOCR as many as it uses itself, 2000. Photos too small for that are decoded as before, and so are other
+formats. Boxes still refer to the original photo. [`--decode-margin`](#choosing-the-size) changes how much is kept.
+
+| | Photo of 4000x3000 is decoded at | Decoding, one CPU core | Results |
+|---|---|---|---|
+| `yolo`, detection and segmentation | 2000x1500 | 58 ms instead of 97 | On 128 photos, mAP50-95 of `yolo11n.pt` is 0.484 instead of 0.481, and of `yolo11m.pt` 0.619 instead of 0.618; 593 of 641 and 709 of 766 boxes are nearly the same |
+| `timm`, `yolo` for classification | 1000x750 | 52 ms instead of 97, and resizing 8 ms instead of 76 | `resnet50` on 96 photos: the same class for 92 |
+| `paddleocr` | 2000x1500 | 58 ms instead of 97 | 30 drawn pages with letters of 24 to 48 pixels: mistakes in 1 line of 360 instead of 19 |
+
+The photos were small ones from COCO, enlarged and with noise added. Measured on a CPU; scans
+and phone photos of real pages have not been tried. The option is off by default, because
+the results differ a little from those of the libraries, which shrink the full photo and get other pixels.
+Turn it on if your photos are large and the CPU cores are busy.
+
+Requests per second with such photos on an RTX 5060 Ti with 16 CPU cores, `--half` for YOLO and timm:
+
+| | 1 client | 8 clients | 32 clients | 64 clients |
+|---|---|---|---|---|
+| `yolo11n.pt` | 22 → 36 | 107 → 182 | 118 → 221 | 112 → 239 |
+| `yolo11m.pt` | 22 → 36 | 102 → 165 | 110 → 189 | 102 → 219 |
+| `resnet50` from timm | 11 → 38 | 72 → 207 | 85 → 274 | 82 → 272 |
+| `paddleocr`, pages of 12 lines | 7.0 → 8.6 | 11.6 → 12.2 | not reliable | not measured |
+
+PaddleOCR gains little, because reading the lines takes most of its time.
+
+#### Choosing the size
+
+`--decode-margin` says how many times more pixels per side to keep than the network takes: less is faster, more is
+closer to the results without the option. A JPEG file can be decoded only 2, 4, or 8 times smaller, and the server
+takes the smallest of these sizes that leaves enough. For YOLO with `--imgsz 640`:
+
+| `--decode-margin` | 4000x3000 | 1920x1440 |
+|---|---|---|
+| 0.5 | 500x375 | 480x360 |
+| 1 | 1000x750 | 960x720 |
+| 1.5 | 1000x750 | 960x720 |
+| 2, the default | 2000x1500 | full size |
+| 4 | full size | full size |
+
+So for photos that are only somewhat large, try 1.5. If some are much larger, it applies to them too: 4000x3000 is
+then decoded at 1000x750, as with 1:
+
+```bash
+anybatch serve yolo11n.pt --fast-decode --decode-margin 1.5
+```
+
+Check the results on your own photos. On 128 photos, mAP50 changed like this:
+
+| | Photos | Without the option | With it |
+|---|---|---|---|
+| `yolo11m.pt`, margin 1 | 12 megapixels | 0.784 | 0.770 |
+| `yolo11m.pt`, margin 2 | 12 megapixels | 0.784 | 0.784 |
+| `yolo11m.pt`, margin 1.5 | 1920x1440 | 0.778 | 0.773 |
+| `yolo11n.pt`, margin 1.5 | 1920x1440 | 0.646 | 0.656 |
+| `yolo11n.pt`, margin 0.5 | 12 megapixels | 0.657 | 0.653 |
+
+Smaller photos also gain less: decoding 1920x1440 took about 10 ms instead of 13 to 16 on one CPU core. A margin
+below 1 gives the network fewer pixels than it takes, so small objects and letters may get lost.
+
+`easyocr` does not have the option: it reads the lines at the full size of the page, so small letters would
+suffer.
+
 ## YOLO
 
 Detection, instance segmentation, and classification with `.pt` weights of
@@ -90,6 +163,8 @@ the endpoint. Other tasks, such as pose, are rejected at startup.
 | `--half` | off | 16-bit floats, meant for GPUs |
 | `--cuda-graphs` | off | Record [CUDA graphs](batching.md#cuda-graphs-of-yolo), for detection and segmentation on an NVIDIA GPU |
 | `--tensorrt` | off | Run the network on [TensorRT](batching.md#tensorrt-for-yolo) instead of PyTorch, for detection and segmentation on an NVIDIA GPU |
+| `--fast-decode` | off | Decode [large JPEG files](#large-photos) at a reduced size |
+| `--decode-margin` | 2 | With `--fast-decode`, [how many pixels to keep](#choosing-the-size) |
 
 ### Detection
 
@@ -193,6 +268,8 @@ run on ONNX Runtime through [RapidOCR](https://github.com/RapidAI/RapidOCR), wit
 | `--size` | `small` | `tiny`, `small`, or `medium`. Russian has one recognizer, so there it only concerns finding lines |
 | `--device` | `auto` | `cpu`, `cuda`, or `cuda:1`; a GPU needs [another package](#onnx) |
 | `--model-dir` | that of `rapidocr`, or `~/.cache/anybatch/paddleocr` if that is read-only, as in [Docker](docker.md) | Folder with the weights; missing ones are downloaded from ModelScope |
+| `--fast-decode` | off | Decode [large JPEG files](#large-photos) at a reduced size |
+| `--decode-margin` | 1 | With `--fast-decode`, [how many pixels to keep](#choosing-the-size) |
 
 One model reads a group of languages: `--lang ru` knows Russian, Ukrainian, Belarusian, and English. The
 small model for English, Chinese, and most European languages with the Latin alphabet comes with the
@@ -225,6 +302,8 @@ preprocessing timm keeps for the weights.
 | `--labels` | from the weights | Class names, `cat,dog`, or a `.txt` file with one per line. Required with `--checkpoint` |
 | `--device` | `auto` | PyTorch device |
 | `--half` | off | 16-bit floats, meant for GPUs |
+| `--fast-decode` | off | Decode [large JPEG files](#large-photos) at a reduced size |
+| `--decode-margin` | 2 | With `--fast-decode`, [how many pixels to keep](#choosing-the-size) |
 
 ```bash
 anybatch serve timm --weights resnet50 --checkpoint best.pth --labels cat,dog

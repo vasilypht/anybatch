@@ -50,9 +50,10 @@ from rapidocr.utils.typings import EngineType, ModelType, OCRVersion, TaskType
 from rapidocr.utils.utils import reorder_bidi_for_display
 
 from anybatch.errors import InvalidInputError
-from anybatch.inputs import Image
+from anybatch.inputs import Image, full_size
 from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
+from anybatch.presets.decoding import pick_margin
 from anybatch.presets.onnx_session import check_gpu, pick_gpu, warn_if_gpu_lost
 
 if TYPE_CHECKING:
@@ -169,14 +170,18 @@ class PaddleOcr(Model[Image, OcrParams]):
         ``"cpu"``, ``"cuda"``, ``"cuda:1"``, or ``"auto"``.
     is_rtl : bool
         Whether the language is written from right to left.
+    decode_margin : float | None
+        Decode large JPEG files at a reduced size that leaves at least this
+        many times more pixels per side than the models see. ``None`` for the full size.
     """
 
     task = "ocr"
 
-    def __init__(self, config: "DictConfig", *, device: str, is_rtl: bool) -> None:
+    def __init__(self, config: "DictConfig", *, device: str, is_rtl: bool, decode_margin: float | None = None) -> None:
         self._config: DictConfig = config
         self._device: str = device
         self._is_rtl: bool = is_rtl
+        self._decode_margin: float | None = decode_margin
 
     @override
     def load(self) -> None:
@@ -204,6 +209,27 @@ class PaddleOcr(Model[Image, OcrParams]):
         _ = self.detect.direct([blank])
         _ = self.orient.direct([np.zeros(self._classifier.cls_image_shape, dtype=np.float32)])
         _ = self.recognize.direct([self._prepare_line(np.zeros((48, 320, 3), dtype=np.uint8))])
+
+    def least_image_scale(self, height: int, width: int) -> float:
+        """Tell to what scale an image is shrunk; see :class:`anybatch.model.ShrinksImages`.
+
+        Parameters
+        ----------
+        height : int
+            Height of the image.
+        width : int
+            Its width.
+
+        Returns
+        -------
+        float
+            The scale; 1 without ``decode_margin``.
+        """
+        return (
+            1.0
+            if self._decode_margin is None
+            else self._decode_margin * self._config.Global.max_side_len / max(height, width)
+        )
 
     @batched(max_batch_size=1, max_wait_ms=0, key=_shape)
     def detect(self, pages: list[npt.NDArray[np.float32]]) -> list[npt.NDArray[np.float32]]:
@@ -276,7 +302,7 @@ class PaddleOcr(Model[Image, OcrParams]):
             Full text and ``lines`` from top to bottom.
         """
         page = await self.offload(self._prepare, item)
-        found = await self.offload(self._cut_lines, page, await self.detect(page.pixels), item.shape[:2], params)
+        found = await self.offload(self._cut_lines, page, await self.detect(page.pixels), full_size(item), params)
         directions = await self.orient.map(
             await self.offload(lambda: [self._classifier.resize_norm_img(crop) for crop in found.crops])
         )
@@ -315,12 +341,15 @@ class PaddleOcr(Model[Image, OcrParams]):
         """
         limits = self._config.Global
         try:
-            resized, ratio_h, ratio_w = resize_image_within_bounds(
+            resized, _, _ = resize_image_within_bounds(
                 cv2.cvtColor(image, cv2.COLOR_RGB2BGR), limits.min_side_len, limits.max_side_len
             )
         except ResizeImgError as exc:
             raise InvalidInputError("The image is too narrow to read.") from exc
-        changes: dict[str, object] = {"preprocess": {"ratio_h": ratio_h, "ratio_w": ratio_w}}
+        # Not the ratios of rapidocr: they refer to `image`, which may be a reduced one.
+        height, width = full_size(image)
+        ratios = {"ratio_h": height / resized.shape[0], "ratio_w": width / resized.shape[1]}
+        changes: dict[str, object] = {"preprocess": ratios}
         padded, changes = apply_vertical_padding(resized, changes, limits.width_height_ratio, limits.min_height)
         pixels = self._normalize(padded)
         if pixels is None:
@@ -417,6 +446,8 @@ def create(
     size: Literal["tiny", "small", "medium"] = "small",
     device: str = "auto",
     model_dir: str | None = None,
+    fast_decode: bool = False,
+    decode_margin: float | None = None,
 ) -> PaddleOcr:
     """Create the preset.
 
@@ -435,6 +466,11 @@ def create(
     model_dir : str | None
         Folder with the weights; missing ones are downloaded there. By default
         see :func:`_default_folder`.
+    fast_decode : bool
+        Decode large JPEG files at a reduced size. Results change slightly.
+    decode_margin : float | None
+        With `fast_decode`, how many times more pixels per side to leave than
+        the models see, 2000. By default 1.
 
     Returns
     -------
@@ -444,8 +480,10 @@ def create(
     Raises
     ------
     PresetError
-        If there is no model for the language, or the device is not available.
+        If there is no model for the language, or the device is not available,
+        or `decode_margin` does not fit.
     """
+    margin = pick_margin(fast_decode, decode_margin, default=1.0)
     gpu = pick_gpu(device)
     # rapidocr prints through a handler of its own, which would break the JSON
     # log. Its warnings now take the same path as all others.
@@ -465,7 +503,7 @@ def create(
     # Not RapidOCR(params=...).cfg: before version 3.10 it loads the networks at once.
     config = ParseParams.update_batch(ParseParams.load(DEFAULT_CFG_PATH), settings)
     config.Global.model_root_dir = model_dir or _default_folder()
-    return PaddleOcr(config, device=device, is_rtl=model == "arabic")
+    return PaddleOcr(config, device=device, is_rtl=model == "arabic", decode_margin=margin)
 
 
 def _default_folder() -> Path:

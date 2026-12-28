@@ -37,6 +37,7 @@ from anybatch.model import (
     Model,
     ParamsT,
     PreparesAhead,
+    ShrinksImages,
     Stage,
     attach_runtime,
     check_runnable,
@@ -176,7 +177,8 @@ class Engine(Generic[InputT, ParamsT]):
                 model=type(model).__name__,
                 hint="Only yolo, timm, embeddings, rerank, and transformers can do it, in PyTorch on an NVIDIA GPU.",
             )
-        self._parser = build_parser(model.input_type)
+        least_scale = model.least_image_scale if isinstance(model, ShrinksImages) else None
+        self._parser = build_parser(model.input_type, least_scale=least_scale)
         largest_batch = max((self._config(name).max_batch_size for name in model.stages()), default=1)
         decoded_limit = max_decoded or max(64, 2 * largest_batch)
         self._background_limit: int = min(decoded_limit, background_limit or 2 * largest_batch)
