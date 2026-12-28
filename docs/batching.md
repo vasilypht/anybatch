@@ -143,30 +143,38 @@ the GPU.
 ### TensorRT for YOLO
 
 With `--tensorrt`, NVIDIA's TensorRT runs the network of `yolo` instead of PyTorch, for detection and segmentation on
-an NVIDIA GPU. It helps large networks too, which `--cuda-graphs` does not:
+an NVIDIA GPU. It is for networks from `m` up, which keep the GPU busy, so that `--cuda-graphs` gains little:
 
 ```bash
 pip install "anybatch[yolo,tensorrt]"
 anybatch serve yolo11m.pt --half --tensorrt
 ```
 
-Milliseconds of the network alone, without a server, with 16-bit floats on an RTX 5060 Ti, photos of 640x480:
+Requests per second with `--half` on an RTX 5060 Ti, photos of 810x1080 and 1280x720:
 
-| Model | Photos in a batch | `--cuda-graphs` | `--tensorrt` |
-| --- | --- | --- | --- |
-| `yolo11n.pt` | 1 | 1.1 | 0.8 |
-| `yolo11n.pt` | 16 | 9.7 | 6.1 |
-| `yolo11m.pt` | 1 | 3.3 | 1.9 |
-| `yolo11m.pt` | 16 | 42.9 | 24.3 |
-| `yolo26m.pt` | 16 | 43.0 | 24.6 |
+| Model | Clients | As is | `--cuda-graphs` | `--tensorrt` |
+| --- | --- | --- | --- | --- |
+| `yolo11m.pt` | 1 | 156 | 169 | 225 |
+| | 8 | 359 | 420 | 648 |
+| | 64 | 398 | 418 | 713 |
+| `yolo11n.pt` | 1 | 173 | 256 | 280 |
+| | 8 | 550 | 1109 | 1032 |
+| | 64 | 968 | 1256 | 1242 |
+| `yolo11n-seg.pt` | 1 | 124 | 176 | 178 |
+| | 8 | 321 | 495 | 476 |
+| | 64 | 420 | 448 | 464 |
 
-A server gains less than its network, above all with small models, where preparing the photos takes much of the time.
-On 128 photos, TensorRT found 717 of the 719 boxes that `yolo11m.pt` finds with 32-bit floats in PyTorch; PyTorch
-with `--half` found 718.
+**Small models gain nothing over `--cuda-graphs`**, which needs no packages. Their networks alone are faster, 6.1 ms
+instead of 9.7 for 16 photos and `yolo11n.pt`, but the server is then limited by the work around them. For
+`yolo11m.pt` it is 24.3 ms instead of 42.9.
 
-- **The first start takes longer.** TensorRT tries many ways to run the network on your GPU, 17 to 22 seconds for the
+On 130 photos the server found 1490 of the 1492 objects that it finds with `yolo11m.pt` without the option, 1312 of
+1322 with `yolo11n.pt`, and 1250 of 1252 with `yolo11n-seg.pt`. The others have scores close to the threshold or
+boxes that differ.
+
+- **The first start takes longer.** TensorRT tries many ways to run the network on your GPU, 19 to 23 seconds for the
   models above, and the server keeps the result, an engine of 8 to 42 MB, in `~/.cache/anybatch/tensorrt`. The next
-  start loads it. Other weights, `--imgsz`, `--half`, another GPU, or another version of a library need an engine of their own; old
+  start loads it in half a second. Other weights, `--imgsz`, `--half`, another GPU, or another version of a library need an engine of their own; old
   ones are not removed, so delete the folder if it grows.
 - **The packages are large**: pip downloads 3.8 GB, and they take 4.7 GB on the disk. They are for Linux and need a driver
   for CUDA 13.
