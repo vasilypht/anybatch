@@ -17,6 +17,8 @@ anybatch serve my_model.py:Ocr --host 0.0.0.0 --port 8000 --api-keys-file client
 >   everyone who can reach the server.
 > - Serve only model files you trust. A model file is code.
 
+A [file for Docker Compose](docker.md#for-production) does all of this at once.
+
 ## Options
 
 | Option | Default | |

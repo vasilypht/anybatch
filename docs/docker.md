@@ -109,39 +109,6 @@ To choose one of several GPUs, write its number instead of `all`:
         device_ids: ["0"]
 ```
 
-### Your model, settings, and keys
-
-Mount the files of your model, give the settings as [variables](production.md#configuration), and the
-[API keys](production.md#api-keys) as a secret:
-
-```yaml title="compose.yaml"
-services:
-  model:
-    image: vasilypht/anybatch:0.0.6
-    command: /app/my_model.py
-    ports: ["8000:8000"]
-    volumes:
-      - ./my_model.py:/app/my_model.py:ro
-      - weights:/data
-    environment:
-      ANYBATCH_API_KEYS_FILE: /run/secrets/clients
-      ANYBATCH_MAX_PENDING: 512
-      ANYBATCH_JOBS_DIR: /data/jobs
-    secrets: [clients]
-    restart: unless-stopped
-    stop_grace_period: 1m
-
-secrets:
-  clients:
-    file: ./clients.keys
-
-volumes:
-  weights:
-```
-
-The user in the container has the id 1000 and must be able to read `clients.keys`. If your own id is another one,
-run `sudo chown 1000 clients.keys`.
-
 ### Next to your application
 
 Services in one file reach each other by name, so the model needs no `ports`. The application starts once the model
@@ -155,6 +122,122 @@ is loaded:
     depends_on:
       ocr: {condition: service_healthy}
 ```
+
+### For production
+
+This file has everything a server that others use needs: HTTPS, API keys, background jobs, logs that do not fill the
+disk, limits, and containers with as few rights as possible. Only the proxy is reachable from outside.
+
+```yaml title="compose.yaml"
+name: anybatch
+
+x-model: &model # The same for every model.
+  restart: unless-stopped
+  stop_grace_period: 1m # Time to finish the requests that are running.
+  mem_limit: 4g # A leak or a huge input stops this container, not the machine.
+  read_only: true # Only /data and /tmp can be written to.
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes: ["data:/data"]
+  secrets: [clients]
+  logging: &logging
+    driver: json-file
+    options: {max-size: 10m, max-file: "5"} # Without it, logs grow forever.
+
+x-settings: &settings
+  ANYBATCH_API_KEYS_FILE: /run/secrets/clients
+  ANYBATCH_MAX_PENDING: 256 # Unfinished inputs before the server answers 429.
+  ANYBATCH_TIMEOUT: 60 # Seconds before it answers 504.
+  ANYBATCH_LOG_FORMAT: json # Or console, for people.
+  ANYBATCH_LOG_LEVEL: info # Or debug, warning, error.
+  ANYBATCH_ACCESS_LOG_SAMPLE: 0.01 # Share of successful requests; 1 logs all.
+  ANYBATCH_SLOW_REQUEST_MS: 1000 # Slower requests and errors are always logged.
+
+services:
+  ocr:
+    <<: *model
+    image: vasilypht/anybatch:0.0.6
+    command: paddleocr
+    environment:
+      <<: *settings
+      ANYBATCH_JOBS_DIR: /data/jobs-ocr # Every model needs a directory of its own.
+
+  detect:
+    <<: *model
+    image: vasilypht/anybatch:0.0.6-yolo
+    command: yolo11n.pt
+    environment:
+      <<: *settings
+      ANYBATCH_JOBS_DIR: /data/jobs-detect
+
+  proxy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in the file .env}
+    configs:
+      - {source: caddyfile, target: /etc/caddy/Caddyfile}
+    volumes: ["certificates:/data"]
+    depends_on:
+      ocr: {condition: service_healthy}
+      detect: {condition: service_healthy}
+    restart: unless-stopped
+    logging: *logging
+
+configs:
+  caddyfile:
+    # Everything else, such as /metrics and /playground, stays inside.
+    content: |
+      {$$DOMAIN} {
+        @ocr path /v1/ocr /v1/jobs/ocr-*
+        handle @ocr {
+          reverse_proxy ocr:8000
+        }
+        @detect path /v1/detect /v1/jobs/detect-*
+        handle @detect {
+          reverse_proxy detect:8000
+        }
+        handle {
+          respond 404
+        }
+      }
+
+secrets:
+  clients:
+    file: ./clients.keys # One `name: key` per line.
+
+volumes:
+  data: # Downloaded weights and background jobs.
+  certificates:
+```
+
+Before the first start, point the domain at the machine, and create the key and the file `.env`:
+
+```bash
+echo "DOMAIN=models.example.com" > .env
+echo "my-app: $(openssl rand -hex 32)" > clients.keys
+# The user in the container has the id 1000.
+sudo chown 1000 clients.keys && sudo chmod 400 clients.keys
+
+docker compose up --detach --wait
+curl https://models.example.com/v1/ocr \
+  -H "Authorization: Bearer <key>" -F file=@receipt.png
+```
+
+[Caddy](https://caddyserver.com/docs/automatic-https) gets the certificate by itself and renews it. To try the file
+on your own machine, set `DOMAIN=localhost` and add `--insecure` to `curl`.
+
+- **Logs:** `docker compose logs --follow ocr` shows them. What they contain is described in
+  [Running in production](production.md#logs).
+- **After a change in the rules of the proxy,** run `docker compose up --detach --force-recreate proxy`: Compose does
+  not notice it by itself.
+- **Metrics** are at `http://ocr:8000/metrics` for a Prometheus in the same file.
+- **Memory:** 4 GB is a start. Look at `docker stats` under load and leave a margin.
+- **A model of your own:** mount it with `- ./my_model.py:/app/my_model.py:ro` and set `command: /app/my_model.py`.
+  A list of `volumes` in a service replaces the common one, so repeat `data:/data` there. In the proxy, its path is
+  `/v1/` and the [task](writing-models.md) of the model.
+- **On a GPU:** take an image for GPUs and add `gpus: all`, as above.
 
 ## Build an image
 
