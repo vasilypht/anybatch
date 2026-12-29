@@ -1,6 +1,8 @@
 """Which options ``anybatch tune`` tries for a preset, and why not the others."""
 
-import inspect
+import ast
+import importlib.util
+from pathlib import Path
 
 import pytest
 
@@ -13,9 +15,18 @@ def names(preset: str, given: dict[str, object] | None = None, photo_side: int =
     return [switch.option for switch in to_try]
 
 
+def options_of(preset: str) -> set[str]:
+    """Read the options of a preset from its source: importing it needs the packages of its extra."""
+    spec = importlib.util.find_spec(PRESETS[preset].module)
+    assert spec is not None and spec.origin is not None
+    tree = ast.parse(Path(spec.origin).read_text(encoding="utf-8"))
+    create = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "create")
+    return {argument.arg for argument in (*create.args.args, *create.args.kwonlyargs)}
+
+
 @pytest.mark.parametrize("preset", SWITCHES)
 def test_presets_have_the_options(preset: str) -> None:
-    accepted = {*inspect.signature(PRESETS[preset].factory()).parameters, "prepare_ahead"}
+    accepted = options_of(preset) | {"prepare_ahead"}
     assert {switch.name for switch in SWITCHES[preset]} <= accepted
     assert {option.removeprefix("--").replace("-", "_") for option in CHOICES.get(preset, {})} <= accepted
 
