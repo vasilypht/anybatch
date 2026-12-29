@@ -46,12 +46,17 @@ def workdir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monkey
 
 
 async def run_together[InputT, ParamsT: Params](
-    model: Model[InputT, ParamsT], inputs: list[bytes], params: list[dict[str, object]], stage: str
+    model: Model[InputT, ParamsT],
+    inputs: list[bytes],
+    params: list[dict[str, object]],
+    stage: str,
+    others: dict[str, BatchConfig] | None = None,
 ) -> list[dict[str, object]]:
-    """Send every input as a request of its own, and check that they shared batches."""
+    """Send every input as a request of its own, and check that they shared batches in a stage."""
     # Without the wait, two requests may get a batch each.
     limits = model.stages()[stage].config
-    async with Engine(model, batch_configs={stage: BatchConfig(limits.max_batch_size, max_wait_ms=200)}) as engine:
+    configs = {**(others or {}), stage: BatchConfig(limits.max_batch_size, max_wait_ms=200)}
+    async with Engine(model, batch_configs=configs) as engine:
         records = [engine.new_request() for _ in inputs]
         results = await asyncio.gather(
             *(engine.infer_many([item], param, request=record)
@@ -196,8 +201,14 @@ def page(lines: list[str], *, size: tuple[int, int] = (640, 400), tilt: float = 
 # As errors, these warnings would turn off the 8-bit numbers of EasyOCR, and the
 # test would pass even if the preset used them.
 @pytest.mark.filterwarnings("ignore:torch.ao.quantization is deprecated", "ignore:torch.quantize_per_tensor")
-@pytest.mark.parametrize(("half", "tolerance"), [(False, 1e-3), (True, 0.02)], ids=["32 bits", "16 bits"])
-async def test_easyocr_matches_readtext(tmp_path: Path, half: bool, tolerance: float) -> None:
+@pytest.mark.parametrize(
+    ("half", "tolerance", "limits"),
+    [(False, 1e-3, {}), (True, 0.02, {}), (False, 1e-3, {"detect": BatchConfig(4, max_wait_ms=200)})],
+    ids=["32 bits", "16 bits", "pages in batches"],
+)
+async def test_easyocr_matches_readtext(
+    tmp_path: Path, half: bool, tolerance: float, limits: dict[str, BatchConfig]
+) -> None:
     pages = [
         page(["Invoice 2041", "Total: 1250.00", "Thank you for your order"]),
         page(["One line"]),
@@ -212,6 +223,7 @@ async def test_easyocr_matches_readtext(tmp_path: Path, half: bool, tolerance: f
         pages,
         [{}] * len(pages),
         "recognize",
+        limits,
     )
     reader = easyocr.Reader(["en"], gpu=False, verbose=False, quantize=False)
     path = tmp_path / "page.png"

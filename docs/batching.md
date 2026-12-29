@@ -289,13 +289,13 @@ To see more, use `anybatch bench` and this table:
 Limits can be set for one stage. Its name is in the metrics and in the log event `model_loaded`:
 
 ```bash
-anybatch serve easyocr --max-batch-size recognize=128 --max-batch-size detect=2 --max-wait-ms 2
+anybatch serve easyocr --max-batch-size recognize=128 --max-wait-ms 2
 ```
 
 | Preset | Stages and their largest batch | `max_wait_ms` |
 |---|---|---|
 | `yolo` | `forward` 16; 32 for classification | 0 |
-| `easyocr` | `detect` 4, `recognize` 64 | 5 |
+| `easyocr` | `detect` 1: [batches were no faster](#pages-of-easyocr-one-by-one), `recognize` 64 | 0 and 5 |
 | `paddleocr` | `detect`, `orient`, `recognize` 1: [batches were slower](#on-a-gpu) | 0 |
 | `timm` | `forward` 32 | 0 |
 | `embeddings`, `rerank`, `transformers` | `forward` 32 texts of similar length (from 128 tokens on, within a quarter of a power of two), for `rerank` each a document with its query; on a GPU, all short texts count as similar: under 64 tokens for `embeddings`, under 32 for `transformers` with `--half` | 0 |
@@ -468,6 +468,21 @@ differ little, but about 1 line in 100 got a score up to 0.26 higher or lower wi
 EasyOCR leaves out the steps where the network sees no character. Where "no character" and a character are
 equally likely, the smallest difference decides whether the step counts. With 32-bit floats scores also jumped
 like that between two runs, but less often. Keep this in mind when you filter by `min_score`.
+
+### Pages of EasyOCR one by one
+
+Lines of all pages are read together, but the network that finds them takes one page at a time. A page took as long
+in a batch as alone, 86 ms for a scan of 1240x1754 with `--half` on an RTX 5060 Ti, and batches need more memory.
+Pages per second and memory of the server for such scans, by the largest batch of pages:
+
+| Pages at once | 8 clients | 32 clients | Memory | `--half`, 8 clients | `--half`, 32 clients | Memory |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 5.6 | 5.2 | 6.3 GB | 8.8 | 8.2 | 4.8 GB |
+| 2 | 5.8 | 5.5 | 5.8 GB | 8.8 | 8.4 | 2.6 GB |
+| 1, the default | 5.9 | 6.0 | 3.6 GB | 9.1 | 10.0 | 1.5 GB |
+
+For pages of 600x800 the size of the batch made no difference in speed. `--max-batch-size detect=4` brings batches
+back.
 
 To compare a preset with calling its library for each request, run this in a clone of the repository:
 
