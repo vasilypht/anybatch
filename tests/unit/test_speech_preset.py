@@ -20,6 +20,7 @@ class FakeNetwork:
     """Hears one word per second of a clip: its loudness times ten."""
 
     batches: list[int]
+    asr = SimpleNamespace()
 
     def with_timestamps(self) -> "FakeNetwork":
         return self
@@ -131,3 +132,16 @@ def test_unknown_model_names_the_known_ones() -> None:
 def test_folder_without_the_settings_of_the_model_is_refused(tmp_path: Path) -> None:
     with pytest.raises(PresetError, match="config.json"):
         speech.create(device="cpu", model_dir=str(tmp_path)).load()
+
+
+def test_gpu_that_does_not_start_is_an_error(network: FakeNetwork, monkeypatch: pytest.MonkeyPatch) -> None:
+    class CpuSession:
+        def get_providers(self) -> list[str]:
+            return ["CPUExecutionProvider"]
+
+    monkeypatch.setattr(speech.ort, "InferenceSession", CpuSession)
+    monkeypatch.setattr(speech, "pick_gpu", lambda _: 0)
+    monkeypatch.setattr(network, "asr", SimpleNamespace(encoder=CpuSession()), raising=False)
+
+    with pytest.raises(PresetError, match="could not start"):
+        speech.create(device="cuda").load()

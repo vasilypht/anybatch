@@ -29,7 +29,7 @@ from pydantic import Field
 from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.audio import SAMPLE_RATE, Audio, AudioDecoder, Waveform
-from anybatch.presets.onnx_session import pick_gpu, with_batch_limit
+from anybatch.presets.onnx_session import check_gpu, pick_gpu, warn_if_gpu_lost, with_batch_limit
 
 # GigaAM takes up to 25 seconds; longer speech is cut at its longest pause.
 _MAX_CLIP_SECONDS = 20
@@ -126,7 +126,7 @@ class SpeechToText(Model[Audio, TranscribeParams]):
         Raises
         ------
         PresetError
-            If files are missing.
+            If files are missing, or the GPU that was asked for does not start.
         """
         folder = None if self._model_dir is None else Path(self._model_dir)
         if folder is not None and folder.is_dir() and not (folder / "config.json").is_file():
@@ -135,7 +135,6 @@ class SpeechToText(Model[Audio, TranscribeParams]):
         gpu = pick_gpu(self._device)
         providers: list[str | tuple[str, dict[str, object]]] = ["CPUExecutionProvider"]
         if gpu is not None:
-            # Without the fallback, ONNX Runtime fails instead of silently using the CPU.
             providers = [("CUDAExecutionProvider", {"device_id": gpu}), *providers]
         # It takes 32 ms of sound at a time: several threads would only wait for each other.
         single = ort.SessionOptions()
@@ -150,6 +149,10 @@ class SpeechToText(Model[Audio, TranscribeParams]):
             )
         except (ModelLoadingError, OSError) as exc:
             raise PresetError(f"Cannot load {self._weights}: {exc}") from exc
+        for part in vars(network.asr).values():
+            if isinstance(part, ort.InferenceSession):
+                check_gpu(part, self._device)
+                warn_if_gpu_lost(part, self._device)
         self._network = network.with_timestamps()
         _ = self.forward.direct([np.zeros(SAMPLE_RATE, dtype=np.float32)])
 
