@@ -284,4 +284,8 @@ CMD ["/app/my_model.py:Iris"]
 > The images `yolo` and `yolo-gpu`, and any you build with the preset `yolo`, contain [ultralytics](https://github.com/ultralytics/ultralytics)
 > under AGPL-3.0. Passing such an image on is passing that library on, under its license.
 
+All ready-made images, and any you build with the preset `speech`, contain the video codecs
+[x264](https://www.videolan.org/developers/x264.html) and [x265](https://www.x265.org/) under GPL-2.0-or-later. They
+come with [PyAV](https://github.com/PyAV-Org/PyAV), which reads the recordings; anybatch does not use them.
+
 The images for GPUs contain libraries of NVIDIA, such as CUDA and cuDNN, under NVIDIA's own licenses.

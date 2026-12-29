@@ -63,7 +63,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ultralytics is under AGPL-3.0, so the images with it have tags of their own.
+        # ultralytics is under AGPL-3.0, so the images with it have tags of their own. The package av of
+        # the preset speech brings the libraries x264 and x265, which are under GPL-2.0-or-later.
         # TensorRT is in none of them: it takes 3.8 GB.
         include:
           - {tag: latest, suffix: "", device: cpu, yolo: ""}
@@ -73,8 +74,8 @@ jobs:
     env:
       IMAGE: anybatch:${{ matrix.tag }}
       DEVICE: ${{ matrix.device }}
-      PRESETS: easyocr,paddleocr,timm,embeddings,rerank,transformers,sklearn,onnx${{ matrix.yolo }}
-      LICENSES: ${{ matrix.yolo && 'Apache-2.0 AND AGPL-3.0-only' || 'Apache-2.0' }}
+      PRESETS: easyocr,paddleocr,timm,embeddings,rerank,transformers,speech,sklearn,onnx${{ matrix.yolo }}
+      LICENSES: ${{ matrix.yolo && 'Apache-2.0 AND GPL-2.0-or-later AND AGPL-3.0-only' || 'Apache-2.0 AND GPL-2.0-or-later' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,7 +97,7 @@ jobs:
           docker run --rm --interactive --env DEVICE --env PRESETS --entrypoint python "$IMAGE" - <<'PY'
           import importlib.util, os
 
-          import easyocr, onnxruntime, rapidocr, sentence_transformers, sklearn, timm, torch, transformers
+          import av, easyocr, onnx_asr, onnxruntime, rapidocr, sentence_transformers, sklearn, timm, torch, transformers
 
           gpu = os.environ["DEVICE"] == "gpu"
           assert (torch.version.cuda is not None) == gpu, torch.__version__
@@ -121,6 +122,9 @@ jobs:
             docker rm --force --volumes "$name"
           }
           try example /v1/models "" --volume "$PWD/examples:/examples:ro" "$IMAGE" /examples/two_stages.py
+          # A second of silence: loading the model already runs the network.
+          python3 -c 'import wave; f = wave.open("silence.wav", "wb"); f.setparams((1, 2, 16000, 0, "NONE", "")); f.writeframes(bytes(32000)); f.close()'
+          try speech /v1/transcribe "--form file=@silence.wav" "$IMAGE" speech --quantization int8
           if [ -n "$YOLO" ]; then
             try yolo /v1/detect "--form file=@examples/receipt.png" "$IMAGE" yolo11n.pt
           fi
