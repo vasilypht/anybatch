@@ -346,6 +346,192 @@ Image = Annotated[npt.NDArray[np.uint8], ImageDecoder()]
 
 
 @dataclass(frozen=True, slots=True)
+class DecodedFile:
+    """An image together with the file it came from.
+
+    For a model that sends the image on: writing a file again takes longer
+    than reading it, and JPEG would lose quality.
+
+    Attributes
+    ----------
+    pixels : npt.NDArray[np.uint8]
+        RGB array, the same as for :data:`Image`.
+    data : bytes | None
+        Content of the file, or ``None`` if the engine was given an array.
+    """
+
+    pixels: npt.NDArray[np.uint8]
+    data: bytes | None
+
+    def crop(self, box: Sequence[float]) -> "Crop":
+        """Mark a part of the image to send to another model.
+
+        Nothing is cut or copied yet, so it is cheap to call on the event loop.
+
+        Parameters
+        ----------
+        box : Sequence[float]
+            ``x1, y1, x2, y2`` in pixels, such as the ``box`` of a detection.
+            Fractions are rounded outwards, and what lies outside of the image
+            is left out.
+
+        Returns
+        -------
+        Crop
+            An input for a model from :mod:`anybatch.remote`.
+
+        Raises
+        ------
+        ValueError
+            If the box does not touch the image.
+        """  # noqa: DOC502  (raised by snap_box)
+        return Crop(self, snap_box(box, self.pixels.shape[0], self.pixels.shape[1]))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Crop:
+    """A part of an image that is not cut out yet; made by ``photo.crop(box)``.
+
+    Attributes
+    ----------
+    photo : DecodedFile
+        The whole image.
+    box : tuple[int, int, int, int]
+        ``x1, y1, x2, y2`` in its pixels, without the last column and row.
+    """
+
+    photo: DecodedFile
+    box: tuple[int, int, int, int]
+
+    @property
+    def pixels(self) -> npt.NDArray[np.uint8]:
+        """The part as an RGB array of its own, copied on each access."""
+        return cut(self.photo.pixels, self.box)
+
+    @property
+    def area(self) -> int:
+        """Number of its pixels."""
+        return box_area(self.box)
+
+
+@dataclass(frozen=True, slots=True)
+class Regions:
+    """Parts of one image, each handled as an input of its own.
+
+    A raw input: the image is decoded once for all of them.
+
+    Attributes
+    ----------
+    image : object
+        The image as a client sent it.
+    boxes : Sequence[Sequence[float]]
+        ``x1, y1, x2, y2`` of each part.
+    """
+
+    image: object
+    boxes: Sequence[Sequence[float]]
+
+
+def snap_box(box: Sequence[float], height: int, width: int) -> tuple[int, int, int, int]:
+    """Round a box to whole pixels, outwards, and clip it to an image.
+
+    Parameters
+    ----------
+    box : Sequence[float]
+        ``x1, y1, x2, y2``.
+    height : int
+        Height of the image.
+    width : int
+        Its width.
+
+    Returns
+    -------
+    tuple[int, int, int, int]
+        A box of at least one pixel.
+
+    Raises
+    ------
+    ValueError
+        If it is not a box, or lies outside of the image.
+
+    Examples
+    --------
+    >>> snap_box([-3, 0.2, 10.5, 4], height=100, width=200)
+    (0, 0, 11, 4)
+    """
+    left, top, right, bottom = map(float, box)
+    if not (left <= right and top <= bottom and all(map(math.isfinite, (left, top, right, bottom)))):
+        raise ValueError("A box must be x1, y1, x2, y2 with x1 <= x2 and y1 <= y2.")
+    if right < 0 or bottom < 0 or left >= width or top >= height:
+        raise ValueError(f"The box lies outside of the image, which has {width} x {height} pixels.")
+    x1, y1 = max(0, math.floor(left)), max(0, math.floor(top))
+    # A box without an area, as a detector may return at an edge, gets one pixel.
+    return x1, y1, min(width, max(math.ceil(right), x1 + 1)), min(height, max(math.ceil(bottom), y1 + 1))
+
+
+def box_area(box: tuple[int, int, int, int]) -> int:
+    """Count the pixels of a box.
+
+    Parameters
+    ----------
+    box : tuple[int, int, int, int]
+        From :func:`snap_box`.
+
+    Returns
+    -------
+    int
+        Their number.
+    """
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
+def cut(pixels: npt.NDArray[np.uint8], box: tuple[int, int, int, int]) -> npt.NDArray[np.uint8]:
+    """Copy a part of an image.
+
+    Parameters
+    ----------
+    pixels : npt.NDArray[np.uint8]
+        The image.
+    box : tuple[int, int, int, int]
+        From :func:`snap_box`.
+
+    Returns
+    -------
+    npt.NDArray[np.uint8]
+        A copy: a model may write into its input, and parts may overlap.
+    """
+    left, top, right, bottom = box
+    return pixels[top:bottom, left:right].copy()
+
+
+@dataclass(frozen=True, slots=True)
+class ImageFileDecoder(ImageDecoder):
+    """Decodes an image and keeps its file."""
+
+    @override
+    def decode(self, raw: object) -> object:
+        """Decode an image file.
+
+        Parameters
+        ----------
+        raw : object
+            File content as ``bytes``, a base64 string, or an RGB array.
+
+        Returns
+        -------
+        object
+            A :class:`DecodedFile`.
+        """
+        data = None if isinstance(raw, np.ndarray) else raw if isinstance(raw, bytes) else decode_base64(raw)
+        pixels = ImageDecoder.decode(self, raw if data is None else data)
+        return DecodedFile(cast(npt.NDArray[np.uint8], pixels), data)
+
+
+# An image that keeps its file, for models that pass it on.
+ImageFile = Annotated[DecodedFile, ImageFileDecoder()]
+
+
+@dataclass(frozen=True, slots=True)
 class InputFormat:
     """How the inputs of a model look in a request.
 
@@ -360,11 +546,14 @@ class InputFormat:
     object_depth : int
         The same for inputs that hold JSON objects. For a table row that may
         also be written as an object, it is 0 while `list_depth` is 1.
+    takes_regions : bool
+        Whether an input is an image, of which a client may ask for parts.
     """
 
     json_schema: Mapping[str, object]
     list_depth: int = 0
     object_depth: int = 0
+    takes_regions: bool = False
 
     def split(self, value: object) -> list[object]:
         """Separate the ``input`` field of a request into single inputs.
@@ -404,12 +593,16 @@ class InputParser:
         How the inputs look before `parse`.
     prepare : Callable[[], None]
         Called once, before the first input.
+    decode_whole : Callable[[object], object] | None
+        For images: decodes one at its full size, to cut :class:`Regions` out
+        of it. Each part then goes through `parse`. ``None`` for other inputs.
     """
 
     parse: Callable[[object], object]
     is_heavy: bool
     format: InputFormat
     prepare: Callable[[], None] = lambda: None
+    decode_whole: Callable[[object], object] | None = None
 
 
 def build_parser(input_type: object, *, least_scale: Callable[[int, int], float] | None = None) -> InputParser:
@@ -436,8 +629,12 @@ def build_parser(input_type: object, *, least_scale: Callable[[int, int], float]
                 return InputParser(
                     mark.decode,
                     is_heavy=True,
-                    format=InputFormat(mark.json_schema()),
+                    format=InputFormat(mark.json_schema(), takes_regions=isinstance(mark, ImageDecoder)),
                     prepare=mark.prepare,
+                    # Never reduced: a part would lose the detail it is cut out for.
+                    decode_whole=(
+                        ImageDecoder(max_pixels=mark.max_pixels).decode if isinstance(mark, ImageDecoder) else None
+                    ),
                 )
     if resolved is object:
         return InputParser(lambda raw: raw, is_heavy=False, format=InputFormat({}))

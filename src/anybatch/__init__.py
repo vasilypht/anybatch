@@ -4,6 +4,7 @@ Import the package as ``ab``: everything needed to write and run a model is
 available at the top level.
 """
 
+from anybatch import remote
 from anybatch.batcher import BatchConfig
 from anybatch.config import Config
 from anybatch.context import StageTiming
@@ -12,11 +13,12 @@ from anybatch.errors import (
     AnyBatchError,
     EngineStoppedError,
     InvalidInputError,
+    ModelUnavailableError,
     OverloadedError,
     RequestTimeoutError,
     StageError,
 )
-from anybatch.inputs import Image, InputDecoder
+from anybatch.inputs import Image, ImageFile, InputDecoder
 from anybatch.model import Model, Params, Stage, batched
 from anybatch.serving import create_app, serve
 
@@ -27,10 +29,12 @@ __all__ = [
     "Engine",
     "EngineStoppedError",
     "Image",
+    "ImageFile",
     "InferenceResult",
     "InputDecoder",
     "InvalidInputError",
     "Model",
+    "ModelUnavailableError",
     "OverloadedError",
     "Params",
     "RequestTimeoutError",
@@ -39,5 +43,6 @@ __all__ = [
     "StageTiming",
     "batched",
     "create_app",
+    "remote",
     "serve",
 ]

@@ -94,6 +94,11 @@ speech = [
     "onnxruntime>=1.21",
 ]
 
+# Not a preset: for models that call others, see anybatch.remote.
+remote = [
+    "anybatch-client>=0.0.2",
+]
+
 # Not a preset: for --tensorrt of yolo. The libraries take 3.8 GB; their version
 # decides which CUDA they need, and 13 is that of PyTorch.
 tensorrt = [

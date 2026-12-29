@@ -50,6 +50,19 @@ coordinates refer to the image as people see it.
 curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg
 ```
 
+**Parts of an image** go into `regions`, as boxes `[x1, y1, x2, y2]` in pixels. A model that takes images
+handles each as an image of its own, and `data` has one entry per box, in the same order:
+
+```bash
+curl localhost:8000/v1/ocr -F file=@photo.jpg -F 'regions=[[40,60,300,120],[320,60,610,118.5]]'
+```
+
+- The results are the same as for files cut out by the client, but the photo is sent and decoded once.
+- Coordinates in a result count from the corner of its part, not of the photo.
+- Boxes are rounded outwards and clipped to the image. One that lies outside of it is an error.
+- Each part counts as an input in `usage` and for `--max-pending`.
+- A request with `regions` has one image and cannot be a background job.
+
 If one row is itself a list, `[1, 2]` is one input and `[[1, 2], [3, 4]]` are two.
 
 > [!NOTE]
@@ -105,6 +118,9 @@ In `timings`, `decode_ms` is the decoding of the inputs, `queue_ms` the wait for
 the model. A batch counts in full for every request in it, and inputs of one request are handled at
 the same time, so the parts do not add up to `total_ms`.
 
+A model that calls models on other servers also has `remote_ms`, the wait for each of them:
+`{"find": 48.2, "read": 95.7}`. Calls made at the same time count once.
+
 ## Errors
 
 ```json
@@ -119,7 +135,7 @@ the same time, so the parts do not add up to `total_ms`.
 | 413 | `invalid_request_error` | The body is larger than `--max-body-mb` | Send less at once |
 | 429 | `rate_limit_error` | The queue is full, or there is no room for a new background job | Retry after the seconds in `Retry-After` |
 | 500 | `server_error` | The model failed | Look up the request id from the message in the log |
-| 503 | `server_error` | The server is stopping, or the storage for background jobs does not answer | Retry |
+| 503 | `server_error` | The server is stopping, or the storage for background jobs or another server that the model calls does not answer | Retry |
 | 504 | `timeout_error` | The request took longer than `--timeout` | Retry, or raise the limit |
 
 If one of several inputs is wrong, the message says which: `input[1]: Input should be a valid string`.
