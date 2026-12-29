@@ -210,59 +210,9 @@ keep it cheap.
 
 ## Models on other servers
 
-A model can call models that run on other anybatch servers. Clients then send a photo to one address, and
-each model has as many replicas as it needs. This one finds objects and reads the text on each:
-
-```bash
-pip install "anybatch[remote]"
-```
-
-```python title="read_objects.py" hl_lines="8 9"
-import anybatch as ab
-
-
-class ReadObjects(ab.Model):
-    task = "read-objects"
-
-    def __init__(self, yolo: str, ocr: str) -> None:
-        self.find = ab.remote.detect(yolo)
-        self.read = ab.remote.ocr(ocr)
-
-    async def run(self, photo: ab.ImageFile, params: ab.Params) -> list[str]:
-        objects = (await self.find(photo, conf=0.4)).detections
-        texts = await self.read.map(photo.crop(found.box) for found in objects)
-        return [text.text for text in texts]
-```
-
-```bash
-anybatch serve yolo11n.pt --port 8001
-anybatch serve paddleocr --port 8002
-anybatch serve read_objects.py --yolo http://localhost:8001 --ocr http://localhost:8002
-curl localhost:8000/v1/read-objects -F file=@photo.jpg
-```
-
-The addresses are ordinary [options](#options), so they can also come from variables:
-`ANYBATCH_MODEL_YOLO=http://yolo:8000`.
-
-| | |
-|---|---|
-| `ab.remote.detect(url)`, `segment`, `ocr`, `classify`, `embeddings`, `ner`, `predict` | A model with a known task. Results have the types of [the client](python-client.md#methods) |
-| `ab.remote.infer(url, "depth", result_type=Depth)` | A model with a task of its own |
-| `await self.find(item, conf=0.4)` | Sends one input, with parameters of that model |
-| `await self.read.map(items)` | Sends several at the same time; results keep their order |
-| `photo.crop(box)` | Marks a part of an `ab.ImageFile` without cutting it out |
-
-- Create remote models in `__init__` and keep them in attributes of `self`. They can be called in `run`, but
-  not in `load`.
-- Take the photo as `ab.ImageFile` rather than `ab.Image`: it keeps the original file, which is sent on
-  unchanged. `photo.pixels` is the array.
-- `map` sends parts of one photo as the file with [`regions`](http-api.md#request), so it travels and is
-  decoded once. If the parts cover little of the photo, it cuts them out itself, which is then faster. The
-  results are the same. The other server has to know `regions`, so upgrade it first.
-- Up to 64 parts go in one request, and one replica handles them. Other inputs are requests of their own.
-- `max_concurrency=64` is the most requests to a model at a time, `api_key` its key.
-- `timings.remote_ms` in the response shows the wait for each model. If one is down, the answer is 503;
-  if its queue is full, 429.
+A model can also call models that run on other anybatch servers, so that each can be scaled separately.
+Create them in `__init__`, `self.read = ab.remote.ocr(ocr)`, and call them in `run`,
+`await self.read(photo)`: see [Pipelines of several models](pipelines.md).
 
 ## Results
 

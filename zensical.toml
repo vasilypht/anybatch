@@ -24,6 +24,7 @@ nav = [
   ] },
   { "Guides" = [
     { "Writing a model" = "writing-models.md" },
+    { "Pipelines of several models" = "pipelines.md" },
     { "Background jobs" = "background-jobs.md" },
     { "Batching and tuning" = "batching.md" },
     { "Running in production" = "production.md" },
