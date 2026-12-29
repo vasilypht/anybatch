@@ -56,13 +56,20 @@ class WholeSilero(Vad):
     supported_sample_rates = (SAMPLE_RATE,)
 
     def __init__(self, path: Path) -> None:
-        self._model: bytes = _put_loop_inside(onnx.load(path)).SerializeToString()
+        network = onnx.load(path)
+        expected = _run_step_by_step(path)
         self._local: threading.local = threading.local()
-        try:
-            _ = self._run(np.zeros((1, 1, _STEP), np.float32), np.zeros(_STATE, np.float32), _silence())
-        except Exception as exc:
-            # ONNX Runtime raises a separate, unrelated class for every status.
-            raise ValueError(f"Cannot run {path} as one graph: {exc}") from exc
+        self._model: bytes = b""
+        for body in _find_networks(network):
+            self._model = _put_into_loop(body, network).SerializeToString()
+            self._local = threading.local()
+            try:
+                found = self._run(_probe(), np.zeros(_STATE, np.float32), _silence())[0]
+            except Exception:  # noqa: BLE001, S112 - ONNX Runtime has a separate, unrelated class for every status.
+                continue
+            if np.allclose(found, expected, atol=1e-5):
+                return
+        raise ValueError(f"The graph of {path.name} is not built as expected.")
 
     @override
     def iter_probabilities(
@@ -136,33 +143,96 @@ def _silence() -> _Floats:
     return np.zeros((1, _CONTEXT), np.float32)
 
 
-def _put_loop_inside(model: onnx.ModelProto) -> onnx.ModelProto:
-    """Wrap Silero VAD into a graph that runs it over all steps.
-
-    Parameters
-    ----------
-    model : onnx.ModelProto
-        The published network: an ``If`` over the sampling rate, with a network
-        for 16 kHz in one branch.
+def _probe() -> _Floats:
+    """Make a sound to tell whether two networks are the same.
 
     Returns
     -------
-    onnx.ModelProto
-        A ``Scan`` over that branch.
+    _Floats
+        Noise that grows louder, of the shape ``[steps, 1, 512]``.
+    """
+    noise = np.random.default_rng(0).normal(size=(20, 1, _STEP))
+    return (noise * np.linspace(0.01, 0.5, 20)[:, None, None]).astype(np.float32)
+
+
+def _run_step_by_step(path: Path) -> _Floats:
+    """Run the published network over the probe, as onnx-asr does.
+
+    Parameters
+    ----------
+    path : Path
+        File of the network.
+
+    Returns
+    -------
+    _Floats
+        Probabilities ``[1, steps]``.
 
     Raises
     ------
     ValueError
-        If the network is built otherwise.
+        If it does not take what Silero VAD takes.
     """
-    graph = model.graph
-    choices = [node for node in graph.node if node.op_type == "If"]
-    names = ({node.name for node in graph.input}, {node.name for node in graph.output})
-    if len(choices) != 1 or names != ({"input", "state", "sr"}, {"output", "stateN"}):
-        raise ValueError("Unexpected graph of Silero VAD.")
-    (choice,) = choices
-    network = next(attribute.g for attribute in choice.attribute if attribute.name == "then_branch")
-    inner = {outer: value.name for outer, value in zip(choice.output, network.output, strict=True)}
+    session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+    if {node.name for node in session.get_inputs()} != {"input", "state", "sr"}:
+        raise ValueError(f"{path.name} does not take the inputs of Silero VAD.")
+    state, context = np.zeros(_STATE, np.float32), _silence()
+    found: list[_Floats] = []
+    for step in _probe():
+        feeds = {"input": np.concatenate([context, step], axis=1), "state": state, "sr": np.array(SAMPLE_RATE)}
+        output, state = cast(list[_Floats], session.run(["output", "stateN"], feeds))
+        found.append(output)
+        context = step[:, -_CONTEXT:]
+    return np.concatenate(found, axis=1)
+
+
+def _find_networks(model: onnx.ModelProto) -> Iterator[list[onnx.NodeProto]]:
+    """List what may be the network for 16 kHz.
+
+    Versions of Silero VAD differ in how they choose between their networks for
+    8 and 16 kHz, and ONNX Runtime cannot put that choice into a loop.
+
+    Parameters
+    ----------
+    model : onnx.ModelProto
+        The published network.
+
+    Yields
+    ------
+    list[onnx.NodeProto]
+        Nodes of the whole graph with one ``If`` replaced by its branch, then
+        those of the graph as it is.
+    """
+    nodes = list(model.graph.node)
+    for place, choice in enumerate(nodes):
+        if choice.op_type != "If" or len(choice.output) != 2:
+            continue
+        for branch in sorted((item for item in choice.attribute), key=lambda item: item.name, reverse=True):
+            weights = [helper.make_node("Constant", [], [value.name], value=value) for value in branch.g.initializer]
+            names = [
+                helper.make_node("Identity", [inner.name], [outer])
+                for inner, outer in zip(branch.g.output, choice.output, strict=True)
+            ]
+            yield [*nodes[:place], *weights, *branch.g.node, *names, *nodes[place + 1 :]]
+    yield nodes
+
+
+def _put_into_loop(network: list[onnx.NodeProto], source: onnx.ModelProto) -> onnx.ModelProto:
+    """Make a graph that runs a network over all steps of a recording.
+
+    Parameters
+    ----------
+    network : list[onnx.NodeProto]
+        Nodes that turn ``input``, ``state``, and ``sr`` into ``output`` and
+        ``stateN``.
+    source : onnx.ModelProto
+        The model they come from, for its weights and versions.
+
+    Returns
+    -------
+    onnx.ModelProto
+        The network inside a ``Scan``.
+    """
 
     def tensor(name: str, *shape: int) -> onnx.ValueInfoProto:
         return helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)
@@ -171,12 +241,7 @@ def _put_loop_inside(model: onnx.ModelProto) -> onnx.ModelProto:
         [
             helper.make_node("Concat", ["context", "step"], ["input"], axis=1),
             helper.make_node("Slice", ["step", "context_start", "context_end", "context_axis"], ["next_context"]),
-            *network.node,
-            *(
-                helper.make_node("Identity", [inner.get(node.input[0], node.input[0])], list(node.output))
-                for node in graph.node
-                if node.op_type == "Identity"
-            ),
+            *network,
         ],
         "step",
         [tensor("state", *_STATE), tensor("context", 1, _CONTEXT), tensor("step", 1, _STEP)],
@@ -204,12 +269,11 @@ def _put_loop_inside(model: onnx.ModelProto) -> onnx.ModelProto:
         [tensor("first_state", *_STATE), tensor("first_context", 1, _CONTEXT), steps],
         [found, tensor("last_state", *_STATE), tensor("last_context", 1, _CONTEXT)],
         [
-            *graph.initializer,
-            *network.initializer,
+            *source.graph.initializer,
             *(numpy_helper.from_array(value, name) for name, value in numbers.items()),
         ],
     )
-    return helper.make_model(whole, opset_imports=model.opset_import, ir_version=model.ir_version)
+    return helper.make_model(whole, opset_imports=source.opset_import, ir_version=source.ir_version)
 
 
 def can_decode_together(asr: object) -> bool:

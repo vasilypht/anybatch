@@ -82,29 +82,46 @@ def test_networks_for_one_recording_are_left_to_the_library() -> None:
     assert not can_decode_together(SimpleNamespace())
 
 
-@pytest.fixture
-def silero(tmp_path: Path) -> Path:
-    """Build a network with the inputs of Silero VAD whose answer depends on the state and the context."""
+@pytest.fixture(params=["renamed", "direct", "16k"])
+def silero(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
+    """Build a network with the inputs of Silero VAD whose answer depends on the state and the context.
+
+    Published versions end with nodes that rename the outputs, or with the choice of the sampling rate itself, or
+    have no such choice.
+    """
 
     def branch(name: str) -> onnx.GraphProto:
+        louder = helper.make_tensor(f"{name}_gain", TensorProto.FLOAT, [], [2.0 if name == "a" else 3.0])
         nodes = [
-            helper.make_node("ReduceMean", ["input"], [f"{name}_mean"], keepdims=1, axes=[1]),
+            helper.make_node("ReduceMean", ["input"], [f"{name}_average"], keepdims=1, axes=[1]),
+            helper.make_node("Mul", [f"{name}_average", f"{name}_gain"], [f"{name}_mean"]),
             helper.make_node("Add", ["state", f"{name}_mean"], [f"{name}_sum"]),
             helper.make_node("Tanh", [f"{name}_sum"], [f"{name}_state"]),
             helper.make_node("ReduceMean", [f"{name}_state"], [f"{name}_flat"], keepdims=0, axes=[0]),
             helper.make_node("ReduceMean", [f"{name}_flat"], [f"{name}_output"], keepdims=1, axes=[1]),
         ]
         outputs = [helper.make_tensor_value_info(f"{name}_{x}", TensorProto.FLOAT, None) for x in ("output", "state")]
-        return helper.make_graph(nodes, name, [], outputs)
+        return helper.make_graph(nodes, name, [], outputs, [louder])
 
     rate = helper.make_tensor("rate", TensorProto.INT64, [], [SAMPLE_RATE])
+    names = ["o", "s"] if request.param == "renamed" else ["output", "stateN"]
+    network = branch("a")
+    nodes = [
+        helper.make_node("Equal", ["sr", "rate"], ["is_16k"]),
+        helper.make_node("If", ["is_16k"], names, then_branch=network, else_branch=branch("b")),
+    ]
+    weights = [rate]
+    if request.param == "renamed":
+        nodes += [helper.make_node("Identity", ["o"], ["output"]), helper.make_node("Identity", ["s"], ["stateN"])]
+    if request.param == "16k":
+        ends = [
+            helper.make_node("Identity", [f"a_{inner}"], [name])
+            for inner, name in zip(("output", "state"), names, strict=True)
+        ]
+        nodes = [*network.node, *ends]
+        weights += network.initializer
     graph = helper.make_graph(
-        [
-            helper.make_node("Equal", ["sr", "rate"], ["is_16k"]),
-            helper.make_node("If", ["is_16k"], ["o", "s"], then_branch=branch("a"), else_branch=branch("b")),
-            helper.make_node("Identity", ["o"], ["output"]),
-            helper.make_node("Identity", ["s"], ["stateN"]),
-        ],
+        nodes,
         "silero",
         [
             helper.make_tensor_value_info("input", TensorProto.FLOAT, [None, None]),
@@ -112,7 +129,7 @@ def silero(tmp_path: Path) -> Path:
             helper.make_tensor_value_info("sr", TensorProto.INT64, []),
         ],
         [helper.make_tensor_value_info(name, TensorProto.FLOAT, None) for name in ("output", "stateN")],
-        [rate],
+        weights,
     )
     path = tmp_path / "silero_vad.onnx"
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)], ir_version=8), path)
@@ -138,7 +155,9 @@ def test_one_call_gives_the_same_as_a_call_for_each_step(silero: Path, length: i
 def test_another_network_is_refused(tmp_path: Path) -> None:
     value = helper.make_tensor_value_info("x", TensorProto.FLOAT, [1])
     graph = helper.make_graph([helper.make_node("Identity", ["x"], ["y"])], "g", [value], [value])
-    onnx.save(helper.make_model(graph), tmp_path / "other.onnx")
+    onnx.save(
+        helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)], ir_version=8), tmp_path / "other.onnx"
+    )
 
     with pytest.raises(ValueError, match="Silero"):
         _ = WholeSilero(tmp_path / "other.onnx")
