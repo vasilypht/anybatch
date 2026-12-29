@@ -185,9 +185,13 @@ Requests per second with `--half` on an RTX 5060 Ti, photos of 810x1080 and 1280
 | | 8 | 321 | 495 | 476 |
 | | 64 | 420 | 448 | 464 |
 
-**Small models gain nothing over `--cuda-graphs`**, which needs no packages. Their networks alone are faster, 6.1 ms
-instead of 9.7 for 16 photos and `yolo11n.pt`, but the server is then limited by the work around them. For
-`yolo11m.pt` it is 24.3 ms instead of 42.9.
+**With photos like these, small models gain nothing over `--cuda-graphs`**, which needs no packages. Their networks
+alone are faster, 6.1 ms instead of 9.7 for 16 photos and `yolo11n.pt`, but the server is then limited by the work
+around them. For `yolo11m.pt` it is 24.3 ms instead of 42.9.
+
+**With photos of many proportions it is faster for small models too**, because `--cuda-graphs` covers only the usual
+ones. `yolo11n.pt` with `--half` and 32 clients answered 1402 requests per second with `--tensorrt` and 869 with
+`--cuda-graphs` on 128 photos from COCO.
 
 On 130 photos the server found 1490 of the 1492 objects that it finds with `yolo11m.pt` without the option, 1312 of
 1322 with `yolo11n.pt`, and 1250 of 1252 with `yolo11n-seg.pt`. The others have scores close to the threshold or
@@ -252,29 +256,27 @@ anybatch tune transformers --input "a great day" --weights ./my-classifier
 
 First comes the model, then the files to send, then any options of `anybatch serve`. It starts the server many
 times, each time with one more change, and keeps what helps. In the end it says what each option brings and prints
-the commands to use. Here for `yolo11n.pt` and 6 photos of 4000 pixels, on 4 CPU cores without a GPU, with
-`--engine thread`:
+the commands to use. Here for `yolo11m.pt` and 128 photos from COCO, with 32 clients on an RTX 5060 Ti:
 
 ```
-                                      What each option brings
-┃ option        ┃ gain ┃ same answers ┃ advice                                                    ┃
-│ --fast-decode │ +17% │       5 of 6 │ turn on                                                   │
-│ --cuda-graphs │      │              │ not tried: needs an NVIDIA GPU                            │
-│ --half        │      │              │ not tried: needs an NVIDIA GPU                            │
-│ --tensorrt    │      │              │ not tried: needs an NVIDIA GPU                            │
-│ --engine      │      │              │ not tried: set by you                                     │
-│ --imgsz       │      │              │ your choice: smaller is faster but misses small objects   │
-│ --max-wait-ms │      │              │ your choice: longer fills batches, shorter answers sooner │
+                                         What each option brings
+┃ option               ┃  gain ┃ same answers ┃ advice                                                    ┃
+│ --half               │ +145% │   125 of 128 │ turn on                                                   │
+│ --tensorrt           │  +97% │   125 of 128 │ turn on                                                   │
+│ --engine process     │   +0% │   128 of 128 │ leave off: makes no difference                            │
+│ --api-server-count 2 │   +0% │   128 of 128 │ leave off: makes no difference                            │
+│ --cuda-graphs        │  -46% │   125 of 128 │ leave off: --tensorrt is faster                           │
+│ --fast-decode        │       │              │ not tried: the photos are small                           │
+│ --imgsz              │       │              │ your choice: smaller is faster but misses small objects   │
+│ --max-wait-ms        │       │              │ your choice: longer fills batches, shorter answers sooner │
 
 The defaults are the best here: nothing that keeps the answers was at least 10% faster.
 
-  anybatch serve yolo11n.pt --engine thread
+  anybatch serve yolo11m.pt
 
-The fastest of all, +17%, with the same answers for 5 of 6 inputs:
+The fastest of all, +321%, with the same answers for 125 of 128 inputs:
 
-  anybatch serve yolo11n.pt --engine thread --fast-decode
-
-6 inputs say little about the answers; give at least 20 to rely on it.
+  anybatch serve yolo11m.pt --half --tensorrt
 ```
 
 A table of all servers that ran comes before it, with their latency, their batches, and under `same` how many
@@ -295,26 +297,26 @@ Those that cannot help on your machine or with your files are left out, and the 
 yourself stays as it is: `--no-half` keeps 16-bit floats out of the search.
 
 **Two recommendations.** Some options change the answers a little. So there is a command without `--half`,
-`--fast-decode`, and `--tensorrt`, or any option that changed an answer in this run, and a second one if it is faster
+`--fast-decode`, and `--tensorrt`, or any option that changed more than 2% of the answers in this run, and a second one if it is faster
 with them. Every server answers your inputs, up to the first 200, and its answers are compared with those of the
 server without the option. They are the same if the labels and texts are equal, scores differ by at most 0.05,
 boxes overlap by at least 90%, and vectors have a cosine similarity of at least 0.999. This tells how much changes,
-not whether it gets better or worse: for that, check the results on data with known answers.
+not whether it gets better or worse: for that, check the results on data with known answers. One answer in a hundred
+can also differ by chance, because other requests shared the batch. Give at least 20 inputs, better 100.
 
 **Combinations.** Trying all of them could take an hour. Instead, each option is added to the best server so far,
 those that brought nothing are tried once more at the end, and each option of the winner is left out once. `gain`
 is the difference to the same server without the option. Two options that help only together can be missed.
 
 - A change is kept only if it answers at least 10% more requests than the best before it: less is
-  noise. Small gains can still differ between runs: another run of the example above measured +8% and kept
-  the defaults.
+  noise. Gains near 10% can still give another answer in the next run.
 - The defaults run once more at the end. If they are 10% faster or slower than at the start, something else
   uses the machine, and `tune` says not to rely on the result.
 - It compares requests per second. `alone` is the latency of a single client: look at it if your
   clients rarely come together.
 - Send inputs and a number of clients like those you expect. A different load has a different answer.
-- Every try loads the model again and takes about 15 seconds on top of `--seconds`. Expect 3 to 5 tries for a model
-  of your own and up to about 20 for a preset on a GPU, which is 10 minutes. Stop other servers first, on a
+- Every try loads the model again and takes about 25 seconds in all. Expect 3 to 5 tries for a model of your own
+  and up to about 20 for a preset on a GPU; the example above took 11, and 5 minutes. Stop other servers first, on a
   GPU above all, because they share its memory. Options and larger batches that do not work are reported as failed.
 - It does not change `--max-wait-ms` or `--max-pending`, which trade latency for throughput: that
   choice is yours.

@@ -434,15 +434,19 @@ def _print_commands(tuning: Tuning, command: Sequence[str], clients: int) -> Non
         Number of clients.
     """
     defaults, careful, fastest = tuning.trials[0], tuning.careful, tuning.fastest
-    same, compared = defaults.same_answers(fastest)
     if careful is defaults:
         what = "nothing else" if fastest is careful else "nothing that keeps the answers"
         typer.echo(f"The defaults are the best here: {what} was at least {MIN_GAIN:.0%} faster.")
     else:
         kind = "The fastest" if fastest is careful else "The fastest without options that may change answers"
-        typer.echo(f"{kind}, {_gain(careful, defaults)} requests per second with {clients} clients:")
+        same, compared = defaults.same_answers(careful)
+        typer.echo(
+            f"{kind}, {_gain(careful, defaults)} requests per second with {clients} clients, "
+            + f"with the same answers for {same} of {compared} inputs:"
+        )
     typer.echo(f"\n  {shlex.join([*command, *careful.variant.options])}\n")
     if fastest is not careful:
+        same, compared = defaults.same_answers(fastest)
         typer.echo(
             f"The fastest of all, {_gain(fastest, defaults)}, with the same answers for {same} of {compared} inputs:"
         )

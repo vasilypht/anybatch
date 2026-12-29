@@ -44,6 +44,9 @@ _ROUNDS = 3
 _FULL_BATCH = 0.7
 # An option is dropped at the end if the server is at most this much slower without it.
 _MOST_LOSS = MIN_GAIN / 2
+# Which requests share a batch changes about one answer of YOLO in 128, also
+# without any option, so a single difference proves nothing about an option.
+_MOST_CHANCE = 0.02
 # More would take long with slow models and say little more.
 _MOST_COMPARED = 200
 # A running server may use the same storage for its jobs, and nobody wants
@@ -326,7 +329,7 @@ class _Search:
         switches : Sequence[Switch]
             Options of the model to try.
         keep_answers : bool
-            Refuse those that change an answer.
+            Refuse those that change more answers than chance does.
 
         Returns
         -------
@@ -340,7 +343,7 @@ class _Search:
             kept = tuple(option for option in now if option not in switch.replaces)
             trial = self._try(best, replace(best.variant, switches=(*kept, switch.option)), switch.option)
             same, compared = best.same_answers(trial)
-            if keep_answers and same < compared:
+            if keep_answers and compared - same > _MOST_CHANCE * compared:
                 self.differing.add(switch.option)
             elif _is_better(trial, best):
                 best = trial
@@ -491,7 +494,8 @@ class _Search:
             elif option in careful.variant.parts:
                 verdict = "only if the answers must stay the same"
             elif rivals:
-                verdict = f"leave off: {rivals[0]} is as fast or faster"
+                is_slower = step.gain is not None and step.gain <= -MIN_GAIN
+                verdict = f"leave off: {rivals[0]} is {'faster' if is_slower else 'as fast'}"
             elif step.gain is None or abs(step.gain) < MIN_GAIN:
                 verdict = "leave off: makes no difference"
             elif step.gain < 0:

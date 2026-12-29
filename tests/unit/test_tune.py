@@ -106,11 +106,25 @@ def test_option_that_changed_an_answer_is_not_recommended_for_the_same_answers()
     assert advice_on(tuning, "--cuda-graphs").same == (1, 2)
 
 
+def test_difference_that_batches_make_by_chance_does_not_count_against_an_option() -> None:
+    def answers(variant: Variant) -> list[object | None]:
+        return [*["cat"] * 127, "cow" if variant.switches else "dog"]
+
+    tuning = tune(machine(product(cuda_graphs=1.3), answers=answers), max_api_servers=0, switches=[GRAPHS])
+    assert tuning.careful.variant.options == ["--cuda-graphs"]
+
+
 def test_options_that_exclude_each_other_replace_each_other() -> None:
     tuning = tune(machine(product(cuda_graphs=1.3, tensorrt=2.0)), max_api_servers=0, switches=[GRAPHS, HALF, TENSORRT])
     assert tuning.careful.variant.options == ["--cuda-graphs"]
     assert tuning.fastest.variant.options == ["--tensorrt"]
+    assert advice_on(tuning, "--cuda-graphs").verdict == "only if the answers must stay the same"
     assert not any({"--cuda-graphs", "--tensorrt"} <= set(trial.variant.switches) for trial in tuning.trials)
+
+
+def test_advice_names_the_option_that_is_faster_instead() -> None:
+    tuning = tune(machine(product(tensorrt=2.0)), max_api_servers=0, switches=[GRAPHS, TENSORRT])
+    assert advice_on(tuning, "--cuda-graphs").verdict == "leave off: --tensorrt is faster"
 
 
 def test_option_without_a_gain_is_tried_again_once_something_else_is_no_longer_the_limit() -> None:
