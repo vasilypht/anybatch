@@ -142,8 +142,13 @@ anybatch-client = { workspace = true }
 dev = [
     "anybatch-client",
     "anyio>=4.6",
+    # The unit tests of the speech preset read real audio and call onnx-asr.
+    "av>=14.0",
     "httpx>=0.28",
+    "huggingface-hub>=0.30",
     "onnx>=1.17",
+    "onnx-asr>=0.13",
+    "onnxruntime>=1.21",
     "pydoclint>=0.6",
     "pyright>=1.1.390",
     "pytest>=8.3",
