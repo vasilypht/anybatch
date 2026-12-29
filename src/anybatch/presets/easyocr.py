@@ -1,12 +1,17 @@
-"""EasyOCR in two batched stages.
+"""EasyOCR in two stages.
 
 ::
 
-    page ── resize ──> detect (batched) ── boxes, crops ──> recognize (batched) ── text
-            CPU pool   model thread         CPU pool         model thread
+    page ── resize ──> detect ── boxes, crops ──> recognize (batched) ── text
+            CPU pool   model     CPU pool         model thread
+                       thread
 
 ``easyocr.Reader.readtext`` recognizes the lines of one page at a time. Here
 the lines of all pages in flight share batches.
+
+Pages go through the detector one by one. On an RTX 5060 Ti a page took as
+long in a batch as alone, but 4 scans of 1240x1754 at once needed about 3 GB
+more memory, and 32 clients then got 13% to 18% fewer pages per second.
 
 On a CPU, EasyOCR pads every line to the next multiple of its own height and
 recognizes it alone. Lines are grouped by exactly that width here, so batching
@@ -36,7 +41,7 @@ from pydantic import Field
 from anybatch.errors import InvalidInputError
 from anybatch.inputs import Image
 from anybatch.model import Model, Params, batched
-from anybatch.presets.devices import resolve_device
+from anybatch.presets.devices import channels_last, resolve_device
 
 # Defaults of easyocr.Reader.readtext, for the settings that are not exposed.
 _LINE_HEIGHT = 64
@@ -233,6 +238,9 @@ class EasyOcr(Model[Image, OcrParams]):
             ),
         )
         self._detector: torch.nn.Module = _unwrap(reader.detector).to(self._dtype)
+        # With 16-bit floats, a page took 17% less time in this layout on an
+        # RTX 5060 Ti; with 32-bit floats it made no difference there.
+        _ = self._detector.to(memory_format=torch.channels_last)
         recognizer = _unwrap(reader.recognizer).eval()
         self._recognizer: torch.nn.Module = _HalfNetwork(recognizer) if self._dtype == torch.float16 else recognizer
         self._converter: object = reader.converter
@@ -242,7 +250,7 @@ class EasyOcr(Model[Image, OcrParams]):
         unwanted = set(reader.character) - set(reader.lang_char)
         self._ignored: list[int] = [reader.character.index(char) + 1 for char in unwanted]
 
-    @batched(max_batch_size=4, max_wait_ms=5, key=_page_shape)
+    @batched(max_batch_size=1, max_wait_ms=0, key=_page_shape)
     def detect(self, pages: list[_Page]) -> list[npt.NDArray[np.float32]]:
         """Find text on pages of one shape.
 
@@ -259,7 +267,7 @@ class EasyOcr(Model[Image, OcrParams]):
         """
         with torch.inference_mode():
             pixels = torch.from_numpy(np.stack([page.pixels for page in pages])).to(self._device, self._dtype)
-            maps, _ = self._detector(pixels)
+            maps, _ = self._detector(channels_last(pixels))
             return list(maps.float().cpu().numpy())
 
     @batched(max_batch_size=64, max_wait_ms=5, key=_line_shape)
