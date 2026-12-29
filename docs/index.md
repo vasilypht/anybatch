@@ -158,19 +158,22 @@ class Churn(ab.Model):
 
 <section class="ab-band" markdown>
 
-## Up to 4.5 times more requests on the same GPU
+## Up to 8.8 times more requests on the same GPU
 
-Requests per second from 32 clients on an RTX 5060 Ti, against calling the library for each request.
+Requests per second from 32 clients on an RTX 5060 Ti, against calling the library for each request. The longer the
+bar, the more times faster than the library.
 
 <div class="ab-bars">
-  <div><b>Embeddings, multilingual-e5-small</b><p style="--w:20.3%"><i></i>289 library</p><p class="ab-fast" style="--w:92%"><i></i>1308 anybatch</p></div>
-  <div><b>Text classifier, DistilBERT</b><p style="--w:34.1%"><i></i>484 library</p><p class="ab-fast" style="--w:100%"><i></i>1421 anybatch</p></div>
-  <div><b>Detection, yolo11n.pt</b><p style="--w:12.4%"><i></i>176 library</p><p class="ab-fast" style="--w:48.1%"><i></i>683 anybatch</p></div>
+  <div><b>Embeddings, multilingual-e5-small</b><p style="--w:11.3%"><i></i>294 library</p><p class="ab-plain" style="--w:59.7%"><i></i>1545 anybatch</p><p class="ab-fast" style="--w:100.0%"><i></i>2588 with --half</p></div>
+  <div><b>Text classifier, DistilBERT</b><p style="--w:11.3%"><i></i>477 library</p><p class="ab-plain" style="--w:35.3%"><i></i>1483 anybatch</p><p class="ab-fast" style="--w:74.6%"><i></i>3134 with --half</p></div>
+  <div><b>Detection, yolo11n.pt</b><p style="--w:11.3%"><i></i>239 library</p><p class="ab-plain" style="--w:25.0%"><i></i>527 anybatch</p><p class="ab-fast" style="--w:64.4%"><i></i>1355 with --half --tensorrt</p></div>
+  <div><b>Text in images, EasyOCR</b><p style="--w:11.3%"><i></i>8.4 library</p><p class="ab-plain" style="--w:23.6%"><i></i>17.5 anybatch</p><p class="ab-fast" style="--w:43.6%"><i></i>32.3 with --half</p></div>
 </div>
 
-A single client gains nothing, and neither do YOLO, EasyOCR, and PaddleOCR on a CPU, where one input
-already keeps all cores busy. [How this was measured](batching.md#what-to-expect), and how to measure
-your own model with `anybatch bench`.
+`--half` computes with 16-bit floats, which [changes the answers slightly](batching.md#on-a-gpu); the library ran with
+its defaults. A single client gains little without options, and YOLO, EasyOCR, and PaddleOCR gain next to nothing on a
+CPU, where one input already keeps all cores busy. [How this was measured](batching.md#on-a-gpu), and how to find the
+fastest options for your own model with [`anybatch tune`](batching.md#tuning).
 
 </section>
 

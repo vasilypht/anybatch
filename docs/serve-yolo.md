@@ -77,8 +77,8 @@ Each frame is handled on its own: anybatch does not track objects from one frame
 
 ## Make it faster
 
-- On a GPU, 32 clients got [3.9 times more answers](batching.md#on-a-gpu) than when ultralytics was called
-  for each request. On a CPU, batches of YOLO bring next to nothing.
+- On a GPU, 32 clients got [2.2 times more answers](batching.md#on-a-gpu) from `yolo11n.pt` than when ultralytics was
+  called for each request, and 5.7 times more with `--half --tensorrt`. On a CPU, batches of YOLO bring next to nothing.
 - On an NVIDIA GPU, start small models for detection and segmentation with both options:
 
   ```bash
