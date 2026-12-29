@@ -277,7 +277,8 @@ The fastest of all, +17%, with the same answers for 5 of 6 inputs:
 6 inputs say little about the answers; give at least 20 to rely on it.
 ```
 
-A table of all servers that ran comes before it, with their latency and batches.
+A table of all servers that ran comes before it, with their latency, their batches, and under `same` how many
+answers are those of the defaults.
 
 **What it tries**
 

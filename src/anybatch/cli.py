@@ -548,8 +548,9 @@ def trials_table(trials: Sequence[Trial], clients: int) -> Table:
         The table.
     """
     table = Table(title=f"{clients} clients")
-    table.add_column("options")
-    for heading in ("req/s", "gain", "p95 ms", "mean batch", "alone, p50 ms", "same answers"):
+    # Folded in a narrow terminal, not cut: the options are there to be copied.
+    table.add_column("options", overflow="fold")
+    for heading in ("req/s", "gain", "p95 ms", "mean batch", "alone, p50 ms", "same"):
         table.add_column(heading, justify="right")
     for trial in trials:
         name = " ".join(trial.variant.options) or "defaults"

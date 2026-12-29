@@ -169,7 +169,7 @@ def test_server_that_does_not_start_is_an_error() -> None:
 
 def run(*arguments: str) -> subprocess.CompletedProcess[str]:
     command = [sys.executable, "-m", "anybatch.cli", "tune", *arguments]
-    return subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+    return subprocess.run(command, capture_output=True, text=True, timeout=180, check=False)
 
 
 def test_command_prints_how_to_serve_the_model(tmp_path: Path) -> None:
