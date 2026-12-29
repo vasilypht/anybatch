@@ -9,7 +9,7 @@ What is done, and what comes next.
 | ✅ | Presets: YOLO, EasyOCR, PaddleOCR, image classifiers from timm, text embeddings, rerankers, BERT for classification and NER, scikit-learn and boosting |
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
-| ✅ | `anybatch tune`: the fastest options for a model, found by measuring |
+| ✅ | `anybatch tune`: the fastest options for a model, found by measuring, and how much each changes the answers |
 | ✅ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
 | ✅ | Background jobs that survive a restart, stored in SQLite; `submit` in the Python client |
