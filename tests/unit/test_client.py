@@ -97,6 +97,17 @@ def test_string_is_a_path_for_image_tasks_and_text_elsewhere(tmp_path: Path) -> 
     assert json.loads(requests[1].content) == {"input": [str(path)]}
 
 
+def test_recording_is_uploaded_and_its_times_are_typed() -> None:
+    segment = {"start": 0.5, "end": 1.0, "text": "Hi.", "words": [{"word": "Hi.", "start": 0.6, "end": 0.9}]}
+    requests: list[httpx2.Request] = []
+    reply = answer({"text": "Hi.", "duration": 1.5, "segments": [segment]})
+    with FakeServerClient(recorder(requests, reply)) as client:
+        result = client.transcribe(b"sound", word_timestamps=True)
+    assert b"sound" in requests[0].content and b"word_timestamps" in requests[0].content
+    assert result.segments[0].words is not None
+    assert (result.duration, result.segments[0].words[0].end) == (1.5, 0.9)
+
+
 def test_single_row_is_sent_as_a_list_of_one() -> None:
     requests: list[httpx2.Request] = []
     with FakeServerClient(recorder(requests, answer({"output": 1.5}))) as client:

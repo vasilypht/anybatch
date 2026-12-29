@@ -36,6 +36,7 @@ from anybatch_client.params import (
     OcrParams,
     RerankParams,
     SegmentParams,
+    TranscribeParams,
 )
 from anybatch_client.results import (
     ClassifyResult,
@@ -48,6 +49,7 @@ from anybatch_client.results import (
     RerankResult,
     Result,
     SegmentResult,
+    TranscribeResult,
     parse_models,
     parse_results,
 )
@@ -60,11 +62,12 @@ _MODELS_PATH = "/v1/models"
 # What the server calls the form of a vector, and the compact form of it.
 _VECTOR_FORMAT = "encoding_format"
 _COMPACT_VECTORS: Mapping[str, object] = {_VECTOR_FORMAT: "base64"}
-_FILE_TASKS = frozenset({"detect", "segment", "ocr"})
+_FILE_TASKS = frozenset({"detect", "segment", "ocr", "transcribe"})
 _RESULT_TYPES: Mapping[str, type[Result]] = {
     "detect": DetectResult,
     "segment": SegmentResult,
     "ocr": OcrResult,
+    "transcribe": TranscribeResult,
     "classify": ClassifyResult,
     "embeddings": EmbeddingsResult,
     "ner": NerResult,
@@ -330,6 +333,44 @@ class Client(_BaseClient):
         """
         return self._run("ocr", as_files(images), params, OcrResult)
 
+    def transcribe(self, recording: FileInput, /, **params: Unpack[TranscribeParams]) -> TranscribeResult:
+        """Turn one recording into text.
+
+        Parameters
+        ----------
+        recording : FileInput
+            Path of a file, or its content.
+        **params : Unpack[TranscribeParams]
+            Parameters of the model; see ``TranscribeParams``.
+
+        Returns
+        -------
+        TranscribeResult
+            The result.
+        """
+        return self._run("transcribe", as_files([recording]), params, TranscribeResult)[0]
+
+    def transcribe_many(
+        self, recordings: Sequence[FileInput], /, **params: Unpack[TranscribeParams]
+    ) -> list[TranscribeResult]:
+        """Turn several recordings into text.
+
+        They travel in one request, so an error in one fails them all.
+
+        Parameters
+        ----------
+        recordings : Sequence[FileInput]
+            Paths of files, or their contents.
+        **params : Unpack[TranscribeParams]
+            Parameters of the model; see ``TranscribeParams``.
+
+        Returns
+        -------
+        list[TranscribeResult]
+            One result for each input, in order.
+        """
+        return self._run("transcribe", as_files(recordings), params, TranscribeResult)
+
     def classify(self, item: object, /, **params: Unpack[ClassifyParams]) -> ClassifyResult:
         """Classify one input.
 
@@ -570,6 +611,11 @@ class Client(_BaseClient):
     def submit(
         self, task: Literal["ocr"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
     ) -> Job[OcrResult]: ...
+
+    @overload
+    def submit(
+        self, task: Literal["transcribe"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
+    ) -> Job[TranscribeResult]: ...
 
     @overload
     def submit(
@@ -989,6 +1035,44 @@ class AsyncClient(_BaseClient):
         """
         return await self._run("ocr", as_files(images), params, OcrResult)
 
+    async def transcribe(self, recording: FileInput, /, **params: Unpack[TranscribeParams]) -> TranscribeResult:
+        """Turn one recording into text.
+
+        Parameters
+        ----------
+        recording : FileInput
+            Path of a file, or its content.
+        **params : Unpack[TranscribeParams]
+            Parameters of the model; see ``TranscribeParams``.
+
+        Returns
+        -------
+        TranscribeResult
+            The result.
+        """
+        return (await self._run("transcribe", as_files([recording]), params, TranscribeResult))[0]
+
+    async def transcribe_many(
+        self, recordings: Sequence[FileInput], /, **params: Unpack[TranscribeParams]
+    ) -> list[TranscribeResult]:
+        """Turn several recordings into text.
+
+        They travel in one request, so an error in one fails them all.
+
+        Parameters
+        ----------
+        recordings : Sequence[FileInput]
+            Paths of files, or their contents.
+        **params : Unpack[TranscribeParams]
+            Parameters of the model; see ``TranscribeParams``.
+
+        Returns
+        -------
+        list[TranscribeResult]
+            One result for each input, in order.
+        """
+        return await self._run("transcribe", as_files(recordings), params, TranscribeResult)
+
     async def classify(self, item: object, /, **params: Unpack[ClassifyParams]) -> ClassifyResult:
         """Classify one input.
 
@@ -1233,6 +1317,11 @@ class AsyncClient(_BaseClient):
     async def submit(
         self, task: Literal["ocr"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
     ) -> AsyncJob[OcrResult]: ...
+
+    @overload
+    async def submit(
+        self, task: Literal["transcribe"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
+    ) -> AsyncJob[TranscribeResult]: ...
 
     @overload
     async def submit(

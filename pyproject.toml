@@ -86,6 +86,12 @@ rerank = [
     "sentence-transformers>=5.6",
     "transformers>=5.12",
 ]
+speech = [
+    "av>=14.0",
+    "huggingface-hub>=0.30",
+    "onnx-asr>=0.13",
+    "onnxruntime>=1.21",
+]
 
 # Not a preset: for --tensorrt of yolo. The libraries take 3.8 GB; their version
 # decides which CUDA they need, and 13 is that of PyTorch.

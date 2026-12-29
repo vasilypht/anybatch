@@ -5,7 +5,7 @@ replacement for it.
 
 | Endpoint | |
 |---|---|
-| `POST /v1/<task>` | Runs the model. The task comes from the model: `detect`, `ocr`, `classify`, … |
+| `POST /v1/<task>` | Runs the model. The task comes from the model: `detect`, `ocr`, `transcribe`, `classify`, … |
 | `GET /v1/jobs/<id>`, `POST /v1/jobs/<id>/cancel` | [Background jobs](background-jobs.md), if the server accepts them |
 | `GET /v1/models` | The served model, with its `task` |
 | `GET /health` | 200 while requests are accepted, 503 while the server stops |

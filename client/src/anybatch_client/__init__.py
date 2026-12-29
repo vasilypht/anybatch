@@ -26,6 +26,7 @@ from anybatch_client.params import (
     OcrParams,
     RerankParams,
     SegmentParams,
+    TranscribeParams,
 )
 from anybatch_client.results import (
     ClassifyResult,
@@ -48,7 +49,10 @@ from anybatch_client.results import (
     RleMask,
     Segment,
     SegmentResult,
+    SpeechSegment,
+    SpeechWord,
     Timings,
+    TranscribeResult,
     Usage,
 )
 
@@ -98,6 +102,10 @@ __all__ = [
     "SegmentParams",
     "SegmentResult",
     "ServerError",
+    "SpeechSegment",
+    "SpeechWord",
     "Timings",
+    "TranscribeParams",
+    "TranscribeResult",
     "Usage",
 ]

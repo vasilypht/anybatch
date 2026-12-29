@@ -180,7 +180,7 @@ class ImageDecoder(InputDecoder):
         """
         if isinstance(raw, np.ndarray):
             return raw
-        data = raw if isinstance(raw, bytes) else _decode_base64(raw)
+        data = raw if isinstance(raw, bytes) else decode_base64(raw)
         try:
             with _open_image(data) as image:
                 count = image.width * image.height
@@ -504,7 +504,7 @@ def describe_problems(error: ValidationError) -> str:
     return "; ".join(problems)
 
 
-def _decode_base64(raw: object) -> bytes:
+def decode_base64(raw: object) -> bytes:
     """Read base64, optionally written as a ``data:`` URL.
 
     Parameters

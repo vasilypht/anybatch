@@ -12,7 +12,7 @@ one model and batches the requests that are in flight. These pages are easier to
 | [PaddleOCR as an API](serve-paddleocr.md) | read text in images and PDF files |
 | [Embeddings and reranking for search](semantic-search.md) | search by meaning, for a site or for RAG |
 | [Serve a PyTorch model](serve-pytorch.md) | serve a network of your own with batching |
-| [Presets](presets.md) | serve YOLO, EasyOCR, PaddleOCR, timm, sentence-transformers, scikit-learn, or ONNX models without writing code |
+| [Presets](presets.md) | serve YOLO, EasyOCR, PaddleOCR, timm, sentence-transformers, GigaAM, scikit-learn, or ONNX models without writing code |
 | [Writing a model](writing-models.md) | serve a model of your own |
 | [HTTP API](http-api.md) | look up requests, responses, and errors |
 | [Background jobs](background-jobs.md) | process many inputs without waiting for the answer |
