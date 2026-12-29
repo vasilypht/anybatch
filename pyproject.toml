@@ -1,6 +1,6 @@
 [project]
 name = "anybatch"
-version = "0.0.7"
+version = "0.0.8"
 description = "Fast inference server for non-LLM models: YOLO, OCR, embeddings, rerankers, classifiers, NER and classic ML. Async dynamic batching, one command to serve. Like vLLM, but for everything else."
 readme = "README.md"
 license = "Apache-2.0"
