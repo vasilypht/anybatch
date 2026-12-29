@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 5s # The same as timeInterval in grafana/provisioning/datasources/prometheus.yaml.
+
+scrape_configs:
+  - job_name: anybatch
+    static_configs:
+      # One address for each server, such as "ocr:8000". The dashboard shows them by these names.
+      - targets: ["embeddings:8000"]
