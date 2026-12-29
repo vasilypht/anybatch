@@ -89,6 +89,7 @@ rerank = [
 speech = [
     "av>=14.0",
     "huggingface-hub>=0.30",
+    "onnx>=1.17",
     "onnx-asr>=0.13",
     "onnxruntime>=1.21",
 ]

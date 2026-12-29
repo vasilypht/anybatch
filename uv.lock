@@ -90,6 +90,7 @@ sklearn = [
 speech = [
     { name = "av" },
     { name = "huggingface-hub" },
+    { name = "onnx" },
     { name = "onnx-asr" },
     { name = "onnxruntime" },
 ]
@@ -132,6 +133,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "huggingface-hub", marker = "extra == 'speech'", specifier = ">=0.30" },
     { name = "numpy", specifier = ">=2.0" },
+    { name = "onnx", marker = "extra == 'speech'", specifier = ">=1.17" },
     { name = "onnx", marker = "extra == 'tensorrt'", specifier = ">=1.17" },
     { name = "onnx-asr", marker = "extra == 'speech'", specifier = ">=0.13" },
     { name = "onnxruntime", marker = "extra == 'onnx'", specifier = ">=1.21" },

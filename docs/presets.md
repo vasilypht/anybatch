@@ -527,7 +527,8 @@ curl localhost:8000/v1/transcribe -F file=@call.mp3 -F word_timestamps=true
 ```
 
 A recording is cut at its pauses into clips of up to 20 seconds, and the clips of all requests share
-batches. So one long recording is also computed in batches.
+batches. So one long recording is also computed in batches. Speech without a pause is cut at 20 seconds
+anyway, so a batch never holds more than 16 clips of 20 seconds; `--max-batch-size` lowers their number.
 
 | Option | Default | |
 |---|---|---|
@@ -535,6 +536,7 @@ batches. So one long recording is also computed in batches.
 | `--device` | `auto` | `cpu`, `cuda`, or `cuda:1`; a GPU needs [another package](#onnx) |
 | `--quantization` | none | `int8` takes a file 4 times smaller, meant for the CPU. The text changes a little |
 | `--max-audio-minutes` | 60 | Longest recording to accept. An hour takes 230 MB of memory once decoded |
+| `--max-clip-seconds` | 20 | Longest clip, up to 25. Less takes less memory, but cuts more sentences in the middle |
 | `--model-dir` | the cache of Hugging Face | Folder with the files of the model; downloaded there if the folder does not exist |
 | `--vad-dir` | the cache of Hugging Face | The same for Silero VAD, which finds the speech |
 
@@ -542,7 +544,7 @@ batches. So one long recording is also computed in batches.
 |---|---|
 | `gigaam-v4`, `gigaam-v3` | The version. `v3` knows only Russian |
 | `-e2e` | Punctuation, capital letters, and digits: `Мой заказ №21`. Without it, lowercase words |
-| `-ctc`, `-rnnt` | `ctc` reads a whole batch in one pass. `rnnt` makes [slightly fewer mistakes](https://huggingface.co/ai-sage/GigaAM-v4), but only a part of it runs in batches |
+| `-ctc`, `-rnnt` | `ctc` reads a whole batch in one pass. `rnnt` makes [slightly fewer mistakes](https://huggingface.co/ai-sage/GigaAM-v4), but is slower: it finds the words one after another |
 
 | Parameter | Default | |
 |---|---|---|

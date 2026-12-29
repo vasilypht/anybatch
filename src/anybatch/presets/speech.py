@@ -18,11 +18,14 @@ by default.
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import MethodType
 from typing import Annotated, cast, override
 
 import numpy as np
 import onnx_asr
 import onnxruntime as ort
+import structlog
+from onnx_asr.model_specs import create_vad_resolver
 from onnx_asr.utils import ModelLoadingError
 from pydantic import Field
 
@@ -30,9 +33,12 @@ from anybatch.model import Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.audio import SAMPLE_RATE, Audio, AudioDecoder, Waveform
 from anybatch.presets.onnx_session import check_gpu, pick_gpu, warn_if_gpu_lost, with_batch_limit
+from anybatch.presets.speech_networks import WholeSilero, can_decode_together, decode_together
 
-# GigaAM takes up to 25 seconds; longer speech is cut at its longest pause.
-_MAX_CLIP_SECONDS = 20
+_logger = structlog.get_logger(__name__)
+
+# GigaAM takes up to 25 seconds.
+_LONGEST_CLIP_SECONDS = 25
 # By default onnx-asr cuts at 100 ms already. The model then ends a sentence at
 # every breath: "Rainbow. Atmospheric. Optical phenomenon."
 _MIN_PAUSE_MS = 500
@@ -106,18 +112,28 @@ class SpeechToText(Model[Audio, TranscribeParams]):
         The same for the network that finds speech.
     quantization : str | None
         Variant of the files, such as ``"int8"``.
+    max_clip_seconds : float
+        Longest clip that the network gets.
     """
 
     task = "transcribe"
 
     def __init__(
-        self, weights: str, *, device: str, model_dir: str | None, vad_dir: str | None, quantization: str | None
+        self,
+        weights: str,
+        *,
+        device: str,
+        model_dir: str | None,
+        vad_dir: str | None,
+        quantization: str | None,
+        max_clip_seconds: float,
     ) -> None:
         self._weights: str = weights
         self._device: str = device
         self._model_dir: str | None = model_dir
         self._vad_dir: str | None = vad_dir
         self._quantization: str | None = quantization
+        self._max_clip_seconds: float = max_clip_seconds
 
     @override
     def load(self) -> None:
@@ -147,12 +163,22 @@ class SpeechToText(Model[Audio, TranscribeParams]):
             self._vad = onnx_asr.load_vad(
                 "silero", self._vad_dir, sess_options=single, providers=["CPUExecutionProvider"]
             )
+            vad_file = create_vad_resolver("silero", local_dir=self._vad_dir).resolve_model()["model"]
         except (ModelLoadingError, OSError) as exc:
             raise PresetError(f"Cannot load {self._weights}: {exc}") from exc
+        try:
+            self._vad.vad = WholeSilero(vad_file)
+        except ValueError as exc:
+            _logger.warning("speech_vad_is_slow", reason=str(exc))
         for part in vars(network.asr).values():
             if isinstance(part, ort.InferenceSession):
                 check_gpu(part, self._device)
                 warn_if_gpu_lost(part, self._device)
+        if can_decode_together(network.asr):
+            # The adapters of onnx-asr call this method of the model for each batch.
+            setattr(network.asr, "_decoding", MethodType(decode_together, network.asr))  # noqa: B010 - private there.
+        elif hasattr(network.asr, "_joiner"):
+            _logger.warning("speech_decodes_one_by_one", hint="onnx-asr or the files of the model have changed")
         self._network = network.with_timestamps()
         _ = self.forward.direct([np.zeros(SAMPLE_RATE, dtype=np.float32)])
 
@@ -163,7 +189,7 @@ class SpeechToText(Model[Audio, TranscribeParams]):
         Parameters
         ----------
         clips : list[Waveform]
-            Speech, each of up to 20 seconds.
+            Speech, each of up to `max_clip_seconds`.
 
         Returns
         -------
@@ -224,8 +250,9 @@ class SpeechToText(Model[Audio, TranscribeParams]):
         list[tuple[float, float]]
             Start and end of each clip in seconds; empty without speech.
         """
+        # Speech without pauses is cut as well, at its longest breath or just anywhere: the limit always holds.
         speech = self._vad.process(samples).segment(
-            max_speech_duration_s=_MAX_CLIP_SECONDS, min_silence_duration_ms=_MIN_PAUSE_MS
+            max_speech_duration_s=self._max_clip_seconds, min_silence_duration_ms=_MIN_PAUSE_MS
         )
         return list(speech)
 
@@ -287,6 +314,7 @@ def create(
     vad_dir: str | None = None,
     quantization: str | None = None,
     max_audio_minutes: float = 60,
+    max_clip_seconds: float = 20,
 ) -> SpeechToText:
     """Create the preset.
 
@@ -308,6 +336,9 @@ def create(
         ``"int8"`` for a file 4 times smaller, for the CPU. Changes the text a little.
     max_audio_minutes : float
         Longest recording to accept.
+    max_clip_seconds : float
+        Longest part of a recording to recognize at once, from 1 to 25. Less
+        takes less memory, but cuts more sentences in the middle.
 
     Returns
     -------
@@ -323,10 +354,19 @@ def create(
         raise PresetError(f"Unknown speech model {weights!r}. Known: {', '.join(_MODELS)}.")
     if max_audio_minutes <= 0:
         raise PresetError("--max-audio-minutes must be positive.")
+    if not 1 <= max_clip_seconds <= _LONGEST_CLIP_SECONDS:
+        raise PresetError(f"--max-clip-seconds must be from 1 to {_LONGEST_CLIP_SECONDS}.")
     _ = pick_gpu(device)
     is_exact = weights.startswith("gigaam-v4") and quantization is None
     # The engine reads the type of the input from the class, and the type holds the limit.
     audio = Annotated[Waveform, AudioDecoder(max_seconds=max_audio_minutes * 60)]
     limited = type(SpeechToText.__name__, (SpeechToText,), {"input_type": audio, "__doc__": SpeechToText.__doc__})
     cls = with_batch_limit(cast(type[SpeechToText], limited), None if is_exact else 1)
-    return cls(weights, device=device, model_dir=model_dir, vad_dir=vad_dir, quantization=quantization)
+    return cls(
+        weights,
+        device=device,
+        model_dir=model_dir,
+        vad_dir=vad_dir,
+        quantization=quantization,
+        max_clip_seconds=max_clip_seconds,
+    )

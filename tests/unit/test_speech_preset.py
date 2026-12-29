@@ -58,6 +58,9 @@ def network(monkeypatch: pytest.MonkeyPatch) -> FakeNetwork:
     fake = FakeNetwork([])
     monkeypatch.setattr(speech.onnx_asr, "load_model", lambda *_, **__: fake)
     monkeypatch.setattr(speech.onnx_asr, "load_vad", lambda *_, **__: FakeVad())
+    files = SimpleNamespace(resolve_model=lambda: {"model": Path("silero_vad.onnx")})
+    monkeypatch.setattr(speech, "create_vad_resolver", lambda *_, **__: files)
+    monkeypatch.setattr(speech, "WholeSilero", lambda _: None)
     return fake
 
 
@@ -127,6 +130,12 @@ def test_limit_of_the_length_reaches_the_decoder() -> None:
 def test_unknown_model_names_the_known_ones() -> None:
     with pytest.raises(PresetError, match="gigaam-v4-e2e-ctc"):
         _ = speech.create("whisper-base")
+
+
+@pytest.mark.parametrize("seconds", [0, 26])
+def test_clip_must_fit_the_network(seconds: float) -> None:
+    with pytest.raises(PresetError, match="--max-clip-seconds"):
+        _ = speech.create(device="cpu", max_clip_seconds=seconds)
 
 
 def test_folder_without_the_settings_of_the_model_is_refused(tmp_path: Path) -> None:
