@@ -266,8 +266,8 @@ def _torch_classes(path: Path) -> list[str] | None:
     Raises
     ------
     ValueError
-        If the pickle is damaged.
-    """  # noqa: DOC502  (raised by pickletools)
+        If the archive or the pickle is damaged.
+    """
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
             names = archive.namelist()
@@ -276,6 +276,10 @@ def _torch_classes(path: Path) -> list[str] | None:
                 return None
             return list(_pickled_names(io.BytesIO(archive.read(pickle))))
     with path.open("rb") as file:
+        if file.read(len(_ZIP_MAGIC)) == _ZIP_MAGIC:
+            # Read as a pickle, it would fail over whatever its bytes happen to mean.
+            raise ValueError("the end of the archive is missing, as after an interrupted download")
+        _ = file.seek(0)
         for _ in range(_OLD_TORCH_OBJECT):
             for _ in pickletools.genops(file):
                 pass
