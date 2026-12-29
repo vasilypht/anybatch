@@ -401,6 +401,50 @@ async def run_level(
     )
 
 
+async def fetch_answers(
+    url: str, path: str, payloads: Sequence[Payload], *, concurrency: int, api_key: str | None = None
+) -> list[object | None]:
+    """Send every request once and keep what the model says.
+
+    Parameters
+    ----------
+    url : str
+        Address of the server.
+    path : str
+        Path of the endpoint.
+    payloads : Sequence[Payload]
+        The requests.
+    concurrency : int
+        How many to send at a time, so that they share batches as under load.
+    api_key : str | None
+        Key of the server.
+
+    Returns
+    -------
+    list[object | None]
+        The outputs in the order of `payloads`, without usage and timings;
+        ``None`` for a request that was refused.
+    """
+    answers: list[object | None] = [None] * len(payloads)
+    waiting = iter(enumerate(payloads))
+
+    async def client() -> None:
+        """Send requests until none is left."""
+        connection = _Connection(url, api_key)
+        try:
+            for index, payload in waiting:
+                status, body = await connection.send("POST", path, payload)
+                if status == 200:
+                    content = json.loads(body)
+                    # /v1/rerank answers with `results`.
+                    answers[index] = content["data"] if "data" in content else content["results"]
+        finally:
+            connection.close()
+
+    _ = await asyncio.gather(*(client() for _ in range(min(concurrency, len(payloads)))))
+    return answers
+
+
 def _throughput(requests: Sequence[tuple[float, float]], begins: float, ends: float) -> float:
     """Compute the requests per second of a period, counting each by its share within the period.
 

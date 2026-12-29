@@ -250,30 +250,71 @@ anybatch tune model.joblib --input '[5.1, 3.5, 1.4, 0.2]' --clients 128
 anybatch tune transformers --input "a great day" --weights ./my-classifier
 ```
 
-First comes the model, then the files to send, then any options of `anybatch serve`. It starts the
-server with its defaults, with the [engine in a process of its own](production.md#several-api-servers),
-with several API servers, and with larger batches, and prints a table and the command to use:
+First comes the model, then the files to send, then any options of `anybatch serve`. It starts the server many
+times, each time with one more change, and keeps what helps. In the end it says what each option brings and prints
+the commands to use. Here for `yolo11n.pt` and 6 photos of 4000 pixels, on 4 CPU cores without a GPU, with
+`--engine thread`:
 
 ```
-                                  128 clients
-┃ options              ┃ req/s ┃ gain ┃ p95 ms ┃   mean batch ┃ alone, p50 ms ┃
-│ defaults             │  4175 │  +0% │   88.5 │ forward 56.5 │           1.1 │
-│ --engine process     │  6341 │ +52% │   43.8 │ forward 42.6 │           1.4 │
-│ --api-server-count 2 │  7251 │ +74% │   38.9 │ forward 47.1 │           1.7 │
-│ --api-server-count 3 │  7849 │ +88% │   42.2 │ forward 42.7 │           1.3 │
+                                      What each option brings
+┃ option        ┃ gain ┃ same answers ┃ advice                                                    ┃
+│ --fast-decode │ +17% │       5 of 6 │ turn on                                                   │
+│ --cuda-graphs │      │              │ not tried: needs an NVIDIA GPU                            │
+│ --half        │      │              │ not tried: needs an NVIDIA GPU                            │
+│ --tensorrt    │      │              │ not tried: needs an NVIDIA GPU                            │
+│ --engine      │      │              │ not tried: set by you                                     │
+│ --imgsz       │      │              │ your choice: smaller is faster but misses small objects   │
+│ --max-wait-ms │      │              │ your choice: longer fills batches, shorter answers sooner │
 
-The fastest with 128 clients, +74% requests per second:
+The defaults are the best here: nothing that keeps the answers was at least 10% faster.
 
-  anybatch serve model.joblib --api-server-count 2
+  anybatch serve yolo11n.pt --engine thread
+
+The fastest of all, +17%, with the same answers for 5 of 6 inputs:
+
+  anybatch serve yolo11n.pt --engine thread --fast-decode
+
+6 inputs say little about the answers; give at least 20 to rely on it.
 ```
+
+A table of all servers that ran comes before it, with their latency and batches.
+
+**What it tries**
+
+| Models | Options |
+|---|---|
+| All | [`--engine process`](production.md#several-api-servers), `--api-server-count`, and larger batches where they were full |
+| `yolo` | `--half`, `--cuda-graphs`, `--tensorrt`, `--fast-decode` |
+| `timm` | `--half`, `--fast-decode` |
+| `easyocr` | `--half` |
+| `paddleocr` | `--fast-decode` |
+| `embeddings`, `rerank`, `transformers` | `--half`, `--compile`, `--no-packing`, `--prepare-ahead` |
+
+Those that cannot help on your machine or with your files are left out, and the table says why. An option you give
+yourself stays as it is: `--no-half` keeps 16-bit floats out of the search.
+
+**Two recommendations.** Some options change the answers a little. So there is a command without `--half`,
+`--fast-decode`, and `--tensorrt`, or any option that changed an answer in this run, and a second one if it is faster
+with them. Every server answers your inputs, up to the first 200, and its answers are compared with those of the
+server without the option. They are the same if the labels and texts are equal, scores differ by at most 0.05,
+boxes overlap by at least 90%, and vectors have a cosine similarity of at least 0.999. This tells how much changes,
+not whether it gets better or worse: for that, check the results on data with known answers.
+
+**Combinations.** Trying all of them could take an hour. Instead, each option is added to the best server so far,
+those that brought nothing are tried once more at the end, and each option of the winner is left out once. `gain`
+is the difference to the same server without the option. Two options that help only together can be missed.
 
 - A change is kept only if it answers at least 10% more requests than the best before it: less is
-  noise. So the third API server above was not worth it. Small gains can still differ between runs.
+  noise. Small gains can still differ between runs: another run of the example above measured +8% and kept
+  the defaults.
+- The defaults run once more at the end. If they are 10% faster or slower than at the start, something else
+  uses the machine, and `tune` says not to rely on the result.
 - It compares requests per second. `alone` is the latency of a single client: look at it if your
   clients rarely come together.
 - Send inputs and a number of clients like those you expect. A different load has a different answer.
-- Every try loads the model again and takes about 15 seconds on top. Stop other servers first, on a
-  GPU above all, because they share its memory. Larger batches that do not fit are reported as failed.
+- Every try loads the model again and takes about 15 seconds on top of `--seconds`. Expect 3 to 5 tries for a model
+  of your own and up to about 20 for a preset on a GPU, which is 10 minutes. Stop other servers first, on a
+  GPU above all, because they share its memory. Options and larger batches that do not work are reported as failed.
 - It does not change `--max-wait-ms` or `--max-pending`, which trade latency for throughput: that
   choice is yours.
 - A server that needs a key gets it from `--api-key` or `ANYBATCH_API_KEY`.

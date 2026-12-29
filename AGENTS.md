@@ -38,7 +38,9 @@ service, one model per process.
 | `src/anybatch/console/` | `anybatch run`: a model in the terminal, without a server; prompt, progress bars, saved results. |
 | `src/anybatch/banner.py` | The logo and addresses that `serve` and `run` show on a terminal, never in a log or a pipe. |
 | `src/anybatch/bench.py` | Load generator behind `anybatch bench`. |
-| `src/anybatch/tune.py` | `anybatch tune`: tries options of the server and keeps the fastest. |
+| `src/anybatch/tune.py` | `anybatch tune`: tries options of the server and the preset and keeps the fastest. |
+| `src/anybatch/switches.py` | Which options of each preset `tune` tries. Add a new one here. |
+| `src/anybatch/agreement.py` | Whether two answers say the same; `tune` reports it for each option. |
 | `client/` | The package `anybatch-client`: `Client`, `AsyncClient`, typed results. Imports nothing from `anybatch`. |
 | `docs/` | Documentation for users, one page per topic; `docs/README.md` is the index. |
 | `docs/index.md`, `website/`, `zensical.toml` | The site at https://vasilypht.github.io/anybatch: its home page, look, and menu. The other pages are those of `docs/`; add a new one to the menu. |

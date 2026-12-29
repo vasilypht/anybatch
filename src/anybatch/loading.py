@@ -57,6 +57,25 @@ class ModelTarget:
     reason: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PresetChoice:
+    """Preset that serves what the operator named.
+
+    Attributes
+    ----------
+    preset : str
+        Name of the preset.
+    weights : str | None
+        Weights that the name stands for; ``None`` if it names the preset.
+    reason : str | None
+        Why this preset was chosen for the weights.
+    """
+
+    preset: str
+    weights: str | None = None
+    reason: str | None = None
+
+
 def resolve_model(spec: str) -> ModelTarget:
     """Find a preset or a model class.
 
@@ -79,29 +98,51 @@ def resolve_model(spec: str) -> ModelTarget:
         If there is no such model, it is not clear which preset serves the
         file, or the packages of the preset are missing.
     """
+    chosen = choose_preset(spec)
+    if chosen is None:
+        cls = find_model(spec)
+        return ModelTarget(cls, name=cls.__name__)
+    if chosen.weights is None:
+        return ModelTarget(PRESETS[chosen.preset].factory(), name=spec)
+    path = Path(spec)
+    return ModelTarget(
+        PRESETS[chosen.preset].factory(),
+        # resolve(), because "." has no name.
+        name=path.resolve().name if path.is_dir() else path.stem,
+        options={"weights": chosen.weights},
+        preset=chosen.preset,
+        reason=chosen.reason,
+    )
+
+
+def choose_preset(spec: str) -> PresetChoice | None:
+    """Tell which preset serves a model, without importing it.
+
+    Parameters
+    ----------
+    spec : str
+        What to serve, as :func:`resolve_model` takes it.
+
+    Returns
+    -------
+    PresetChoice | None
+        The preset; ``None`` if `spec` has to be a model class.
+
+    Raises
+    ------
+    AnyBatchError
+        If it is not clear which preset serves the file.
+    """  # noqa: DOC502  (raised while looking into the file)
     if spec in PRESETS:
-        return ModelTarget(PRESETS[spec].factory(), name=spec)
+        return PresetChoice(spec)
     path = Path(spec)
     # A folder may also be a Python package with a model class.
     is_folder = path.is_dir() and not (path / "__init__.py").is_file()
     if is_folder or (path.is_file() and path.suffix != ".py"):
         found = detect_model(path)
-        return ModelTarget(
-            PRESETS[found.preset].factory(),
-            # resolve(), because "." has no name.
-            name=path.resolve().name if is_folder else path.stem,
-            options={"weights": found.weights},
-            preset=found.preset,
-            reason=found.reason,
-        )
+        return PresetChoice(found.preset, found.weights, found.reason)
     preset = PRESET_BY_SUFFIX.get(path.suffix)
-    if preset is not None:
-        reason = f"the suffix is {path.suffix}"
-        return ModelTarget(
-            PRESETS[preset].factory(), name=path.stem, options={"weights": spec}, preset=preset, reason=reason
-        )
-    cls = find_model(spec)
-    return ModelTarget(cls, name=cls.__name__)
+    return None if preset is None else PresetChoice(preset, spec, f"the suffix is {path.suffix}")
 
 
 def find_model(spec: str) -> type[Model[object]]:

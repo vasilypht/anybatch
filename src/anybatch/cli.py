@@ -5,28 +5,34 @@ import json
 import os
 import shlex
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated
 
+import PIL.Image
 import structlog
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from anybatch.banner import print_banner
 from anybatch.bench import LevelResult, Payload, file_payload, find_endpoint, json_payload, run_level
 from anybatch.config import ConfigError, EngineMode, batch_configs, load_settings
 from anybatch.engine import Engine
 from anybatch.errors import AnyBatchError
-from anybatch.loading import create_model, parse_options, resolve_model
+from anybatch.loading import choose_preset, create_model, parse_options, resolve_model
 from anybatch.server.logs import LogFormat, LogLevel, configure_logging
 from anybatch.serving import prepare_server
-from anybatch.tune import MIN_GAIN, Trial, Variant, measure_server, tune
+from anybatch.switches import CHOICES, SWITCHES, Switch, choose_switches
+from anybatch.tune import MIN_GAIN, Advice, Trial, Tuning, Variant, has_nvidia_gpu, measure_server, tune
 
 _logger = structlog.get_logger("anybatch.server")
+
+# Fewer inputs than this rarely show that an option changes answers.
+_FEW_INPUTS = 20
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False)
 
@@ -290,16 +296,17 @@ def tune_server(
 ) -> None:
     """Find the fastest options for a model on this machine.
 
-    Starts the model several times, with the engine in a process of its own,
-    with several API servers, and with larger batches, and prints the command
-    that answered the most requests. Nothing else should run meanwhile.
+    Starts the model many times, each time with one more change: options of
+    the preset such as `--half`, the engine in a process of its own, several
+    API servers, larger batches. Says about each option what it brings and
+    whether it changes the answers, and prints the command to use. Nothing
+    else should run meanwhile. Options you give stay as they are.
 
     Use inputs and a number of clients like those you expect: a different
     load has a different best answer.
     """  # noqa: DOC101, DOC103
     names, options = _split_arguments(arguments or [])
     files = [Path(name) for name in names]
-    trials: list[Trial] = []
 
     def measure(variant: Variant) -> Trial:
         """Measure a variant and say how it went.
@@ -314,25 +321,168 @@ def tune_server(
         Trial
             The measurements.
         """
-        typer.echo(f"{shlex.join(variant.options) or 'defaults'} ...", err=True)
-        return measure_server([model, *options], variant, payloads, clients=clients, seconds=seconds, api_key=api_key)
+        typer.echo(f"{shlex.join(variant.options) or 'defaults'} ... ", err=True, nl=False)
+        arguments = [model, *options]
+        trial = measure_server(arguments, variant, payloads, clients=clients, seconds=seconds, api_key=api_key)
+        typer.echo("failed" if trial.loaded is None else f"{_rate(trial.speed)} req/s", err=True)
+        return trial
 
     try:
         payloads = _payloads(files, text or [], param or [])
+        chosen = choose_preset(model)
+        preset = None if chosen is None else chosen.preset
+        given = _given_settings(options)
+        switches, skipped = _switches(preset, given, files)
         # Each API server needs a core to be of use, and the engine one more.
         cores = 0 if sys.platform == "win32" else max(1, (os.cpu_count() or 1) - 1)
-        best, trials = tune(measure, max_api_servers=cores)
+        if fixed := given.keys() & {"engine", "api_server_count"}:
+            cores = 0
+            skipped |= {f"--{name.replace('_', '-')}": "set by you" for name in sorted(fixed)}
+        tuning = tune(measure, max_api_servers=cores, switches=switches)
     except (AnyBatchError, OSError, ValueError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from exc
-    Console().print(trials_table(trials, clients))
-    if best is trials[0]:
-        typer.echo(f"The defaults are the best here: nothing else was at least {MIN_GAIN:.0%} faster.")
-    else:
-        typer.echo(f"The fastest with {clients} clients, {best.speed / trials[0].speed - 1:+.0%} requests per second:")
-    typer.echo(f"\n  {shlex.join(['anybatch', 'serve', model, *options, *best.variant.options])}\n")
-    if any(trial.is_generator_busy for trial in trials):
+    console = Console()
+    console.print(trials_table(tuning.trials, clients))
+    console.print(advice_table(tuning.advice, skipped, CHOICES.get(preset or "", {})))
+    if abs(tuning.drift) >= MIN_GAIN:
+        typer.echo(
+            f"Do not rely on this: the defaults ran {tuning.drift:+.0%} in the end compared with the start, "
+            + "so something else uses this machine. Stop it and run again.\n"
+        )
+    _print_commands(tuning, ["anybatch", "serve", model, *options], clients)
+    if any(trial.is_generator_busy for trial in tuning.trials):
         typer.echo("The load generator used a whole CPU core, so the fastest servers may be faster than shown.")
+
+
+def _given_settings(options: Sequence[str]) -> dict[str, object]:
+    """Collect what the operator has set for the server and the model.
+
+    Parameters
+    ----------
+    options : Sequence[str]
+        Options of ``anybatch serve`` from the command line.
+
+    Returns
+    -------
+    dict[str, object]
+        Values by name, also those from variables and from the file of
+        ``--config``.
+    """
+    given = parse_options(options)
+    config = {"config": given["config"]} if "config" in given else {}
+    sources = load_settings({}, os.environ, config).sources
+    settings = {name: item.value for source in sources for name, item in {**source.settings, **source.options}.items()}
+    return settings | given
+
+
+def _switches(
+    preset: str | None, given: Mapping[str, object], files: Sequence[Path]
+) -> tuple[list[Switch], dict[str, str]]:
+    """Find the options of the model that are worth trying here.
+
+    Parameters
+    ----------
+    preset : str | None
+        Name of the preset; ``None`` for a model class.
+    given : Mapping[str, object]
+        What the operator has set, by name.
+    files : Sequence[Path]
+        Files to send.
+
+    Returns
+    -------
+    tuple[list[Switch], dict[str, str]]
+        Options to try, and why the others are not tried.
+    """
+    # Looking for a GPU imports PyTorch, which takes seconds.
+    needs_gpu = any(switch.needs_gpu for switch in SWITCHES.get(preset or "", ()))
+    has_gpu = needs_gpu and has_nvidia_gpu(str(given.get("device", "auto")))
+    return choose_switches(preset, given, has_gpu=has_gpu, photo_side=max(map(_photo_side, files), default=0))
+
+
+def _photo_side(path: Path) -> int:
+    """Read the size of a JPEG file.
+
+    Parameters
+    ----------
+    path : Path
+        Any file.
+
+    Returns
+    -------
+    int
+        Longer side in pixels; 0 if it is something else.
+    """
+    try:
+        with PIL.Image.open(path) as image:
+            return max(image.size) if image.format in ("JPEG", "MPO") else 0
+    except OSError:
+        return 0
+
+
+def _print_commands(tuning: Tuning, command: Sequence[str], clients: int) -> None:
+    """Print how to serve the model.
+
+    Parameters
+    ----------
+    tuning : Tuning
+        Result of the search.
+    command : Sequence[str]
+        Command with the defaults.
+    clients : int
+        Number of clients.
+    """
+    defaults, careful, fastest = tuning.trials[0], tuning.careful, tuning.fastest
+    same, compared = defaults.same_answers(fastest)
+    if careful is defaults:
+        what = "nothing else" if fastest is careful else "nothing that keeps the answers"
+        typer.echo(f"The defaults are the best here: {what} was at least {MIN_GAIN:.0%} faster.")
+    else:
+        kind = "The fastest" if fastest is careful else "The fastest without options that may change answers"
+        typer.echo(f"{kind}, {_gain(careful, defaults)} requests per second with {clients} clients:")
+    typer.echo(f"\n  {shlex.join([*command, *careful.variant.options])}\n")
+    if fastest is not careful:
+        typer.echo(
+            f"The fastest of all, {_gain(fastest, defaults)}, with the same answers for {same} of {compared} inputs:"
+        )
+        typer.echo(f"\n  {shlex.join([*command, *fastest.variant.options])}\n")
+        if compared < _FEW_INPUTS:
+            typer.echo(f"{compared} inputs say little about the answers; give at least {_FEW_INPUTS} to rely on it.")
+
+
+def _gain(trial: Trial, defaults: Trial) -> str:
+    """Write how much faster a server is.
+
+    Parameters
+    ----------
+    trial : Trial
+        The server.
+    defaults : Trial
+        The one to compare with.
+
+    Returns
+    -------
+    str
+        For example ``"+52%"``.
+    """
+    return f"{trial.speed / defaults.speed - 1:+.0%}"
+
+
+def _rate(speed: float) -> str:
+    """Write requests per second with three digits or more.
+
+    Parameters
+    ----------
+    speed : float
+        Requests per second.
+
+    Returns
+    -------
+    str
+        For example ``"8.25"`` or ``"1244"``.
+    """
+    return f"{speed:.3g}" if speed < 100 else f"{speed:.0f}"
 
 
 def _split_arguments(arguments: list[str]) -> tuple[list[str], list[str]]:
@@ -399,7 +549,7 @@ def trials_table(trials: Sequence[Trial], clients: int) -> Table:
     """
     table = Table(title=f"{clients} clients")
     table.add_column("options")
-    for heading in ("req/s", "gain", "p95 ms", "mean batch", "alone, p50 ms"):
+    for heading in ("req/s", "gain", "p95 ms", "mean batch", "alone, p50 ms", "same answers"):
         table.add_column(heading, justify="right")
     for trial in trials:
         name = " ".join(trial.variant.options) or "defaults"
@@ -409,12 +559,48 @@ def trials_table(trials: Sequence[Trial], clients: int) -> Table:
             continue
         table.add_row(
             name,
-            f"{trial.speed:.3g}" if trial.speed < 100 else f"{trial.speed:.0f}",
-            f"{trial.speed / trials[0].speed - 1:+.0%}",
+            _rate(trial.speed),
+            _gain(trial, trials[0]),
             f"{trial.loaded.p95_ms:.1f}",
             ", ".join(f"{stage} {load.mean_batch:.1f}" for stage, load in trial.loaded.stages.items()),
             f"{trial.alone.p50_ms:.1f}",
+            "{} of {}".format(*trials[0].same_answers(trial)),
         )
+    return table
+
+
+def advice_table(advice: Sequence[Advice], skipped: Mapping[str, str], choices: Mapping[str, str]) -> Table:
+    """Lay out what to do with each option for the terminal.
+
+    Parameters
+    ----------
+    advice : Sequence[Advice]
+        Options that were tried.
+    skipped : Mapping[str, str]
+        Options that were not, and why.
+    choices : Mapping[str, str]
+        Options of the preset that trade quality for speed, and how.
+
+    Returns
+    -------
+    Table
+        The table.
+    """
+    table = Table(title="What each option brings")
+    table.add_column("option")
+    for heading in ("gain", "same answers"):
+        table.add_column(heading, justify="right")
+    table.add_column("advice")
+    for item in advice:
+        gain = "" if item.gain is None else f"{item.gain:+.0%}"
+        same = "" if item.same is None else "{} of {}".format(*item.same)
+        style = "green" if item.is_wanted else None
+        # Text, because "[transformers]" would be taken for markup.
+        table.add_row(item.option, gain, same, Text(item.verdict), style=style)
+    for option, reason in skipped.items():
+        table.add_row(option, "", "", Text(f"not tried: {reason}"), style="dim")
+    for option, hint in {**choices, "--max-wait-ms": "longer fills batches, shorter answers sooner"}.items():
+        table.add_row(option, "", "", Text(f"your choice: {hint}"), style="dim")
     return table
 
 
