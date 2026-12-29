@@ -1,11 +1,12 @@
 """Compare a preset with the naive way and with itself without batching.
 
-Starts four servers, one after another, and loads each of them::
+Starts several servers, one after another, and loads each of them::
 
     naive           the library is called for each request
     batch 1         the preset with --max-batch-size 1
     batched         the preset with its defaults
     2 API servers   the same with HTTP in processes of its own
+    options         the preset with the options given in --options
 
 Run it on the machine with the GPU, with nothing else running::
 
@@ -14,6 +15,7 @@ Run it on the machine with the GPU, with nothing else running::
     uv run --all-extras python benchmarks/compare.py paddleocr
     uv run --all-extras python benchmarks/compare.py embeddings
     uv run --all-extras python benchmarks/compare.py transformers
+    uv run --all-extras python benchmarks/compare.py embeddings --servers naive,batched --options=--half
 
 Without ``--files`` it uses the two sample photos of ultralytics, drawn pages of
 text, or made-up texts of 1 to 200 words. The report goes to the terminal as Markdown, ready to be pasted, and
@@ -26,6 +28,7 @@ import json
 import os
 import platform
 import random
+import shlex
 import socket
 import subprocess
 import sys
@@ -53,7 +56,7 @@ TEXT_PRESETS = ("embeddings", "transformers")
 SERVER_ENVIRONMENT = dict(os.environ)
 
 
-def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, list[str]]:
+def variants(preset: str, weights: str, langs: str, device: str, extra: list[str]) -> dict[str, list[str]]:
     """List the servers to compare.
 
     Parameters
@@ -67,6 +70,8 @@ def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, li
         Languages of EasyOCR, or the one of PaddleOCR.
     device : str
         PyTorch device.
+    extra : list[str]
+        Options of ``anybatch serve`` for one more server; empty for none.
 
     Returns
     -------
@@ -81,12 +86,15 @@ def variants(preset: str, weights: str, langs: str, device: str) -> dict[str, li
         "transformers": ("NaiveTransformers", "--weights", weights),
     }[preset]
     options = [option, value, "--device", device]
-    return {
+    servers = {
         "naive": [f"{NAIVE}:{naive}", *options],
         "batch 1": [preset, *options, "--max-batch-size", "1"],
         "batched": [preset, *options],
         "2 API servers": [preset, *options, "--api-server-count", "2"],
     }
+    if extra:
+        servers[" ".join(extra)] = [preset, *options, *extra]
+    return servers
 
 
 @contextmanager
@@ -282,10 +290,20 @@ def main() -> None:
     _ = parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     _ = parser.add_argument("--concurrency", default="1,8,32,64")
     _ = parser.add_argument("--seconds", type=float, default=15)
+    _ = parser.add_argument("--options", default="", help='options of one more server, such as --options="--half"')
+    _ = parser.add_argument("--servers", help="servers to compare, such as naive,batched; default: all")
     _ = parser.add_argument("--output", type=Path, help="JSON file; default: bench-<preset>.json")
     options = parser.parse_args()
     levels = [int(level) for level in options.concurrency.split(",")]
     weights = options.weights or DEFAULT_WEIGHTS.get(options.preset, "")
+    extra = shlex.split(options.options)
+    servers = variants(options.preset, weights, options.langs, options.device, extra)
+    if options.servers:
+        chosen = {"naive", *options.servers.split(",")}
+        if unknown := chosen - servers.keys():
+            parser.error(f"unknown servers: {', '.join(sorted(unknown))}; there are {', '.join(servers)}")
+        # The report compares with the naive server, and --options asks for its server by itself.
+        servers = {name: serve for name, serve in servers.items() if name in chosen or name == " ".join(extra)}
     results: dict[str, list[LevelResult]] = {}
     with tempfile.TemporaryDirectory() as folder:
         if options.preset in TEXT_PRESETS:
@@ -294,7 +312,7 @@ def main() -> None:
         else:
             files = options.files or sample_files(options.preset, Path(folder))
             payloads = [file_payload(file, {}) for file in files]
-        for name, arguments in variants(options.preset, weights, options.langs, options.device).items():
+        for name, arguments in servers.items():
             print(f"{name} ...", file=sys.stderr, flush=True)
             with serving(arguments, Path(folder) / "server.log") as url:
                 results[name] = asyncio.run(measure(url, payloads, levels, options.seconds))

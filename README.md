@@ -95,8 +95,8 @@ responses. Step by step: [YOLO on photos and videos](https://vasilypht.github.io
 
 ## Learn more
 
-With 32 clients on one GPU, a model for embeddings answered 4.5 times more requests than when the library
-was called for each of them; a single client gains nothing. [Batching and tuning](https://vasilypht.github.io/anybatch/batching/) has the
+With 32 clients on one GPU, a model for embeddings answered 5.3 times more requests than when the library
+was called for each of them, and 8.8 times more with 16-bit floats; a single client gains little. [Batching and tuning](https://vasilypht.github.io/anybatch/batching/) has the
 measurements. [The documentation](https://vasilypht.github.io/anybatch/) also covers the
 [HTTP API](https://vasilypht.github.io/anybatch/http-api/), the [Python client](https://vasilypht.github.io/anybatch/python-client/),
 [background jobs](https://vasilypht.github.io/anybatch/background-jobs/), and [Docker](https://vasilypht.github.io/anybatch/docker/).
