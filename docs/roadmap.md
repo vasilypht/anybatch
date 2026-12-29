@@ -10,6 +10,7 @@ What is done, and what comes next.
 | ✅ | ONNX: YOLO and any model that takes tensors |
 | ✅ | `anybatch bench` and a comparison with calling the libraries directly |
 | ✅ | `anybatch tune`: the fastest options for a model, found by measuring, and how much each changes the answers |
+| ✅ | A dashboard for Grafana, and a Compose file that starts it together with Prometheus |
 | ✅ | Tracing with OpenTelemetry: decoding, queue, and stages of each request |
 | ✅ | API keys: one for everybody, or one per client that can be revoked without a restart |
 | ✅ | Background jobs that survive a restart, stored in SQLite; `submit` in the Python client |

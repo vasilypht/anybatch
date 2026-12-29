@@ -232,7 +232,8 @@ on your own machine, set `DOMAIN=localhost` and add `--insecure` to `curl`.
   [Running in production](production.md#logs).
 - **After a change in the rules of the proxy,** run `docker compose up --detach --force-recreate proxy`: Compose does
   not notice it by itself.
-- **Metrics** are at `http://ocr:8000/metrics` for a Prometheus in the same file.
+- **Metrics** are at `http://ocr:8000/metrics` for a Prometheus in the same file. There is a ready-made
+  [dashboard for Grafana](production.md#dashboard-for-grafana).
 - **Memory:** 4 GB is a start. Look at `docker stats` under load and leave a margin.
 - **A model of your own:** mount it with `- ./my_model.py:/app/my_model.py:ro` and set `command: /app/my_model.py`.
   A list of `volumes` in a service replaces the common one, so repeat `data:/data` there. In the proxy, its path is

@@ -101,6 +101,13 @@ measurements. [The documentation](https://vasilypht.github.io/anybatch/) also co
 [HTTP API](https://vasilypht.github.io/anybatch/http-api/), the [Python client](https://vasilypht.github.io/anybatch/python-client/),
 [background jobs](https://vasilypht.github.io/anybatch/background-jobs/), and [Docker](https://vasilypht.github.io/anybatch/docker/).
 
+A ready-made [dashboard for Grafana](https://vasilypht.github.io/anybatch/production/#dashboard-for-grafana) shows the
+load, the batches, and the response time of your servers:
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/vasilypht/anybatch/main/docs/images/grafana.png" alt="The Grafana dashboard of anybatch: requests per second, response time, batch size, and load" width="100%">
+</p>
+
 > [!WARNING]
 > Without [API keys](https://vasilypht.github.io/anybatch/production/#api-keys) the API is open. Read
 > [Running in production](https://vasilypht.github.io/anybatch/production/) before you let others in. A model file is

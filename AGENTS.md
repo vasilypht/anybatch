@@ -47,6 +47,7 @@ service, one model per process.
 | `Dockerfile` | Images with chosen presets, for the CPU or NVIDIA GPUs; `docs/docker.md`. |
 | `benchmarks/` | `compare.py`: presets against calling the libraries for each request. |
 | `examples/` | Models that run without weights; `tests/unit/test_examples.py` runs them. |
+| `examples/monitoring/` | A server with Prometheus and Grafana in Compose, and the dashboard `grafana/anybatch.json`; `tests/unit/test_dashboard.py` checks the names of its metrics. |
 | `tests/integration/` | Presets on real weights, compared with the original libraries. |
 | `tests/unit/` | Unit tests. Batcher tests use the virtual clock from `conftest.py`. |
 | `tools/readme_banner.py` | Draws `docs/images/banner.png` and `banner-dark.png`. |
