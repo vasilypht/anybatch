@@ -14,8 +14,8 @@ docker run -p 127.0.0.1:8000:8000 -v anybatch:/data vasilypht/anybatch paddleocr
 | `yolo` | All | CPU | 0.7 GB | 3.3 GB |
 | `yolo-gpu` | All | NVIDIA GPU | 4.0 GB | 11.8 GB |
 
-These tags move to every new release. To stay on one version, name it: `0.0.7`, `0.0.7-gpu`, `0.0.7-yolo`,
-`0.0.7-yolo-gpu`. YOLO has images of its own because of [its license](#licenses). TensorRT is in none of them;
+These tags move to every new release. To stay on one version, name it: `0.0.8`, `0.0.8-gpu`, `0.0.8-yolo`,
+`0.0.8-yolo-gpu`. YOLO has images of its own because of [its license](#licenses). TensorRT is in none of them;
 for [`--tensorrt`](batching.md#tensorrt-for-yolo), [build an image](#build-an-image).
 
 ## Run
@@ -61,7 +61,7 @@ two models, text recognition on port 8000 and YOLO on port 8001:
 ```yaml title="compose.yaml"
 services:
   ocr:
-    image: vasilypht/anybatch:0.0.7
+    image: vasilypht/anybatch:0.0.8
     command: paddleocr
     ports: ["127.0.0.1:8000:8000"]
     volumes: ["weights:/data"]
@@ -69,7 +69,7 @@ services:
     stop_grace_period: 1m # Time to finish the requests that are running.
 
   detect:
-    image: vasilypht/anybatch:0.0.7-yolo
+    image: vasilypht/anybatch:0.0.8-yolo
     command: yolo11n.pt
     ports: ["127.0.0.1:8001:8000"]
     volumes: ["weights:/data"]
@@ -96,7 +96,7 @@ Take an image for GPUs and add `gpus`, which old versions of Compose do not know
 
 ```yaml
   detect:
-    image: vasilypht/anybatch:0.0.7-yolo-gpu
+    image: vasilypht/anybatch:0.0.8-yolo-gpu
     command: yolo11n.pt --half
     gpus: all
 ```
@@ -157,7 +157,7 @@ x-settings: &settings
 services:
   ocr:
     <<: *model
-    image: vasilypht/anybatch:0.0.7
+    image: vasilypht/anybatch:0.0.8
     command: paddleocr
     environment:
       <<: *settings
@@ -165,7 +165,7 @@ services:
 
   detect:
     <<: *model
-    image: vasilypht/anybatch:0.0.7-yolo
+    image: vasilypht/anybatch:0.0.8-yolo
     command: yolo11n.pt
     environment:
       <<: *settings
@@ -270,7 +270,7 @@ Start from a ready-made image, or from a smaller one that you [built](#build-an-
 your model, and the packages that the image lacks:
 
 ```dockerfile
-FROM vasilypht/anybatch:0.0.7
+FROM vasilypht/anybatch:0.0.8
 USER root
 RUN pip install --no-cache-dir "catboost>=1.2"
 USER anybatch
