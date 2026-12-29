@@ -9,9 +9,9 @@ docker run -p 127.0.0.1:8000:8000 -v anybatch:/data vasilypht/anybatch paddleocr
 
 | Tag | Presets | Device | Download | On the disk |
 |---|---|---|---:|---:|
-| `latest` | All except `yolo` | CPU | 0.7 GB | 3.1 GB |
+| `latest` | All except `yolo` | CPU | 0.7 GB | 3.3 GB |
 | `gpu` | All except `yolo` | NVIDIA GPU | 3.9 GB | 11.6 GB |
-| `yolo` | All | CPU | 0.7 GB | 3.1 GB |
+| `yolo` | All | CPU | 0.7 GB | 3.3 GB |
 | `yolo-gpu` | All | NVIDIA GPU | 3.9 GB | 11.6 GB |
 
 These tags move to every new release. To stay on one version, name it: `0.0.7`, `0.0.7-gpu`, `0.0.7-yolo`,
