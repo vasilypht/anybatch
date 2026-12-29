@@ -449,8 +449,8 @@ Small models lose up to 7% with few clients, because their batches get smaller.
 clients, and nothing beyond noise for YOLO with 32. For the faster embeddings it was 11% with 32 clients
 and 30% with 64.
 
-**EasyOCR** needs memory: the server took up to 6.6 GB with batches of 4 pages. With 64 clients it was
-slower than with 32.
+**EasyOCR** got faster after the first table was measured, and needs 2.1 GB of memory instead of 6.3 for scans of
+1240x1754: see the next two sections.
 
 ### EasyOCR with 16-bit floats
 
@@ -458,10 +458,11 @@ Requests per second without `--half` and with it, on an RTX 5060 Ti, for drawn p
 
 | Pages | 1 client | With `--half` | 8 clients | With `--half` | 32 clients | With `--half` |
 |---|---:|---:|---:|---:|---:|---:|
-| 600x800, 10 lines | 10.4 | 12.4 | 21.6 | 32.5 | 24.5 | 41.4 |
-| 1240x1754, 28 lines | 2.7 | 3.3 | 5.5 | 8.4 | 4.0 | 7.3 |
+| 600x800, 10 lines | 11.2 | 13.8 | 22.6 | 37.6 | 24.9 | 46.1 |
+| 1240x1754, 28 lines | 2.8 | 3.5 | 6.2 | 10.4 | 6.0 | 11.6 |
 
-These are means of two runs of 10 seconds, 20 with 32 clients. The server took 4.8 GB of memory instead of 6.3.
+With `--half` these are means of two runs, without it single ones, of 6 to 25 seconds. The server took 1.2 GB of
+memory instead of 2.1.
 
 The text hardly changed: 1047 of 1050 lines were the same, on these 48 pages and 128 photos of COCO. Most scores
 differ little, but about 1 line in 100 got a score up to 0.26 higher or lower with the same text. The score of
@@ -480,6 +481,10 @@ Pages per second and memory of the server for such scans, by the largest batch o
 | 4 | 5.6 | 5.2 | 6.3 GB | 8.8 | 8.2 | 4.8 GB |
 | 2 | 5.8 | 5.5 | 5.8 GB | 8.8 | 8.4 | 2.6 GB |
 | 1, the default | 5.9 | 6.0 | 3.6 GB | 9.1 | 10.0 | 1.5 GB |
+
+After that the network that finds lines got another memory layout, `channels_last`. For such a scan it takes 70 ms
+instead of 86 with `--half`, and as long as before without it. Together, both changes gave 32 clients with `--half` 1.4
+times more scans per second, 11.6 instead of 8.2, and 1.1 times more pages of 600x800.
 
 For pages of 600x800 the size of the batch made no difference in speed. `--max-batch-size detect=4` brings batches
 back.
