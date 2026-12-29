@@ -444,7 +444,7 @@ async def _measure(
     name, path = await find_endpoint(url, api_key)
     results: list[LevelResult] = []
     for level in levels:
-        typer.echo(f"{level} clients for {seconds:g} s ...", err=True)
+        typer.echo(f"{level} clients: warm-up, then {seconds:g} s ...", err=True)
         results.append(await run_level(url, path, payloads, concurrency=level, seconds=seconds, api_key=api_key))
     return name, results
 
