@@ -9,10 +9,10 @@ docker run -p 127.0.0.1:8000:8000 -v anybatch:/data vasilypht/anybatch paddleocr
 
 | Tag | Presets | Device | Download | On the disk |
 |---|---|---|---:|---:|
-| `latest` | All except `yolo` | CPU | 0.7 GB | 3.1 GB |
-| `gpu` | All except `yolo` | NVIDIA GPU | 3.9 GB | 11.6 GB |
-| `yolo` | All | CPU | 0.7 GB | 3.1 GB |
-| `yolo-gpu` | All | NVIDIA GPU | 3.9 GB | 11.6 GB |
+| `latest` | All except `yolo` | CPU | 0.7 GB | 3.3 GB |
+| `gpu` | All except `yolo` | NVIDIA GPU | 4.0 GB | 11.8 GB |
+| `yolo` | All | CPU | 0.7 GB | 3.3 GB |
+| `yolo-gpu` | All | NVIDIA GPU | 4.0 GB | 11.8 GB |
 
 These tags move to every new release. To stay on one version, name it: `0.0.7`, `0.0.7-gpu`, `0.0.7-yolo`,
 `0.0.7-yolo-gpu`. YOLO has images of its own because of [its license](#licenses). TensorRT is in none of them;
@@ -283,5 +283,9 @@ CMD ["/app/my_model.py:Iris"]
 > [!IMPORTANT]
 > The images `yolo` and `yolo-gpu`, and any you build with the preset `yolo`, contain [ultralytics](https://github.com/ultralytics/ultralytics)
 > under AGPL-3.0. Passing such an image on is passing that library on, under its license.
+
+All ready-made images, and any you build with the preset `speech`, contain the video codecs
+[x264](https://www.videolan.org/developers/x264.html) and [x265](https://www.x265.org/) under GPL-2.0-or-later. They
+come with [PyAV](https://github.com/PyAV-Org/PyAV), which reads the recordings; anybatch does not use them.
 
 The images for GPUs contain libraries of NVIDIA, such as CUDA and cuDNN, under NVIDIA's own licenses.

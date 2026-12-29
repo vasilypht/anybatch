@@ -111,6 +111,9 @@ Implemented:
 - A preset must give the same results as the library it is built on. Its test compares them, with
   several requests in a batch.
 - `ultralytics` (AGPL-3.0) is an optional extra, never a core dependency.
+- The ready-made Docker images hold all presets. One gets images of its own only if its license binds
+  those who do not use it (`yolo`), it needs other hardware (CPU and GPU), or its packages conflict
+  with the others. What is large and needed by few, such as TensorRT, is left to build by hand.
 - Model files are trusted input from the operator. The API never loads models.
 - The Python client is a separate package, `client/` (`anybatch-client`), that imports nothing
   from `anybatch`: applications that call a server must not install one.
