@@ -116,8 +116,8 @@ def test_damaged_files_are_refused(tmp_path: Path) -> None:
     _ = (tmp_path / "half.pt").write_bytes(whole[: len(whole) // 2])
     old = save_old_torch(tmp_path / "old.pt", OrderedDict(weight=1)).read_bytes()
     _ = (tmp_path / "old.pt").write_bytes(old[:40])
-    for name in ("half.pt", "old.pt"):
-        with pytest.raises(UnknownModelError, match="cannot be read"):
+    for name, problem in (("half.pt", "the end of the archive is missing"), ("old.pt", "")):
+        with pytest.raises(UnknownModelError, match=f"cannot be read: {problem}"):
             _ = detect_model(tmp_path / name)
     _ = (tmp_path / "empty.pt").write_bytes(b"")
     with pytest.raises(UnknownModelError, match="not recognized"):
