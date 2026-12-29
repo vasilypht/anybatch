@@ -366,17 +366,30 @@ classifier behaved the same: 90 against 47 with 32 clients.
 Requests per second on an RTX 5060 Ti with 16 CPU cores, against calling the library for each request
 on the same server:
 
-| Model | 8 clients: library | anybatch | 32 clients: library | anybatch |
-|---|---:|---:|---:|---:|
-| `yolo11n.pt` | 173 | 530 | 176 | 683 (3.9x) |
-| `multilingual-e5-small` | 292 | 702 | 289 | 1308 (4.5x) |
-| DistilBERT classifier | 484 | 779 | 484 | 1421 (2.9x) |
-| EasyOCR | 8.5 | 15.9 | 8.9 | 16.4 (1.8x) |
+| Model | | 1 client | 8 clients | 32 clients |
+|---|---|---:|---:|---:|
+| `yolo11n.pt` | library | 198 | 241 | 239 |
+|  | anybatch | 217 (1.1x) | 471 (2.0x) | 527 (2.2x) |
+|  | `--half --tensorrt` | 440 (2.2x) | 1274 (5.3x) | 1355 (5.7x) |
+| `yolo11m.pt` | library | 97 | 108 | 106 |
+|  | anybatch | 104 (1.1x) | 153 (1.4x) | 147 (1.4x) |
+|  | `--half --tensorrt` | 297 (3.1x) | 665 (6.1x) | 610 (5.7x) |
+| `multilingual-e5-small` | library | 282 | 296 | 294 |
+|  | anybatch | 349 (1.2x) | 935 (3.2x) | 1545 (5.3x) |
+|  | `--half` | 365 (1.3x) | 1116 (3.8x) | 2588 (8.8x) |
+| DistilBERT classifier | library | 464 | 483 | 476 |
+|  | anybatch | 488 (1.1x) | 1074 (2.2x) | 1483 (3.1x) |
+|  | `--half` | 567 (1.2x) | 1688 (3.5x) | 3134 (6.6x) |
+| EasyOCR | library | 8.6 | 8.9 | 8.4 |
+|  | anybatch | 7.8 (0.9x) | 17.4 (2.0x) | 17.5 (2.1x) |
+|  | `--half` | 9.8 (1.1x) | 30.3 (3.4x) | 32.3 (3.8x) |
+| PaddleOCR | library | 10.4 | 11.0 | 10.9 |
+|  | anybatch | 14.5 (1.4x) | 19.6 (1.8x) | 19.8 (1.8x) |
 
-These are single runs of 10 seconds with 32-bit floats and `max_wait_ms` 5. The inputs were two photos,
-200 texts of 1 to 200 words, and three drawn pages. Two other services held 9 of the 16 GB of memory
-but were idle. anybatch with `yolo11n.pt` was measured again after its code got faster, twice for 6
-seconds and without a wait. The table about waiting below is older.
+These are means of two runs of 6 seconds for each number, on 29 December 2026; the two runs differed by up to 6%. The
+inputs were 128 photos of COCO for YOLO, 200 texts of 1 to 200 words, and three drawn pages for OCR. The library ran
+with its defaults, which are 32-bit floats. Other services held 9 of the 16 GB of memory but were idle. The tables
+below are older and have other inputs, so do not compare them with this one.
 
 **Waiting for a batch** did not pay off there, so `yolo`, `timm`, `embeddings`, and `transformers` do not
 wait by default. Median latency of a single client, and requests per second of 32:
@@ -388,8 +401,7 @@ wait by default. Median latency of a single client, and requests per second of 3
 | DistilBERT classifier | 7.8 ms | 2.2 ms | 702 | 691 |
 | timm `resnet50` | 15.5 ms | 10.5 ms | 559 | 538 |
 
-With 4 and 8 clients no wait was as fast or faster, up to run-to-run differences of about 10%. The
-texts differ from those of the first table, so the two tables cannot be compared.
+With 4 and 8 clients no wait was as fast or faster, up to run-to-run differences of about 10%.
 
 **16-bit floats** (`--half`) answered 1.3 times more requests with 32 clients for YOLO, 1.6 times more for
 the embeddings, 1.7 times more for DistilBERT, and 1.15 times more for `resnet50`. The results hardly changed:
@@ -406,7 +418,7 @@ the embeddings, 1.7 times more for DistilBERT, and 1.15 times more for `resnet50
 
 **timm and ONNX.** Without batches `resnet50` answered 259 requests per second with 32 clients, and 538
 with them. `yolo11n.onnx` gained little from batches, 404 without them and 403 to 437 with them, so on a GPU serve
-the `.pt` file: 683. Its boxes were those of the library, except for 1 of 651.
+the `.pt` file, which answered 683 with the same two photos. Its boxes were those of the library, except for 1 of 651.
 
 **Photos of many sizes** share fewer batches, because only images of one shape fit into one. With 128 photos
 of COCO, which have 20 shapes after resizing, and 32 clients:
@@ -442,7 +454,7 @@ pages:
 So the preset does not batch by default; `--max-batch-size` turns batches on. The text of 12 such pages was
 the same on the GPU, with and without batches, as on a CPU. Russian has not been compared on a GPU.
 
-**Embeddings** got faster after the first table was measured. With 100 sentences of SST-2, `multilingual-e5-small`
+**Embeddings** got faster with a change of the preset. With 100 sentences of SST-2, `multilingual-e5-small`
 answers 1984 requests per second with 32 clients and 2352 with 64, against 1600 and 1788 before; with
 `--half`, 3108 and 3947 against 1871 and 2232.
 
@@ -497,7 +509,7 @@ Small models lose up to 7% with few clients, because their batches get smaller.
 clients, and nothing beyond noise for YOLO with 32. For the faster embeddings it was 11% with 32 clients
 and 30% with 64.
 
-**EasyOCR** got faster after the first table was measured, and needs 2.1 GB of memory instead of 6.3 for scans of
+**EasyOCR** got faster, and needs 2.1 GB of memory instead of 6.3 for scans of
 1240x1754: see the next two sections.
 
 ### EasyOCR with 16-bit floats
@@ -540,7 +552,7 @@ back.
 To compare a preset with calling its library for each request, run this in a clone of the repository:
 
 ```bash
-uv run --all-extras --no-extra tensorrt python benchmarks/compare.py yolo
+uv run --all-extras --no-extra tensorrt python benchmarks/compare.py yolo --options=--half
 uv run --all-extras --no-extra tensorrt python benchmarks/compare.py easyocr
 uv run --all-extras --no-extra tensorrt python benchmarks/compare.py paddleocr
 uv run --all-extras --no-extra tensorrt python benchmarks/compare.py embeddings

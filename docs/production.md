@@ -202,6 +202,38 @@ sum by (instance) (rate(anybatch:infer_seconds_sum[5m]))
 sum(rate(anybatch:requests_total{status="429"}[5m]))
 ```
 
+### Dashboard for Grafana
+
+![The dashboard: requests per second, response time, batch size, and load of a server](images/grafana.png)
+
+To see it with a server of its own, start
+[examples/monitoring](https://github.com/vasilypht/anybatch/tree/main/examples/monitoring): a model for
+embeddings, Prometheus, and Grafana in one [Compose](docker.md#docker-compose) file.
+
+```bash
+git clone https://github.com/vasilypht/anybatch && cd anybatch/examples/monitoring
+docker compose up --detach --wait
+```
+
+Open <http://localhost:3000> and send some requests. If you have anybatch installed, its load generator can do that:
+
+```bash
+anybatch bench --input "How do I return an order?" --concurrency 1,8,32
+```
+
+- **Your own model:** change `image` and `command` in `compose.yaml`. For more servers, add services there and their
+  addresses to `prometheus.yml`; the dashboard can show all of them or some.
+- **With a Grafana you already have,** import
+  [anybatch.json](https://github.com/vasilypht/anybatch/blob/main/examples/monitoring/grafana/anybatch.json) under
+  **Dashboards > New > Import**, and let your Prometheus read `/metrics` of the servers.
+- **How to read it:** when `Model busy` is near 100%, the model is the limit. When requests wait although the model is
+  idle, look at the CPU: decoding or postprocessing takes the time.
+  [Batching and tuning](batching.md#tuning) says what to change.
+
+> [!WARNING]
+> The example is for your own machine: Grafana lets everybody look, and its administrator is `admin` with the password
+> `admin`. The ports are open only locally. Change this before others can reach it.
+
 ## Tracing
 
 A trace shows where the time of one request went. The server sends traces to any collector that
