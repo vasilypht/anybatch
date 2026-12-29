@@ -10,6 +10,8 @@
   <a href="https://github.com/vasilypht/anybatch/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1f4ed8" alt="Apache-2.0 license"></a>
   <img src="https://img.shields.io/badge/typing-Pyright-1f4ed8" alt="Typed, checked with Pyright">
   <img src="https://img.shields.io/badge/status-early%20development-eb6834" alt="Status: early development">
+  <a href="https://pypistats.org/packages/anybatch"><img src="https://img.shields.io/pypi/dm/anybatch?label=PyPI%20downloads&color=1f4ed8" alt="Downloads from PyPI per month"></a>
+  <a href="https://hub.docker.com/r/vasilypht/anybatch"><img src="https://img.shields.io/docker/pulls/vasilypht/anybatch?label=Docker%20pulls&color=1f4ed8" alt="Pulls from Docker Hub"></a>
 </p>
 
 <p align="center">
