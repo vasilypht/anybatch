@@ -15,10 +15,11 @@ Run it on the machine with the GPU, with nothing else running::
     uv run --all-extras python benchmarks/compare.py paddleocr
     uv run --all-extras python benchmarks/compare.py embeddings
     uv run --all-extras python benchmarks/compare.py transformers
+    uv run --all-extras python benchmarks/compare.py speech
     uv run --all-extras python benchmarks/compare.py embeddings --servers naive,batched --options=--half
 
 Without ``--files`` it uses the two sample photos of ultralytics, drawn pages of
-text, or made-up texts of 1 to 200 words. The report goes to the terminal as Markdown, ready to be pasted, and
+text, made-up texts of 1 to 200 words, or recordings of synthetic voices. The report goes to the terminal as Markdown, ready to be pasted, and
 the raw numbers to a JSON file.
 """
 
@@ -34,21 +35,25 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
 import torch
 from PIL import Image, ImageDraw, ImageFont
 
 from anybatch.bench import BenchError, LevelResult, Payload, file_payload, find_endpoint, run_level
 
 NAIVE = Path(__file__).with_name("naive.py")
+NAIVE_SPEECH = Path(__file__).with_name("naive_speech.py")
 DEFAULT_WEIGHTS = {
     "yolo": "yolo11n.pt",
     "embeddings": "intfloat/multilingual-e5-small",
     "transformers": "distilbert/distilbert-base-uncased-finetuned-sst-2-english",
+    "speech": "gigaam-v4-e2e-ctc",
 }
 TEXT_PRESETS = ("embeddings", "transformers")
 # Taken before sample_files() imports ultralytics, which sets OMP_NUM_THREADS=1.
@@ -62,10 +67,10 @@ def variants(preset: str, weights: str, langs: str, device: str, extra: list[str
     Parameters
     ----------
     preset : str
-        ``"yolo"``, ``"easyocr"``, ``"paddleocr"``, ``"embeddings"``, or
-        ``"transformers"``.
+        ``"yolo"``, ``"easyocr"``, ``"paddleocr"``, ``"embeddings"``,
+        ``"transformers"``, or ``"speech"``.
     weights : str
-        Weights of YOLO or of a model for texts.
+        Weights of YOLO, or of a model for texts or speech.
     langs : str
         Languages of EasyOCR, or the one of PaddleOCR.
     device : str
@@ -84,10 +89,11 @@ def variants(preset: str, weights: str, langs: str, device: str, extra: list[str
         "paddleocr": ("NaivePaddleOcr", "--lang", langs),
         "embeddings": ("NaiveEmbeddings", "--weights", weights),
         "transformers": ("NaiveTransformers", "--weights", weights),
+        "speech": ("NaiveSpeech", "--weights", weights),
     }[preset]
     options = [option, value, "--device", device]
     servers = {
-        "naive": [f"{NAIVE}:{naive}", *options],
+        "naive": [f"{NAIVE_SPEECH if preset == 'speech' else NAIVE}:{naive}", *options],
         "batch 1": [preset, *options, "--max-batch-size", "1"],
         "batched": [preset, *options],
         "2 API servers": [preset, *options, "--api-server-count", "2"],
@@ -172,19 +178,19 @@ def sample_texts() -> list[str]:
 
 
 def sample_files(preset: str, folder: Path) -> list[Path]:
-    """Provide images when the user gives none.
+    """Provide images or recordings when the user gives none.
 
     Parameters
     ----------
     preset : str
         Preset to feed.
     folder : Path
-        Where to write drawn pages.
+        Where to write drawn pages and recordings.
 
     Returns
     -------
     list[Path]
-        Images. All presets get inputs of different sizes, because equal ones
+        Files. All presets get inputs of different sizes, because equal ones
         would batch better than real traffic does.
     """
     if preset == "yolo":
@@ -192,6 +198,22 @@ def sample_files(preset: str, folder: Path) -> list[Path]:
 
         return [ASSETS / "bus.jpg", ASSETS / "zidane.jpg"]
     paths: list[Path] = []
+    if preset == "speech":
+        from huggingface_hub import hf_hub_download
+
+        from anybatch.presets.audio import SAMPLE_RATE, AudioDecoder
+
+        for voice in ("denis", "dmitri", "irina", "natasha", "ruslan"):
+            source = hf_hub_download("rhasspy/piper-voices", f"ru/ru_RU/{voice}/medium/samples/speaker_0.mp3")
+            samples = np.asarray(AudioDecoder().decode(Path(source).read_bytes()))
+            for seconds in (3, 8, 60):
+                paths.append(folder / f"{voice}-{seconds}.wav")
+                with wave.open(str(paths[-1]), "wb") as file:
+                    file.setnchannels(1)
+                    file.setsampwidth(2)
+                    file.setframerate(SAMPLE_RATE)
+                    file.writeframes((samples[: seconds * SAMPLE_RATE] * 32767).astype("<i2").tobytes())
+        return paths
     for number, lines in enumerate((4, 12, 25)):
         page = Image.new("RGB", (900, 60 + 50 * lines), "white")
         draw = ImageDraw.Draw(page)
@@ -281,11 +303,14 @@ def report(results: dict[str, list[LevelResult]]) -> str:
 def main() -> None:
     """Run the comparison."""
     parser = argparse.ArgumentParser(description="Compare a preset with the naive way of serving the model.")
-    _ = parser.add_argument("preset", choices=["yolo", "easyocr", "paddleocr", *TEXT_PRESETS])
+    _ = parser.add_argument("preset", choices=["yolo", "easyocr", "paddleocr", "speech", *TEXT_PRESETS])
     _ = parser.add_argument(
-        "--files", nargs="+", type=Path, help="images, or files with one text each, to send; default: samples"
+        "--files",
+        nargs="+",
+        type=Path,
+        help="images, recordings, or files with one text each, to send; default: samples",
     )
-    _ = parser.add_argument("--weights", help="weights of yolo, embeddings, or transformers")
+    _ = parser.add_argument("--weights", help="weights of yolo, embeddings, transformers, or speech")
     _ = parser.add_argument("--langs", default="en", help="languages of easyocr, or the one of paddleocr")
     _ = parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     _ = parser.add_argument("--concurrency", default="1,8,32,64")

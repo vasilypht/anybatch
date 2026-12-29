@@ -12,7 +12,7 @@ from PIL import Image as PilImage
 from structlog.testing import capture_logs
 
 from anybatch import Engine, Image, InvalidInputError, Model, batched
-from anybatch.inputs import ImageDecoder, _find_opencv, build_parser, full_size  # pyright: ignore[reportPrivateUsage]
+from anybatch.inputs import DecodedFile, ImageDecoder, ImageFileDecoder, _find_opencv, build_parser, full_size  # pyright: ignore[reportPrivateUsage]
 
 
 def image_file(image: PilImage.Image, file_format: str = "PNG", **options: object) -> bytes:
@@ -30,6 +30,13 @@ def test_image_is_read_from_bytes_base64_and_data_url() -> None:
         assert isinstance(pixels, np.ndarray)
         assert pixels.shape == (2, 4, 3)
         assert pixels[0, 0].tolist() == [255, 0, 0]
+
+
+def test_image_file_sent_as_base64_keeps_its_bytes() -> None:
+    data = image_file(PilImage.new("RGB", (4, 2)))
+    decoded = ImageFileDecoder().decode(base64.b64encode(data).decode())
+    assert isinstance(decoded, DecodedFile)
+    assert decoded.data == data
 
 
 def test_exif_rotation_is_applied() -> None:

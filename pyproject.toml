@@ -86,6 +86,13 @@ rerank = [
     "sentence-transformers>=5.6",
     "transformers>=5.12",
 ]
+speech = [
+    "av>=14.0",
+    "huggingface-hub>=0.30",
+    "onnx>=1.17",
+    "onnx-asr>=0.13",
+    "onnxruntime>=1.21",
+]
 
 # Not a preset: for models that call others, see anybatch.remote.
 remote = [

@@ -1,7 +1,7 @@
 // The results: pictures with boxes and masks, bars, text.
 //
 // Results are drawn by their shape: a `box` or a `polygon` goes on the image,
-// `top` becomes bars, `text` is text, and anything else is shown as JSON.
+// `top` becomes bars, `text` is text, `segments` are parts of a recording, and anything else is shown as JSON.
 // Everything from the server is inserted as text, never as HTML.
 
 // Dark enough for the white text of the tags.
@@ -71,11 +71,16 @@ export function buildView(output, entry, redraw) {
 
   if (entry?.file.type.startsWith("image/")) parts.unshift(buildPicture(entry, output, regions, pairs));
   else if (entry) details.append(make("p", {}, entry.file.name));
+  // Only a recording has segments; a browser may take the type of its file for a video.
+  const segments = Array.isArray(output.segments) ? output.segments.filter((item) => Number.isFinite(item?.start)) : [];
+  const player = entry && segments.length > 0 ? make("audio", { src: entry.url, controls: true, preload: "metadata" }) : null;
+  if (player) details.append(player);
 
   if (Array.isArray(output.top)) {
     details.append(make("p", { className: "big" }, asText(output.label ?? "")), buildBars(output.top));
   } else if (typeof output.text === "string") {
     details.append(make("p", { className: "text" }, output.text || "No text found."));
+    if (segments.length > 0) details.append(buildSegments(segments, player));
   } else if (Array.isArray(output.embedding)) {
     const start = output.embedding.slice(0, 8).map((value) => value?.toFixed?.(4) ?? asText(value));
     details.append(make("p", { className: "big" }, `${output.embedding.length} numbers`));
@@ -100,6 +105,26 @@ export function buildView(output, entry, redraw) {
   }
   for (const elements of pairs) linkHover(elements);
   return make("div", { className: "view" }, ...parts);
+}
+
+/** List the parts of a recording; a click on one plays it from there. */
+function buildSegments(segments, player) {
+  const rows = segments.map(({ start, text }) => {
+    const row = make("button", { type: "button", title: "Play from here" }, make("b", {}, formatTime(start)), make("span", {}, asText(text)));
+    row.disabled = player === null;
+    row.addEventListener("click", () => {
+      player.currentTime = start;
+      void player.play().catch(() => {}); // The player itself shows that it cannot read the file.
+    });
+    return row;
+  });
+  return make("div", { className: "segments" }, ...rows);
+}
+
+/** Write seconds as minutes and seconds: 75.3 is "1:15.3". */
+function formatTime(seconds) {
+  const tenths = Math.round(seconds * 10);
+  return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, "0")}`;
 }
 
 /** Highlight elements together; `elements` may still grow. */

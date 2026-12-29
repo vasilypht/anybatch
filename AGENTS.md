@@ -34,6 +34,7 @@ service, one model per process.
 | `src/anybatch/server/playground/` | The page at `/playground`: plain HTML, CSS, and JS, no build step. |
 | `src/anybatch/presets/` | Ready-made models. Imported only when served; each needs its extra. |
 | `src/anybatch/presets/yolo_graphs.py`, `yolo_tensorrt.py` | Faster ways to run a YOLO network: CUDA graphs, and TensorRT with its engines on the disk. |
+| `src/anybatch/presets/speech_networks.py` | Silero VAD in one call per recording, and RNN-T decoding of a whole batch. |
 | `src/anybatch/detection.py` | Choosing a preset by the contents of a file or a folder, without unpickling it. |
 | `src/anybatch/loading.py`, `cli.py` | `anybatch serve`: finding the model, options. |
 | `src/anybatch/console/` | `anybatch run`: a model in the terminal, without a server; prompt, progress bars, saved results. |
@@ -70,7 +71,7 @@ service, one model per process.
 | Tests and doctests | `uv run pytest` |
 | Tests on the lowest versions of dependencies | `uv venv /tmp/lowest && echo "tensorrt-cu13; sys_platform == 'never'" > /tmp/overrides.txt && uv pip install -p /tmp/lowest --resolution lowest-direct --all-extras --overrides /tmp/overrides.txt --group dev -r pyproject.toml && uv pip install -p /tmp/lowest --no-deps -e .`, then `/tmp/lowest/bin/python -m pytest -W default`, also with `-m integration`. Run it when raising or lowering a version in `pyproject.toml` |
 | Presets on real weights | `uv run pytest -m integration` (downloads about 100 MB once) |
-| Benchmark on a GPU | `uv run --all-extras --no-extra tensorrt python benchmarks/compare.py yolo` (or `easyocr`, `paddleocr`, `embeddings`, `transformers`) |
+| Benchmark on a GPU | `uv run --all-extras --no-extra tensorrt python benchmarks/compare.py yolo` (or `easyocr`, `paddleocr`, `embeddings`, `transformers`, `speech`) |
 | Release | Set the same version in both `pyproject.toml` files, run `uv lock`, merge, and publish a GitHub release with the tag `v<version>` |
 | Preview the site | `uv run --group docs zensical serve`; `zensical build --strict` checks the links between pages |
 | Redraw the banner | `uv run python tools/readme_banner.py` |

@@ -17,11 +17,12 @@ const METHODS = {
   detect: [(output) => "width" in output && Array.isArray(output.detections), printDetections],
   segment: [(output) => output.detections?.every((item) => item.mask) ?? false, printDetections],
   ocr: [(output) => output.lines?.every((line) => line.polygon) ?? false, (name) => `print(${name}.text)`],
+  transcribe: [(output) => Array.isArray(output.segments), (name) => `print(${name}.text)`],
   classify: [(output) => Array.isArray(output.top), (name) => `print(${name}.label, ${name}.score)`],
   embeddings: [(output) => Array.isArray(output.embedding), (name) => `print(len(${name}.embedding))`],
   predict: [(output) => "output" in output, (name) => `print(${name}.output)`],
 };
-const FILE_TASKS = ["detect", "segment", "ocr"];
+const FILE_TASKS = ["detect", "segment", "ocr", "transcribe"];
 
 function printDetections(name) {
   return `for item in ${name}.detections:\n    print(item.label, item.score, item.box)`;
@@ -82,7 +83,7 @@ export function pythonSnippet({ url, task, needsKey, params, files, value, isMan
   const takesPaths = FILE_TASKS.includes(task);
   const [fits, print] = METHODS[task] ?? [() => false];
   const isKnown = fits(output) && (!takesPaths || files !== undefined);
-  // Outside of the methods for images, a string is text and not a path.
+  // Outside of the methods for files, a string is text and not a path.
   const file = (name) => (isKnown && takesPaths ? literal(name) : `Path(${literal(name)})`);
   const inputs = files === undefined ? literal(value) : isMany ? `[${files.map(file).join(", ")}]` : file(files[0]);
 

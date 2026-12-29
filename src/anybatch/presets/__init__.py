@@ -73,6 +73,7 @@ PRESETS = {
         Preset("embeddings", "anybatch.presets.embeddings"),
         Preset("rerank", "anybatch.presets.rerank"),
         Preset("transformers", "anybatch.presets.transformers"),
+        Preset("speech", "anybatch.presets.speech"),
         Preset("sklearn", "anybatch.presets.sklearn"),
         Preset("onnx", "anybatch.presets.onnx"),
     )

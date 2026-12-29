@@ -80,6 +80,7 @@ Or open <http://localhost:8000/playground> and drop the image there. Every model
 | `embeddings` | `anybatch serve embeddings --weights intfloat/multilingual-e5-small` | Vectors of texts |
 | `rerank` | `anybatch serve rerank --weights BAAI/bge-reranker-v2-m3` | Documents ordered by relevance to a query |
 | `transformers` | `anybatch serve transformers --weights dslim/bert-base-NER` | Classes of texts, or names in them, by the weights |
+| `speech` | `anybatch serve speech` | Text of recordings in Russian and English, with the time of every phrase and word |
 | `sklearn` | `anybatch serve model.joblib` | Predictions for rows of a table; XGBoost, LightGBM, and CatBoost too |
 | `onnx` | `anybatch serve model.onnx` | Whatever the model returns; an exported YOLO answers like its `.pt` file |
 

@@ -256,6 +256,63 @@ class OcrResult(Result):
     lines: list[OcrLine]
 
 
+class SpeechWord(Record):
+    """A word with its place in a recording.
+
+    Attributes
+    ----------
+    word : str
+        The word, with the punctuation after it.
+    start : float
+        Start in seconds from the start of the recording.
+    end : float
+        End in seconds.
+    """
+
+    word: str
+    start: float
+    end: float
+
+
+class SpeechSegment(Record):
+    """Speech between two pauses.
+
+    Attributes
+    ----------
+    start : float
+        Start in seconds from the start of the recording.
+    end : float
+        End in seconds.
+    text : str
+        What was said.
+    words : list[SpeechWord] | None
+        Its words, if ``word_timestamps`` asked for them.
+    """
+
+    start: float
+    end: float
+    text: str
+    words: list[SpeechWord] | None = None
+
+
+class TranscribeResult(Result):
+    """Speech of one recording.
+
+    Attributes
+    ----------
+    text : str
+        The whole text; empty if nobody speaks.
+    duration : float
+        Length of the recording in seconds.
+    segments : list[SpeechSegment]
+        The same text in parts, in the order of time.
+    """
+
+    text: str
+    duration: float
+    segments: list[SpeechSegment]
+
+
 class ClassScore(Record):
     """A class and its probability.
 

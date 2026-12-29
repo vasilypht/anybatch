@@ -12,6 +12,7 @@ A preset is a ready-made model. It returns what the library it is built on retur
 | [`embeddings`](#embeddings) | `anybatch serve embeddings --weights intfloat/multilingual-e5-small` | `/v1/embeddings` |
 | [`rerank`](#rerank) | `anybatch serve rerank --weights BAAI/bge-reranker-v2-m3` | `/v1/rerank` |
 | [`transformers`](#transformers) | `anybatch serve transformers --weights dslim/bert-base-NER` | `/v1/classify` or `/v1/ner` |
+| [`speech`](#speech) | `anybatch serve speech` | `/v1/transcribe` |
 | [`sklearn`](#scikit-learn) | `anybatch serve model.joblib` | `/v1/classify` or `/v1/predict` |
 | [`onnx`](#onnx) | `anybatch serve model.onnx` | those of `yolo` for YOLO, else `/v1/predict` |
 
@@ -24,8 +25,8 @@ not exist, such as `cuda:1`, is an error.
 
 > [!NOTE]
 > On a GPU, all presets for images and texts have been [measured](batching.md#on-a-gpu). The results of
-> `embeddings`, `rerank`, `transformers`, `timm`, and `yolo`, also as an ONNX file, have been compared with
-> the libraries there. `paddleocr` has been compared with its own results on a CPU, for English only.
+> `embeddings`, `rerank`, `transformers`, `timm`, `yolo`, also as an ONNX file, and `speech` with GigaAM v4
+> have been compared with the libraries there. `paddleocr` has been compared with its own results on a CPU, for English only.
 > The results of `easyocr` have been checked only on a CPU.
 
 ## Which preset serves a file
@@ -511,6 +512,80 @@ each score stands alone. For a regression model, `score` is its output.
 
 > [!NOTE]
 > In languages whose strings are UTF-16, such as JavaScript, emoji before the entity shift these positions.
+
+## Speech
+
+Turns recordings into text with the [GigaAM](https://github.com/salute-developers/GigaAM) models, which know
+Russian and English. They run on ONNX Runtime through [onnx-asr](https://github.com/istupakov/onnx-asr),
+without PyTorch or an installed FFmpeg.
+
+```bash
+pip install "anybatch[speech]"
+anybatch serve speech
+curl localhost:8000/v1/transcribe -F file=@call.mp3 -F word_timestamps=true
+```
+
+A recording is cut at its pauses into clips of up to 20 seconds, and the clips of all requests share
+batches. So one long recording is also computed in batches. Speech without a pause is cut at 20 seconds
+anyway, so a batch never holds more than 16 clips of 20 seconds; `--max-batch-size` lowers their number.
+
+| Option | Default | |
+|---|---|---|
+| `--weights` | `gigaam-v4-e2e-ctc` | A model from the table below |
+| `--device` | `auto` | `cpu`, `cuda`, or `cuda:1`; a GPU needs [another package](#onnx) |
+| `--quantization` | none | `int8` takes a file 4 times smaller, meant for the CPU. The text changes a little |
+| `--max-audio-minutes` | 60 | Longest recording to accept. An hour takes 230 MB of memory once decoded |
+| `--max-clip-seconds` | 20 | Longest clip, up to 25. Less takes less memory, but cuts more sentences in the middle |
+| `--model-dir` | the cache of Hugging Face | Folder with the files of the model; downloaded there if the folder does not exist |
+| `--vad-dir` | the cache of Hugging Face | The same for Silero VAD, which finds the speech |
+
+| Part of the name | |
+|---|---|
+| `gigaam-v4`, `gigaam-v3` | The version. `v3` knows only Russian |
+| `-e2e` | Punctuation, capital letters, and digits: `Мой заказ №21`. Without it, lowercase words |
+| `-ctc`, `-rnnt` | `ctc` reads a whole batch in one pass. `rnnt` makes [slightly fewer mistakes](https://huggingface.co/ai-sage/GigaAM-v4), but is slower: it finds the words one after another |
+
+Recordings per second on an RTX 5060 Ti with 16 CPU cores, for 128 Russian recordings of 11 seconds on
+average from FLEURS. The first number is calling onnx-asr for each request, the second is this preset:
+
+| | 1 client | 8 clients | 32 clients | 64 clients |
+|---|---|---|---|---|
+| `gigaam-v4-e2e-ctc` | 24 → 27 | 24 → 106 | 22 → 98 | 24 → 102 |
+| `gigaam-v4-e2e-rnnt` | 14 → 18 | 14 → 59 | 13 → 66 | 14 → 70 |
+
+All 128 texts and their times were the same as those of onnx-asr. One recording of 26 minutes took 3.7
+seconds with `ctc` and 4.1 with `rnnt`.
+
+| Parameter | Default | |
+|---|---|---|
+| `word_timestamps` | `false` | Add the start and the end of every word |
+
+```json
+{
+  "text": "Добрый день. Меня зовут Ирина. Чем я могу вам помочь?",
+  "duration": 5.65,
+  "segments": [
+    {
+      "start": 0.26, "end": 2.78, "text": "Добрый день. Меня зовут Ирина.",
+      "words": [{"word": "Добрый", "start": 0.54, "end": 0.9}, {"word": "день.", "start": 1.02, "end": 1.18}]
+    }
+  ]
+}
+```
+
+The example shows the first segment and two of its words. All times are in seconds from the start of the recording; those of words are
+exact to about 0.04 seconds. A recording without speech gives an empty `text` and no `segments`.
+
+WAV, MP3, AAC, FLAC, OGG, MP4 (M4A), and WebM are accepted, with any sample rate; several channels are mixed into
+one. Of a video, the sound is taken.
+
+Long recordings need other limits than photos. A request may take 64 MB and 60 seconds, which
+[`--max-body-mb` and `--timeout`](production.md#options) change; for archives, use
+[background jobs](background-jobs.md).
+
+> [!NOTE]
+> GigaAM v3 and `int8` files give slightly different text for a clip when others are in its batch, so they
+> take one clip at a time. `--max-batch-size` turns batches on for them.
 
 ## scikit-learn
 

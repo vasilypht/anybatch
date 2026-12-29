@@ -16,7 +16,7 @@ pip install "anybatch[yolo]"
 ```
 
 The extras are `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`,
-`transformers`, `sklearn`, and `onnx`. Combine them with commas: `anybatch[yolo,sklearn]`.
+`transformers`, `speech`, `sklearn`, and `onnx`. Combine them with commas: `anybatch[yolo,sklearn]`.
 
 <details markdown>
 <summary>Your company only allows packages of a certain age</summary>

@@ -21,6 +21,7 @@ trying the model by hand. [All options and responses](presets.md)
 | `anybatch serve embeddings --weights intfloat/multilingual-e5-small` | [Vectors of texts](presets.md#embeddings) |
 | `anybatch serve rerank --weights BAAI/bge-reranker-v2-m3` | [Documents ordered by relevance](presets.md#rerank) to a query |
 | `anybatch serve transformers --weights dslim/bert-base-NER` | [Classes of texts, or names in them](presets.md#transformers) |
+| `anybatch serve speech` | [Text of recordings](presets.md#speech), with timestamps |
 | `anybatch serve model.joblib` | [Predictions for rows of a table](presets.md#scikit-learn) |
 | `anybatch serve model.onnx` | [Whatever the model returns](presets.md#onnx) |
 

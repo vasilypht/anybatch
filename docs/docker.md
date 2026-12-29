@@ -255,7 +255,7 @@ docker build -t anybatch:yolo-fast --build-arg PRESETS=yolo,tensorrt --build-arg
 
 | Argument | Default | |
 |---|---|---|
-| `PRESETS` | none | [Presets](presets.md) to install, separated by commas: `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`, `transformers`, `sklearn`, `onnx`; and `tensorrt` for [`--tensorrt`](batching.md#tensorrt-for-yolo) |
+| `PRESETS` | none | [Presets](presets.md) to install, separated by commas: `yolo`, `easyocr`, `paddleocr`, `timm`, `embeddings`, `rerank`, `transformers`, `speech`, `sklearn`, `onnx`; and `tensorrt` for [`--tensorrt`](batching.md#tensorrt-for-yolo) |
 | `DEVICE` | `cpu` | `cpu` or `gpu` |
 
 Versions of packages come from `uv.lock`. Every image can also keep

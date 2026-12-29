@@ -68,6 +68,18 @@ class OcrParams(TypedDict, total=False):
     unclip_ratio: float | None
 
 
+class TranscribeParams(TypedDict, total=False):
+    """Parameters of ``transcribe``.
+
+    Attributes
+    ----------
+    word_timestamps : bool | None
+        Add the start and the end of every word.
+    """
+
+    word_timestamps: bool | None
+
+
 class ClassifyParams(TypedDict, total=False):
     """Parameters of ``classify``.
 

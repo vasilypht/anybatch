@@ -203,6 +203,10 @@ p a { color: var(--accent); }
 .rows { display: grid; margin: 0 -8px; padding: 0; list-style: none; }
 .rows li { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 2px 8px; border-radius: 6px; overflow-wrap: anywhere; }
 .rows li.active { background: var(--hover); }
+.segments { display: grid; margin: 0 -8px; }
+.segments button { display: grid; grid-template-columns: 52px minmax(0, 1fr); justify-content: start; align-items: baseline; height: auto; padding: 3px 8px; font-weight: 400; color: inherit; text-align: left; }
+.segments b { font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.details audio { width: 100%; }
 .rows i, .kinds i { width: 8px; height: 8px; background: var(--c); border-radius: 50%; }
 .rows b, .bars b { font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
 .kinds { display: flex; flex-wrap: wrap; gap: 4px; margin-left: -1px; }

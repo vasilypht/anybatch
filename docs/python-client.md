@@ -23,6 +23,7 @@ pip install anybatch-client
 | `detect` | image | `detections` with `label`, `score`, `box` |
 | `segment` | image | the same, with a `mask` |
 | `ocr` | image | `text`, and `lines` with `score` and `polygon` |
+| `transcribe` | recording | `text`, `duration`, and `segments` with `start`, `end`, and `words` |
 | `classify` | row, text, or file | `label`, `score`, `top` |
 | `embeddings` | text | `embedding` |
 | `ner` | text | `entities` with `label`, `score`, `text`, `start`, `end` |
@@ -32,7 +33,7 @@ pip install anybatch-client
 
 A server runs one model, so one of them fits; `client.models()` shows the task.
 
-**Files** are a `Path` or `bytes`. `detect`, `segment`, and `ocr` always take a file, so there a
+**Files** are a `Path` or `bytes`. `detect`, `segment`, `ocr`, and `transcribe` always take a file, so there a
 string is a path too. Elsewhere a string is text:
 
 ```python
