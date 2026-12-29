@@ -1,6 +1,6 @@
 [project]
 name = "anybatch"
-version = "0.0.8"
+version = "0.0.9"
 description = "Fast inference server for non-LLM models: YOLO, OCR, embeddings, rerankers, classifiers, NER and classic ML. Async dynamic batching, one command to serve. Like vLLM, but for everything else."
 readme = "README.md"
 license = "Apache-2.0"
@@ -96,7 +96,7 @@ speech = [
 
 # Not a preset: for models that call others, see anybatch.remote.
 remote = [
-    "anybatch-client>=0.0.2",
+    "anybatch-client>=0.0.9",
 ]
 
 # Not a preset: for --tensorrt of yolo. The libraries take 3.8 GB; their version
