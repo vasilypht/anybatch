@@ -10,9 +10,9 @@ docker run -p 127.0.0.1:8000:8000 -v anybatch:/data vasilypht/anybatch paddleocr
 | Tag | Presets | Device | Download | On the disk |
 |---|---|---|---:|---:|
 | `latest` | All except `yolo` | CPU | 0.7 GB | 3.3 GB |
-| `gpu` | All except `yolo` | NVIDIA GPU | 3.9 GB | 11.6 GB |
+| `gpu` | All except `yolo` | NVIDIA GPU | 4.0 GB | 11.8 GB |
 | `yolo` | All | CPU | 0.7 GB | 3.3 GB |
-| `yolo-gpu` | All | NVIDIA GPU | 3.9 GB | 11.6 GB |
+| `yolo-gpu` | All | NVIDIA GPU | 4.0 GB | 11.8 GB |
 
 These tags move to every new release. To stay on one version, name it: `0.0.7`, `0.0.7-gpu`, `0.0.7-yolo`,
 `0.0.7-yolo-gpu`. YOLO has images of its own because of [its license](#licenses). TensorRT is in none of them;
