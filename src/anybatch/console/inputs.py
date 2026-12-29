@@ -69,8 +69,8 @@ class InputReader:
     ----------
     takes_files : bool
         Whether an input is the content of a file, such as an image.
-    takes_images : bool
-        Whether that file is an image.
+    image_decoder : ImageDecoder | None
+        Decodes such a file at its full size, if it is an image.
     takes_text : bool
         Whether an input is a string.
     """
@@ -80,8 +80,13 @@ class InputReader:
         marks = get_args(resolved)[1:] if get_origin(resolved) is Annotated else ()
         self._parser: InputParser = parser
         self.takes_files: bool = parser.is_heavy
-        self.takes_images: bool = any(isinstance(mark, ImageDecoder) for mark in marks)
+        self.image_decoder: ImageDecoder | None = next((mark for mark in marks if isinstance(mark, ImageDecoder)), None)
         self.takes_text: bool = not parser.is_heavy and parser.format.json_schema.get("type") == "string"
+
+    @property
+    def takes_images(self) -> bool:
+        """Whether an input is the content of an image file."""
+        return self.image_decoder is not None
 
     @property
     def description(self) -> str:

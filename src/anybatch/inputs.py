@@ -17,9 +17,10 @@ import binascii
 import functools
 import importlib
 import io
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, is_dataclass
+from dataclasses import dataclass, is_dataclass, replace
 from types import ModuleType, UnionType
 from typing import Annotated, Union, cast, get_args, get_origin, is_typeddict, override
 
@@ -39,6 +40,8 @@ from anybatch.errors import InvalidInputError
 _IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "BMP", "TIFF", "GIF")
 _JPEG_END = b"\xff\xd9"
 _EXIF_ORIENTATION = 0x0112
+# How many times smaller libjpeg can decode a file at little cost, best first.
+_REDUCTIONS = (8, 4, 2)
 
 _logger = structlog.get_logger(__name__)
 
@@ -88,6 +91,37 @@ class InputDecoder(ABC):
         return {"type": "string", "format": "byte", "description": "Base64, with or without a data: prefix."}
 
 
+class ReducedImage(np.ndarray[tuple[int, ...], np.dtype[np.uint8]]):
+    """An image decoded at a reduced size that remembers the full one.
+
+    Not part of the public API yet; see :class:`anybatch.model.ShrinksImages`.
+
+    Attributes
+    ----------
+    full_size : tuple[int, int]
+        Height and width of the image in the file, after its EXIF rotation.
+        Arrays made from this one, such as crops, do not have it.
+    """
+
+    full_size: tuple[int, int]
+
+
+def full_size(image: npt.NDArray[np.uint8]) -> tuple[int, int]:
+    """Read the size of an image as the client sent it.
+
+    Parameters
+    ----------
+    image : npt.NDArray[np.uint8]
+        What the decoder returned.
+
+    Returns
+    -------
+    tuple[int, int]
+        Height and width, to which boxes in a response refer.
+    """
+    return image.full_size if isinstance(image, ReducedImage) else (image.shape[0], image.shape[1])
+
+
 @dataclass(frozen=True, slots=True)
 class ImageDecoder(InputDecoder):
     """Decodes an image into an RGB array of shape ``(height, width, 3)``.
@@ -105,9 +139,14 @@ class ImageDecoder(InputDecoder):
     max_pixels : int
         Larger images are rejected before decoding: a file of a few kilobytes
         can unpack to gigabytes.
+    least_scale : Callable[[int, int], float] | None
+        Takes the height and width of an image and returns the smallest scale
+        at which the model can use it. JPEG files are then decoded 2, 4, or 8
+        times smaller if that is enough, into a :class:`ReducedImage`.
     """
 
     max_pixels: int = 50_000_000
+    least_scale: Callable[[int, int], float] | None = None
 
     @override
     def prepare(self) -> None:
@@ -144,15 +183,19 @@ class ImageDecoder(InputDecoder):
         data = raw if isinstance(raw, bytes) else _decode_base64(raw)
         try:
             with _open_image(data) as image:
-                pixels = image.width * image.height
-                if pixels > self.max_pixels:
-                    raise InvalidInputError(f"The image has {pixels} pixels; the limit is {self.max_pixels}.")
+                count = image.width * image.height
+                if count > self.max_pixels:
+                    raise InvalidInputError(f"The image has {count} pixels; the limit is {self.max_pixels}.")
+                size = image.height, image.width
+                reduction = self._choose_reduction(image)
                 if image.format == "JPEG" and image.mode in ("RGB", "L") and data.endswith(_JPEG_END):
                     # Without the end marker the file is cut off, and some
                     # versions of OpenCV would fill the rest with gray.
-                    decoded = _decode_with_opencv(data)
+                    decoded = _decode_with_opencv(data, reduction)
                     if decoded is not None:
-                        return decoded
+                        return _remember_size(decoded, size, reduction)
+                if reduction > 1:
+                    _ = image.draft(None, (image.width // reduction, image.height // reduction))
                 # exif_transpose() and convert() copy the image even when
                 # there is nothing to change.
                 is_turned = image.getexif().get(_EXIF_ORIENTATION, 1) != 1
@@ -161,12 +204,60 @@ class ImageDecoder(InputDecoder):
                     # 16-bit grayscale: convert("RGB") would clip instead of scaling.
                     gray = (np.asarray(upright).astype(np.uint32) >> 8).astype(np.uint8)
                     return np.repeat(gray[:, :, None], 3, axis=2)
-                return np.array(upright if upright.mode == "RGB" else upright.convert("RGB"))
+                pixels = np.array(upright if upright.mode == "RGB" else upright.convert("RGB"))
+                return _remember_size(pixels, size, reduction)
         except InvalidInputError:
             raise
         except Exception as exc:
             # Pillow raises many unrelated types on damaged files.
             raise InvalidInputError("The input is not a readable image.") from exc
+
+    def _choose_reduction(self, image: PilImage.Image) -> int:
+        """Decide how many times smaller to decode an image.
+
+        Parameters
+        ----------
+        image : PilImage.Image
+            The image, not decoded yet.
+
+        Returns
+        -------
+        int
+            1 for the full size.
+        """
+        # MPO is a JPEG file with more pictures behind the first, as some phones write it.
+        if self.least_scale is None or image.format not in ("JPEG", "MPO"):
+            return 1
+        # Whether EXIF turns the image is known only once it is decoded.
+        scale = max(self.least_scale(image.height, image.width), self.least_scale(image.width, image.height))
+        return next((times for times in _REDUCTIONS if 1 / times >= scale), 1)
+
+
+def _remember_size(pixels: npt.NDArray[np.uint8], size: tuple[int, int], reduction: int) -> npt.NDArray[np.uint8]:
+    """Attach the full size to an image that was decoded smaller.
+
+    Parameters
+    ----------
+    pixels : npt.NDArray[np.uint8]
+        Decoded image, turned as EXIF says.
+    size : tuple[int, int]
+        Height and width in the file, before that.
+    reduction : int
+        How many times smaller it was decoded.
+
+    Returns
+    -------
+    npt.NDArray[np.uint8]
+        A :class:`ReducedImage`, or `pixels` if they have the full size.
+    """
+    if reduction == 1:
+        return pixels
+    height, width = size
+    # Not from EXIF: OpenCV and Pillow do not read the rotation from all the same places.
+    is_turned = pixels.shape[:2] != (math.ceil(height / reduction), math.ceil(width / reduction))
+    reduced = pixels.view(ReducedImage)
+    reduced.full_size = (width, height) if is_turned else size
+    return reduced
 
 
 def _open_image(data: bytes) -> PilImage.Image:
@@ -219,13 +310,15 @@ def _find_opencv() -> tuple[ModuleType | None, str | None]:
         return None, str(exc)
 
 
-def _decode_with_opencv(data: bytes) -> npt.NDArray[np.uint8] | None:
+def _decode_with_opencv(data: bytes, reduction: int = 1) -> npt.NDArray[np.uint8] | None:
     """Decode a JPEG file with OpenCV.
 
     Parameters
     ----------
     data : bytes
         Content of the file.
+    reduction : int
+        How many times smaller to decode it: 1, 2, 4, or 8.
 
     Returns
     -------
@@ -238,10 +331,11 @@ def _decode_with_opencv(data: bytes) -> npt.NDArray[np.uint8] | None:
         return None
     encoded = np.frombuffer(data, dtype=np.uint8)
     try:
-        # Old versions have only BGR.
-        if hasattr(cv2, "IMREAD_COLOR_RGB"):
+        # Reduced images are only in BGR, and so are all of them in old versions.
+        if reduction == 1 and hasattr(cv2, "IMREAD_COLOR_RGB"):
             return cv2.imdecode(encoded, cv2.IMREAD_COLOR_RGB)
-        pixels = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+        flag = cv2.IMREAD_COLOR if reduction == 1 else getattr(cv2, f"IMREAD_REDUCED_COLOR_{reduction}")
+        pixels = cv2.imdecode(encoded, flag)
         return None if pixels is None else cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB)
     except cv2.error:
         return None
@@ -364,13 +458,15 @@ class InputParser:
     prepare: Callable[[], None] = lambda: None
 
 
-def build_parser(input_type: object) -> InputParser:
+def build_parser(input_type: object, *, least_scale: Callable[[int, int], float] | None = None) -> InputParser:
     """Choose how to read inputs of a type.
 
     Parameters
     ----------
     input_type : object
         ``Model.input_type``; may be an alias made with ``type``.
+    least_scale : Callable[[int, int], float] | None
+        For images; see :class:`ImageDecoder`.
 
     Returns
     -------
@@ -381,6 +477,8 @@ def build_parser(input_type: object) -> InputParser:
     if get_origin(resolved) is Annotated:
         for mark in get_args(resolved)[1:]:
             if isinstance(mark, InputDecoder):
+                if isinstance(mark, ImageDecoder) and least_scale is not None:
+                    mark = replace(mark, least_scale=least_scale)
                 return InputParser(
                     mark.decode,
                     is_heavy=True,

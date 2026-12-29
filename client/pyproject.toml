@@ -1,12 +1,22 @@
 [project]
 name = "anybatch-client"
-version = "0.0.2"
+version = "0.0.8"
 description = "Python client for anybatch servers: typed results, sync and async"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "vasilypht" }]
 requires-python = ">=3.12"
+keywords = [
+    "anybatch",
+    "api-client",
+    "inference",
+    "async",
+    "ocr",
+    "object-detection",
+    "embeddings",
+    "reranker",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Framework :: AnyIO",
@@ -25,6 +35,7 @@ dependencies = [
 ]
 
 [project.urls]
+Homepage = "https://vasilypht.github.io/anybatch/"
 Repository = "https://github.com/vasilypht/anybatch"
 Documentation = "https://vasilypht.github.io/anybatch/python-client/"
 Issues = "https://github.com/vasilypht/anybatch/issues"

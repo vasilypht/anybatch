@@ -1,0 +1,157 @@
+# Publishes the images to Docker Hub when a GitHub release is published. Needs the variable
+# DOCKERHUB_USERNAME and the secret DOCKERHUB_TOKEN; without the variable, a release skips it.
+# Started by hand on a tag, it publishes that version again; on a branch, and for a pull request
+# that changes how the image is built, it only builds and tries the images.
+name: Docker
+
+on:
+  release:
+    types: [published]
+  pull_request:
+    paths: [Dockerfile, .dockerignore, .github/workflows/docker.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+
+jobs:
+  # A wrong or expired token shows up here, before a release needs it. Publishes nothing.
+  access:
+    name: Access to Docker Hub
+    # Pull requests from forks get no secrets.
+    if: >-
+      vars.DOCKERHUB_USERNAME != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that the token can publish
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, sys, urllib.error, urllib.parse, urllib.request
+
+          user, token = os.environ["DOCKERHUB_USERNAME"], os.environ["DOCKERHUB_TOKEN"]
+          if not token:
+              sys.exit("::error::The secret DOCKERHUB_TOKEN is not set")
+          query = {"service": "registry.docker.io", "scope": f"repository:{user}/anybatch:pull,push"}
+          request = urllib.request.Request("https://auth.docker.io/token?" + urllib.parse.urlencode(query))
+          request.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode())
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  payload = json.load(response)["token"].split(".")[1]
+          except urllib.error.HTTPError as error:
+              sys.exit(f"::error::Docker Hub refused DOCKERHUB_USERNAME with DOCKERHUB_TOKEN: HTTP {error.code}")
+          # The answer lists what is allowed, which can be less than what was asked for.
+          access = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("access", [])
+          actions = {action for entry in access for action in entry["actions"]}
+          if "push" not in actions:
+              sys.exit(f"::error::DOCKERHUB_TOKEN allows {sorted(actions)}, but publishing needs Read & Write")
+          print("The token can publish")
+          PY
+
+  image:
+    name: ${{ matrix.tag }}
+    if: github.event_name != 'release' || vars.DOCKERHUB_USERNAME != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # ultralytics is under AGPL-3.0, so the images with it have tags of their own.
+        # TensorRT is in none of them: it takes 3.8 GB.
+        include:
+          - {tag: latest, suffix: "", device: cpu, yolo: ""}
+          - {tag: gpu, suffix: -gpu, device: gpu, yolo: ""}
+          - {tag: yolo, suffix: -yolo, device: cpu, yolo: ",yolo"}
+          - {tag: yolo-gpu, suffix: -yolo-gpu, device: gpu, yolo: ",yolo"}
+    env:
+      IMAGE: anybatch:${{ matrix.tag }}
+      DEVICE: ${{ matrix.device }}
+      PRESETS: easyocr,paddleocr,timm,embeddings,rerank,transformers,sklearn,onnx${{ matrix.yolo }}
+      LICENSES: ${{ matrix.yolo && 'Apache-2.0 AND AGPL-3.0-only' || 'Apache-2.0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No cache from other runs: a poisoned one could change what is published.
+      - name: Build
+        run: |
+          docker build --tag "$IMAGE" --build-arg "PRESETS=$PRESETS" --build-arg "DEVICE=$DEVICE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.licenses=$LICENSES" .
+          docker image ls "$IMAGE"
+          df -h /
+
+      # The machine has no GPU: for the GPU images, this only shows that the CUDA builds are inside.
+      - name: Check the packages
+        run: |
+          docker run --rm --interactive --env DEVICE --env PRESETS --entrypoint python "$IMAGE" - <<'PY'
+          import importlib.util, os
+
+          import easyocr, onnxruntime, rapidocr, sentence_transformers, sklearn, timm, torch, transformers
+
+          gpu = os.environ["DEVICE"] == "gpu"
+          assert (torch.version.cuda is not None) == gpu, torch.__version__
+          assert ("CUDAExecutionProvider" in onnxruntime.get_available_providers()) == gpu
+          has_yolo = importlib.util.find_spec("ultralytics") is not None
+          assert has_yolo == ("yolo" in os.environ["PRESETS"].split(","))
+          PY
+
+      - name: Serve a model
+        env:
+          YOLO: ${{ matrix.yolo }}
+        run: |
+          try() { # name of the container, path of the API, options of curl; then what follows `docker run`
+            local name="$1" path="$2" data="$3"
+            shift 3
+            docker run --detach --name "$name" --publish 127.0.0.1:8000:8000 "$@"
+            for _ in $(seq 120); do
+              [ "$(docker inspect --format '{{.State.Health.Status}}' "$name")" = healthy ] && break
+              sleep 2
+            done
+            curl --fail-with-body --silent --show-error "http://127.0.0.1:8000$path" $data || { docker logs "$name"; exit 1; }
+            docker rm --force --volumes "$name"
+          }
+          try example /v1/models "" --volume "$PWD/examples:/examples:ro" "$IMAGE" /examples/two_stages.py
+          if [ -n "$YOLO" ]; then
+            try yolo /v1/detect "--form file=@examples/receipt.png" "$IMAGE" yolo11n.pt
+          fi
+
+      - name: Compare the tag with the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(docker run --rm --entrypoint anybatch "$IMAGE" version)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the version in the image is $version"
+            exit 1
+          fi
+
+      - name: Log in to Docker Hub
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          REPOSITORY: ${{ vars.DOCKERHUB_USERNAME }}/anybatch
+          TAG: ${{ matrix.tag }}
+          SUFFIX: ${{ matrix.suffix }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          push() { docker tag "$IMAGE" "$REPOSITORY:$1" && docker push "$REPOSITORY:$1"; }
+          push "${GITHUB_REF_NAME#v}$SUFFIX"
+          # Publishing an old version again must not move `latest` back.
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$GITHUB_REF_NAME" ]; then
+            push "$TAG"
+          fi

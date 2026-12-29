@@ -24,7 +24,7 @@ from PIL import ImageDraw, ImageFont
 from ultralytics import YOLO
 from ultralytics.utils import ASSETS
 
-from anybatch import BatchConfig, Engine, Model, Params
+from anybatch import BatchConfig, Engine, InvalidInputError, Model, Params
 from anybatch.presets import easyocr as easyocr_preset
 from anybatch.presets import yolo as yolo_preset
 
@@ -46,12 +46,17 @@ def workdir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monkey
 
 
 async def run_together[InputT, ParamsT: Params](
-    model: Model[InputT, ParamsT], inputs: list[bytes], params: list[dict[str, object]], stage: str
+    model: Model[InputT, ParamsT],
+    inputs: list[bytes],
+    params: list[dict[str, object]],
+    stage: str,
+    others: dict[str, BatchConfig] | None = None,
 ) -> list[dict[str, object]]:
-    """Send every input as a request of its own, and check that they shared batches."""
+    """Send every input as a request of its own, and check that they shared batches in a stage."""
     # Without the wait, two requests may get a batch each.
     limits = model.stages()[stage].config
-    async with Engine(model, batch_configs={stage: BatchConfig(limits.max_batch_size, max_wait_ms=200)}) as engine:
+    configs = {**(others or {}), stage: BatchConfig(limits.max_batch_size, max_wait_ms=200)}
+    async with Engine(model, batch_configs=configs) as engine:
         records = [engine.new_request() for _ in inputs]
         results = await asyncio.gather(
             *(engine.infer_many([item], param, request=record)
@@ -196,7 +201,14 @@ def page(lines: list[str], *, size: tuple[int, int] = (640, 400), tilt: float = 
 # As errors, these warnings would turn off the 8-bit numbers of EasyOCR, and the
 # test would pass even if the preset used them.
 @pytest.mark.filterwarnings("ignore:torch.ao.quantization is deprecated", "ignore:torch.quantize_per_tensor")
-async def test_easyocr_matches_readtext(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("half", "tolerance", "limits"),
+    [(False, 1e-3, {}), (True, 0.02, {}), (False, 1e-3, {"detect": BatchConfig(4, max_wait_ms=200)})],
+    ids=["32 bits", "16 bits", "pages in batches"],
+)
+async def test_easyocr_matches_readtext(
+    tmp_path: Path, half: bool, tolerance: float, limits: dict[str, BatchConfig]
+) -> None:
     pages = [
         page(["Invoice 2041", "Total: 1250.00", "Thank you for your order"]),
         page(["One line"]),
@@ -205,12 +217,13 @@ async def test_easyocr_matches_readtext(tmp_path: Path) -> None:
         page(["Faint print on paper", "Total 17"], ink=235),
         page([f"Row {index} of a long page" for index in range(14)], size=(640, 900)),
     ] * 2
-    model = easyocr_preset.create(("en",), device="cpu")
+    model = easyocr_preset.create(("en",), device="cpu", half=half)
     outputs = await run_together(
         model,
         pages,
         [{}] * len(pages),
         "recognize",
+        limits,
     )
     reader = easyocr.Reader(["en"], gpu=False, verbose=False, quantize=False)
     path = tmp_path / "page.png"
@@ -220,7 +233,7 @@ async def test_easyocr_matches_readtext(tmp_path: Path) -> None:
         lines = output["lines"]
         assert isinstance(lines, list)
         assert [line["text"] for line in lines] == [text for _, text, _ in expected]
-        np.testing.assert_allclose([line["score"] for line in lines], [score for *_, score in expected], atol=1e-3)
+        np.testing.assert_allclose([line["score"] for line in lines], [score for *_, score in expected], atol=tolerance)
         for line, (polygon, *_) in zip(lines, expected, strict=True):
             np.testing.assert_allclose(line["polygon"], np.asarray(polygon, dtype=float))
 
@@ -229,3 +242,11 @@ async def test_easyocr_matches_readtext(tmp_path: Path) -> None:
 def test_unavailable_gpu_is_an_error_not_a_slow_cpu() -> None:
     with pytest.raises(ValueError, match="not available"):
         _ = yolo_preset.create("yolo11n.pt", device=f"cuda:{torch.cuda.device_count()}")
+
+
+async def test_easyocr_refuses_an_image_without_a_second_side() -> None:
+    buffer = io.BytesIO()
+    PilImage.new("RGB", (3000, 1)).save(buffer, "PNG")
+    async with Engine(easyocr_preset.create(("en",), device="cpu")) as engine:
+        with pytest.raises(InvalidInputError, match="too narrow"):
+            _ = await engine.infer(buffer.getvalue())

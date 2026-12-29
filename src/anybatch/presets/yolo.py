@@ -6,11 +6,12 @@
              CPU pool      model thread                        CPU pool
 
 Every request has its own thresholds, so a batch cannot share one NMS call.
-Instead, the batched stage drops the boxes below each request's ``conf`` while
-they are still on the GPU, and the rest is done per image in the CPU pool.
+Instead, the batched stage only drops the boxes below each request's ``conf``, and
+the rest is done per image in the CPU pool.
 
-Threads of the CPU pool and the model thread compete for the GIL. So the batch
-leaves the GPU in one copy, and NMS is one call of torchvision per image rather
+They are dropped after the batch has left the GPU. There, how many boxes stay is
+known only when the network is done, and the next batch could not start before
+that. Threads also compete for the GIL, so there is one copy per batch, and NMS is one call of torchvision per image rather
 than ``non_max_suppression`` of ultralytics, which loops in Python over tiny
 tensors. The integration tests compare the results with those of ultralytics.
 
@@ -23,13 +24,15 @@ whoever serves this preset has to follow that license or buy another one.
 """
 
 import ast
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, cast, override
 
 import cv2
 import numpy as np
 import numpy.typing as npt
+import structlog
 import torch
 from PIL import Image as PilImage
 from pydantic import Field
@@ -41,16 +44,32 @@ from ultralytics.nn.autobackend import check_class_names
 from ultralytics.nn.tasks import BaseModel
 from ultralytics.utils import LOGGER, ops
 
-from anybatch.inputs import Image
-from anybatch.model import Model, Params, batched
+from anybatch.inputs import Image, ReducedImage, full_size
+from anybatch.model import Deferred, Model, Params, batched
 from anybatch.presets import PresetError
 from anybatch.presets.classification import ClassifyParams, describe_classes
-from anybatch.presets.devices import resolve_device
+from anybatch.presets.decoding import pick_margin
+from anybatch.presets.devices import (
+    PreparesOnGpu,
+    channels_last,
+    finish_later,
+    new_buffer,
+    resolve_device,
+    upload,
+    upload_batch,
+)
+from anybatch.presets.yolo_graphs import YoloGraphs
+from anybatch.presets.yolo_tensorrt import YoloEngine, check_installed
 
 if TYPE_CHECKING:
     # onnxruntime is not among the packages of this preset.
     from anybatch.presets.onnx_session import OnnxSession
 
+_logger = structlog.get_logger(__name__)
+
+# Height and width of photos for which --cuda-graphs prepares the network, and the
+# same turned: 1:1, 4:3, 3:2, and 16:9.
+_USUAL_PHOTOS = ((1440, 1440), (1080, 1440), (960, 1440), (810, 1440))
 # Both as in ultralytics. Boxes of different classes are moved apart by this
 # many pixels per class, so that one NMS call keeps them from suppressing each
 # other.
@@ -260,7 +279,7 @@ class _OnnxNetwork:
         return self.exported_size
 
 
-class _Yolo[P: DetectParams](Model[Image, P]):
+class _Yolo[P: DetectParams](PreparesOnGpu, Model[Image, P]):
     """What detection and segmentation have in common.
 
     Parameters
@@ -274,10 +293,21 @@ class _Yolo[P: DetectParams](Model[Image, P]):
         width.
     half : bool
         Use 16-bit floats; faster on most GPUs.
+    cuda_graphs : bool
+        Record CUDA graphs; see :mod:`anybatch.presets.yolo_graphs`. Without a
+        GPU it only logs a warning.
+    tensorrt : bool
+        Run the network on TensorRT; see :mod:`anybatch.presets.yolo_tensorrt`.
+        Without a GPU it only logs a warning.
+    decode_margin : float | None
+        Decode large JPEG files at a reduced size that leaves at least this
+        many times more pixels per side than the network takes. ``None`` for the full size.
     onnx : _OnnxNetwork | None
         Network to use instead of the weights. It has a device and a precision
         of its own; the others then refer to the code around it.
     """
+
+    ahead_by_default = True
 
     def __init__(
         self,
@@ -286,11 +316,17 @@ class _Yolo[P: DetectParams](Model[Image, P]):
         device: str = "auto",
         imgsz: int | tuple[int, int] = 640,
         half: bool = False,
+        cuda_graphs: bool = False,
+        tensorrt: bool = False,
+        decode_margin: float | None = None,
         onnx: _OnnxNetwork | None = None,
     ) -> None:
         self._weights: str = weights
         self._device: torch.device = resolve_device(device)
         self._imgsz: int | tuple[int, int] = imgsz
+        self._cuda_graphs: bool = cuda_graphs
+        self._tensorrt: bool = tensorrt
+        self._decode_margin: float | None = decode_margin
         self._dtype: torch.dtype = torch.float16 if half else torch.float32
         self._onnx: _OnnxNetwork | None = onnx
 
@@ -311,10 +347,30 @@ class _Yolo[P: DetectParams](Model[Image, P]):
         self._letterbox = LetterBox(self._imgsz, auto=not is_fixed, stride=stride)
         size = self._onnx.exported_size if self._onnx is not None else (stride, stride)
         blank = np.zeros((3, *size), dtype=np.uint8)
+        self._faster: YoloGraphs | YoloEngine | None = None
         _ = self.forward.direct([_Prepared(blank, conf=0.99)])
+        if not (self._cuda_graphs or self._tensorrt):
+            return
+        if self._device.type != "cuda":
+            option = "tensorrt" if self._tensorrt else "cuda_graphs"
+            _logger.warning(f"{option}_ignored", reason="there is no NVIDIA GPU", device=str(self._device))
+            return
+        assert isinstance(network, BaseModel), "create() takes the options only for .pt files"
+        if self._tensorrt:
+            assert isinstance(self._imgsz, int), "only ONNX files have a height and a width"
+            engine = YoloEngine(network, self._compute, self._device, self._imgsz)
+            engine.prepare(Path(self._weights).stem)
+            self._faster = engine
+            # The first batch of an engine is slower.
+            height, width = self._usual_sizes()[0]
+            _ = self.forward.direct([_Prepared(np.zeros((3, height, width), np.uint8), conf=0.99)])
+        else:
+            graphs = YoloGraphs(network, self._compute, self._device)
+            graphs.record(self._usual_sizes())
+            self._faster = graphs
 
     @batched(max_batch_size=16, max_wait_ms=0, key=_shape)
-    def forward(self, batch: list[_Prepared]) -> list[_Raw]:
+    def forward(self, batch: list[_Prepared]) -> Iterable[_Raw] | Deferred[_Raw]:
         """Run the network on images of one shape.
 
         Parameters
@@ -324,20 +380,91 @@ class _Yolo[P: DetectParams](Model[Image, P]):
 
         Returns
         -------
-        list[_Raw]
+        Iterable[_Raw] | Deferred[_Raw]
             Candidates of each image.
         """
         with torch.inference_mode():
-            pixels = torch.from_numpy(np.stack([item.pixels for item in batch])).to(self._device)
-            predictions, prototypes = _split_predictions(self._network(pixels.to(self._dtype) / 255))
-            rows = self._select(predictions, [item.conf for item in batch]).cpu().numpy()
-            shared = None if prototypes is None else prototypes.float().cpu()
-        ends = np.cumsum(np.bincount(rows[:, 0].astype(np.int64), minlength=len(batch)))
-        candidates = np.split(rows[:, 1:], ends[:-1])
-        return [_Raw(boxes, None if shared is None else shared[index]) for index, boxes in enumerate(candidates)]
+            pixels = new_buffer((len(batch), *batch[0].pixels.shape), torch.uint8, ahead=self._ahead)
+            _ = np.stack([item.pixels for item in batch], out=pixels.numpy())
+            pixels = upload(pixels, self._device, ahead=self._ahead)
+            found = self._faster.run(pixels) if self._faster is not None else None
+            rows, prototypes = found or self._compute(pixels)
 
-    def _select(self, predictions: torch.Tensor, thresholds: list[float]) -> torch.Tensor:
-        """Pick the boxes above the threshold of each image, for all images at once.
+        def finish(rows: torch.Tensor, prototypes: torch.Tensor | None = None) -> Iterable[_Raw]:
+            for index, (item, boxes) in enumerate(zip(batch, rows.numpy(), strict=True)):
+                found = boxes[boxes[:, 4] > np.float32(item.conf)]
+                yield _Raw(found, None if prototypes is None else prototypes[index])
+
+        return finish_later((rows,) if prototypes is None else (rows, prototypes), finish, ahead=self._ahead)
+
+    def least_image_scale(self, height: int, width: int) -> float:
+        """Tell to what scale an image is shrunk; see :class:`anybatch.model.ShrinksImages`.
+
+        Parameters
+        ----------
+        height : int
+            Height of the image.
+        width : int
+            Its width.
+
+        Returns
+        -------
+        float
+            The scale; 1 without ``decode_margin``.
+        """
+        return 1.0 if self._decode_margin is None else self._decode_margin * self._letterbox_scale(height, width)
+
+    def _letterbox_scale(self, height: int, width: int) -> float:
+        """Compute the scale that ``LetterBox`` applies to an image.
+
+        Parameters
+        ----------
+        height : int
+            Height of the image.
+        width : int
+            Its width.
+
+        Returns
+        -------
+        float
+            The scale.
+        """
+        target = (self._imgsz, self._imgsz) if isinstance(self._imgsz, int) else self._imgsz
+        return min(target[0] / height, target[1] / width)
+
+    def _usual_sizes(self) -> list[tuple[int, int]]:
+        """Find what photos of the usual proportions become for the network.
+
+        Returns
+        -------
+        list[tuple[int, int]]
+            Heights and widths after resizing; may repeat.
+        """
+        photos = [np.zeros((*size, 3), np.uint8) for usual in _USUAL_PHOTOS for size in (usual, usual[::-1])]
+        return [_size(self._prepare(photo, conf=0.99).pixels[0]) for photo in photos]
+
+    def _compute(self, pixels: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Run the network and arrange its output.
+
+        Parameters
+        ----------
+        pixels : torch.Tensor
+            ``(images, 3, height, width)`` of type ``uint8``, on the device.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor | None]
+            All boxes, as from :meth:`_arrange`, and mask prototypes of the
+            batch, both as 32-bit floats.
+        """
+        batch = pixels.to(self._dtype) / 255
+        if self._onnx is None:
+            batch = channels_last(batch)
+        predictions, prototypes = _split_predictions(self._network(batch))
+        return self._arrange(predictions), None if prototypes is None else prototypes.float()
+
+    def _arrange(self, predictions: torch.Tensor) -> torch.Tensor:
+        """Give the output of any network the columns of :attr:`_Raw.candidates`.
 
         Parameters
         ----------
@@ -345,31 +472,28 @@ class _Yolo[P: DetectParams](Model[Image, P]):
             Output of the network: ``(images, 4 + classes + masks, n)`` with
             centers and sizes, or ``(images, n, 6 + masks)`` for models without
             NMS.
-        thresholds : list[float]
-            Lowest score of each image.
 
         Returns
         -------
         torch.Tensor
-            One row per box: index of the image, then the columns of
-            :attr:`_Raw.candidates`. Rows of one image stay together.
+            All boxes of each image, ``(images, n, 6 + masks)``.
         """
-        lowest = torch.tensor(thresholds, device=predictions.device)[:, None]
         if self._end2end:
-            image, box = (predictions[..., 4] > lowest).nonzero(as_tuple=True)
-            return torch.cat((image[:, None].float(), predictions[image, box].float()), 1)
+            return predictions.float()
         masks = 4 + len(self._names)
         scores, labels = predictions[:, 4:masks].max(1)
-        image, box = (scores > lowest).nonzero(as_tuple=True)
-        found = predictions.transpose(1, 2)[image, box].float()
+        found = predictions.transpose(1, 2)
+        # Not xywh2xyxy() of ultralytics: it writes into a tensor in two steps, which
+        # an exported network would do too.
+        centers, half = found[..., :2].float(), found[..., 2:4].float() / 2
         columns = (
-            image[:, None].float(),
-            ops.xywh2xyxy(found[:, :4]),
-            scores[image, box, None].float(),
-            labels[image, box, None].float(),
-            found[:, masks:],
+            centers - half,
+            centers + half,
+            scores[..., None].float(),
+            labels[..., None].float(),
+            found[..., masks:].float(),
         )
-        return torch.cat(columns, 1)
+        return torch.cat(columns, -1)
 
     def _prepare(self, image: Image, conf: float) -> _Prepared:
         """Resize and pad an image.
@@ -386,6 +510,13 @@ class _Yolo[P: DetectParams](Model[Image, P]):
         _Prepared
             Input of :meth:`forward`.
         """
+        if isinstance(image, ReducedImage):
+            # Resized here to the size computed from the full image. Computed from
+            # the reduced one, it could be a pixel off, and the boxes with it.
+            height, width = image.full_size
+            scale = self._letterbox_scale(height, width)
+            size = (max(round(width * scale), 1), max(round(height * scale), 1))
+            image = cast(Image, cv2.resize(image, size, interpolation=cv2.INTER_LINEAR))
         padded = cast(Image, self._letterbox(image=image))
         return _Prepared(np.ascontiguousarray(padded.transpose(2, 0, 1)), conf)
 
@@ -462,7 +593,7 @@ class YoloDetector(_Yolo[DetectParams]):
         """
         prepared = await self.offload(self._prepare, item, params.conf)
         raw = await self.forward(prepared)
-        return await self.offload(self._finish, raw, params, _size(prepared.pixels[0]), _size(item))
+        return await self.offload(self._finish, raw, params, _size(prepared.pixels[0]), full_size(item))
 
     def _finish(
         self, raw: _Raw, params: DetectParams, padded: tuple[int, int], original: tuple[int, int]
@@ -513,7 +644,7 @@ class YoloSegmenter(_Yolo[SegmentParams]):
         """
         prepared = await self.offload(self._prepare, item, params.conf)
         raw = await self.forward(prepared)
-        return await self.offload(self._finish, raw, params, _size(prepared.pixels[0]), _size(item))
+        return await self.offload(self._finish, raw, params, _size(prepared.pixels[0]), full_size(item))
 
     def _finish(
         self, raw: _Raw, params: SegmentParams, padded: tuple[int, int], original: tuple[int, int]
@@ -557,7 +688,7 @@ class YoloSegmenter(_Yolo[SegmentParams]):
         return {"width": original[1], "height": original[0], "detections": detections}
 
 
-class YoloClassifier(Model[Image, ClassifyParams]):
+class YoloClassifier(PreparesOnGpu, Model[Image, ClassifyParams]):
     """Image classification.
 
     Parameters
@@ -570,11 +701,15 @@ class YoloClassifier(Model[Image, ClassifyParams]):
         Side of the square given to the network.
     half : bool
         Use 16-bit floats.
+    decode_margin : float | None
+        Decode large JPEG files at a reduced size that leaves at least this
+        many times more pixels per side than the network takes. ``None`` for the full size.
     onnx : _OnnxNetwork | None
         Network to use instead of the weights.
     """
 
     task = "classify"
+    ahead_by_default = True
 
     def __init__(
         self,
@@ -583,12 +718,14 @@ class YoloClassifier(Model[Image, ClassifyParams]):
         device: str = "auto",
         imgsz: int = 224,
         half: bool = False,
+        decode_margin: float | None = None,
         onnx: _OnnxNetwork | None = None,
     ) -> None:
         self._onnx: _OnnxNetwork | None = onnx
         self._weights: str = weights
         self._device: torch.device = resolve_device(device)
         self._imgsz: int = imgsz
+        self._decode_margin: float | None = decode_margin
         self._dtype: torch.dtype = torch.float16 if half else torch.float32
 
     @override
@@ -609,8 +746,27 @@ class YoloClassifier(Model[Image, ClassifyParams]):
         )
         _ = self.forward.direct([torch.zeros(3, self._imgsz, self._imgsz)])
 
+    def least_image_scale(self, height: int, width: int) -> float:
+        """Tell to what scale an image is shrunk; see :class:`anybatch.model.ShrinksImages`.
+
+        Parameters
+        ----------
+        height : int
+            Height of the image.
+        width : int
+            Its width.
+
+        Returns
+        -------
+        float
+            The scale; 1 without ``decode_margin``.
+        """
+        return 1.0 if self._decode_margin is None else self._decode_margin * self._imgsz / min(height, width)
+
     @batched(max_batch_size=32, max_wait_ms=0)
-    def forward(self, images: list[torch.Tensor]) -> list[npt.NDArray[np.float32]]:
+    def forward(
+        self, images: list[torch.Tensor]
+    ) -> Iterable[npt.NDArray[np.float32]] | Deferred[npt.NDArray[np.float32]]:
         """Classify a batch.
 
         Parameters
@@ -620,13 +776,14 @@ class YoloClassifier(Model[Image, ClassifyParams]):
 
         Returns
         -------
-        list[npt.NDArray[np.float32]]
+        Iterable[npt.NDArray[np.float32]] | Deferred[npt.NDArray[np.float32]]
             Probability of every class for each image.
         """
         with torch.inference_mode():
-            output = self._network(torch.stack(images).to(self._device, self._dtype))
+            pixels = upload_batch(images, self._dtype, self._device, ahead=self._ahead)
+            output = self._network(pixels if self._onnx is not None else channels_last(pixels))
             probabilities = cast(torch.Tensor, output[0] if isinstance(output, tuple | list) else output)
-            return list(probabilities.float().cpu().numpy())
+            return finish_later((probabilities.float(),), torch.Tensor.numpy, ahead=self._ahead)
 
     @override
     async def run(self, item: Image, params: ClassifyParams) -> dict[str, object]:
@@ -649,7 +806,15 @@ class YoloClassifier(Model[Image, ClassifyParams]):
 
 
 def create(
-    weights: str, *, device: str = "auto", imgsz: int | None = None, half: bool = False
+    weights: str,
+    *,
+    device: str = "auto",
+    imgsz: int | None = None,
+    half: bool = False,
+    cuda_graphs: bool = False,
+    tensorrt: bool = False,
+    fast_decode: bool = False,
+    decode_margin: float | None = None,
 ) -> YoloDetector | YoloSegmenter | YoloClassifier:
     """Create the model that fits the weights.
 
@@ -665,6 +830,16 @@ def create(
         classification.
     half : bool
         Use 16-bit floats.
+    cuda_graphs : bool
+        Record CUDA graphs; only for detection and segmentation.
+    tensorrt : bool
+        Run the network on TensorRT; only for detection and segmentation, and
+        instead of CUDA graphs.
+    fast_decode : bool
+        Decode large JPEG files at a reduced size. Results change slightly.
+    decode_margin : float | None
+        With `fast_decode`, how many times more pixels per side to leave than
+        the network takes. By default 2.
 
     Returns
     -------
@@ -674,20 +849,46 @@ def create(
     Raises
     ------
     PresetError
-        If the weights are for another task.
+        If the weights are for another task, `cuda_graphs` or `tensorrt` is given
+        for a classifier, both are given, or TensorRT is not installed,
+        or `decode_margin` does not fit.
     """
+    margin = pick_margin(fast_decode, decode_margin)
     if weights.endswith(".onnx"):
         raise PresetError(f"Serve ONNX files without naming the preset: anybatch serve {weights}")
+    if tensorrt and cuda_graphs:
+        raise PresetError("--tensorrt runs the network without PyTorch, so leave out --cuda-graphs.")
+    if tensorrt and resolve_device(device).type == "cuda":
+        check_installed()
     _redirect_logs()
     # Reads the file a second time in load(), but the task decides the class,
     # and with it the endpoint, before the engine starts.
     task = YOLO(weights).task
     if task == "detect":
-        return YoloDetector(weights, device=device, imgsz=imgsz or 640, half=half)
+        return YoloDetector(
+            weights,
+            device=device,
+            imgsz=imgsz or 640,
+            half=half,
+            cuda_graphs=cuda_graphs,
+            tensorrt=tensorrt,
+            decode_margin=margin,
+        )
     if task == "segment":
-        return YoloSegmenter(weights, device=device, imgsz=imgsz or 640, half=half)
+        return YoloSegmenter(
+            weights,
+            device=device,
+            imgsz=imgsz or 640,
+            half=half,
+            cuda_graphs=cuda_graphs,
+            tensorrt=tensorrt,
+            decode_margin=margin,
+        )
     if task == "classify":
-        return YoloClassifier(weights, device=device, imgsz=imgsz or 224, half=half)
+        if cuda_graphs or tensorrt:
+            option = "--tensorrt" if tensorrt else "--cuda-graphs"
+            raise PresetError(f"{option} is only for detection and segmentation; leave it out for a classifier.")
+        return YoloClassifier(weights, device=device, imgsz=imgsz or 224, half=half, decode_margin=margin)
     raise PresetError(f"{weights} is a {task} model; the yolo preset supports detect, segment, and classify.")
 
 
@@ -762,7 +963,7 @@ def _load_network(weights: str, device: torch.device, dtype: torch.dtype) -> Bas
     # ultralytics types the attribute for every way to create a YOLO; from a
     # .pt file it is always a BaseModel.
     network = cast(BaseModel, YOLO(weights).model)
-    return network.fuse(verbose=False).eval().to(device, dtype)
+    return network.fuse(verbose=False).eval().to(device, dtype).to(memory_format=torch.channels_last)
 
 
 def _size(pixels: npt.NDArray[np.uint8]) -> tuple[int, int]:

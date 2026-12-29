@@ -61,7 +61,7 @@ def print_banner(console: Console, facts: Mapping[str, str] | None = None) -> No
     console.print()
 
 
-def print_server_banner(config: ServerConfig, model_name: str, task: str) -> None:
+def print_server_banner(config: ServerConfig, model_name: str, task: str, *, prepares_ahead: bool) -> None:
     """Print the banner of a server to stderr, which has no logs.
 
     Parameters
@@ -72,12 +72,15 @@ def print_server_banner(config: ServerConfig, model_name: str, task: str) -> Non
         Name of the model in the API.
     task : str
         Task of the model, which names the endpoint.
+    prepares_ahead : bool
+        Whether a batch is prepared while the GPU computes another one.
     """
     facts = {"model": f"{model_name} · {task}"}
     if config.api_server_count > 1:
         facts["engine"] = f"own process, {config.api_server_count} API servers"
     elif config.engine is EngineMode.PROCESS:
         facts["engine"] = "own process"
+    facts["prepare ahead"] = "on" if prepares_ahead else "off"
     # Port 0 means any free one, which is known only later, from the log.
     if config.port:
         # The address for all interfaces cannot be opened in a browser.

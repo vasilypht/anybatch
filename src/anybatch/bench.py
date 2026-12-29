@@ -17,6 +17,7 @@ CPU per request than the server does, so the benchmark would measure them.
 
 import asyncio
 import json
+import math
 import re
 import time
 import uuid
@@ -76,11 +77,13 @@ class LevelResult:
     concurrency : int
         Number of clients.
     requests : int
-        Successful requests.
+        Requests answered successfully within the measurement.
     errors : Mapping[int, int]
         Failed requests by HTTP status.
     requests_per_second : float
-        Successful requests per second.
+        Successful requests per second. A request that was only partly within
+        the measurement counts in part, so this is not exactly `requests`
+        divided by the duration.
     p50_ms : float
         Median latency.
     p95_ms : float
@@ -289,9 +292,11 @@ async def run_level(
         Number of clients.
     seconds : float
         Duration of the measurement. Requests that started in time are waited
-        for, but do not count when they finish late.
+        for; when they finish late, they count in part for the throughput and
+        not at all for the latency.
     warmup_seconds : float
-        Load before the measurement, so that it starts with full queues.
+        Shortest load before the measurement. It lasts until every client has
+        got an answer, so that slow models are measured with full queues too.
     api_key : str | None
         Key of the server.
 
@@ -306,9 +311,11 @@ async def run_level(
         If the server goes away or no request succeeds.
     """
     clock = time.perf_counter
-    begins = clock() + warmup_seconds
-    ends = begins + seconds
-    latencies: list[float] = []
+    # Known only after the warm-up; until then the clients keep sending.
+    begins = ends = math.inf
+    waiting = concurrency
+    is_warm = asyncio.Event()
+    succeeded: list[tuple[float, float]] = []
     errors: dict[int, int] = {}
     sample_error = b""
 
@@ -320,37 +327,45 @@ async def run_level(
         index : int
             Number of the client, which picks its first payload.
         """
-        nonlocal sample_error
+        nonlocal sample_error, waiting
+        is_first = True
         connection = _Connection(url, api_key)
         try:
             while (started := clock()) < ends:
                 status, body = await connection.send("POST", path, payloads[index % len(payloads)])
                 finished = clock()
                 index += 1
-                if status != 200:
+                if is_first:
+                    is_first = False
+                    waiting -= 1
+                    if not waiting:
+                        is_warm.set()
+                if status == 200:
+                    succeeded.append((started, finished))
+                else:
+                    if begins <= finished <= ends:
+                        errors[status] = errors.get(status, 0) + 1
                     sample_error = body
                     # An overloaded server answers 429 at once; without a pause
                     # the clients would only measure how fast it says no.
                     await asyncio.sleep(0.05)
-                if begins <= finished <= ends:
-                    if status == 200:
-                        latencies.append(finished - started)
-                    else:
-                        errors[status] = errors.get(status, 0) + 1
         finally:
             connection.close()
 
     async def observe() -> tuple[dict[tuple[str, str], float], dict[tuple[str, str], float], float]:
-        """Read the server's metrics at both ends of the measurement.
+        """Wait for the end of the warm-up and read the server's metrics at both ends of the measurement.
 
         Returns
         -------
         tuple[dict[tuple[str, str], float], dict[tuple[str, str], float], float]
             Metrics before and after, and the seconds between.
         """
+        nonlocal begins, ends
         connection = _Connection(url, api_key)
         try:
-            await asyncio.sleep(begins - clock())
+            _ = await asyncio.gather(is_warm.wait(), asyncio.sleep(warmup_seconds))
+            begins = clock()
+            ends = begins + seconds
             before, first = await _read_metrics(connection), clock()
             # The server drops connections that are idle for a few seconds.
             connection.close()
@@ -368,22 +383,101 @@ async def run_level(
         for task in (observing, *clients):
             _ = task.cancel()
         _ = await asyncio.gather(observing, *clients, return_exceptions=True)
+    latencies = sorted(finished - started for started, finished in succeeded if begins <= finished <= ends)
     if not latencies:
         hint = sample_error[:300].decode(errors="replace") or f"none finished within {seconds:g} s"
         raise BenchError(f"No request succeeded with {concurrency} clients: {hint}")
     before, after, elapsed = observing.result()
-    latencies.sort()
     return LevelResult(
         concurrency=concurrency,
         requests=len(latencies),
         errors=errors,
-        requests_per_second=len(latencies) / seconds,
+        requests_per_second=_throughput(succeeded, begins, ends),
         p50_ms=percentile(latencies, 50) * 1000,
         p95_ms=percentile(latencies, 95) * 1000,
         p99_ms=percentile(latencies, 99) * 1000,
         stages=_stage_loads(before, after, elapsed),
         server_cpu_cores=_cpu_cores(before, after, elapsed),
     )
+
+
+async def fetch_answers(
+    url: str, path: str, payloads: Sequence[Payload], *, concurrency: int, api_key: str | None = None
+) -> list[object | None]:
+    """Send every request once and keep what the model says.
+
+    Parameters
+    ----------
+    url : str
+        Address of the server.
+    path : str
+        Path of the endpoint.
+    payloads : Sequence[Payload]
+        The requests.
+    concurrency : int
+        How many to send at a time, so that they share batches as under load.
+    api_key : str | None
+        Key of the server.
+
+    Returns
+    -------
+    list[object | None]
+        The outputs in the order of `payloads`, without usage and timings;
+        ``None`` for a request that was refused.
+    """
+    answers: list[object | None] = [None] * len(payloads)
+    waiting = iter(enumerate(payloads))
+
+    async def client() -> None:
+        """Send requests until none is left."""
+        connection = _Connection(url, api_key)
+        try:
+            for index, payload in waiting:
+                status, body = await connection.send("POST", path, payload)
+                if status == 200:
+                    content = json.loads(body)
+                    # /v1/rerank answers with `results`.
+                    answers[index] = content["data"] if "data" in content else content["results"]
+        finally:
+            connection.close()
+
+    _ = await asyncio.gather(*(client() for _ in range(min(concurrency, len(payloads)))))
+    return answers
+
+
+def _throughput(requests: Sequence[tuple[float, float]], begins: float, ends: float) -> float:
+    """Compute the requests per second of a period, counting each by its share within the period.
+
+    Counting whole requests by their end would be off by up to a batch at each
+    end of the period, which is a lot when a batch takes seconds.
+
+    Parameters
+    ----------
+    requests : Sequence[tuple[float, float]]
+        Start and end of each request, in seconds.
+    begins : float
+        Start of the period.
+    ends : float
+        End of the period.
+
+    Returns
+    -------
+    float
+        Requests per second.
+
+    Examples
+    --------
+    One client whose requests take 4 seconds, measured for 6:
+
+    >>> _throughput([(0.0, 4.0), (4.0, 8.0), (8.0, 12.0)], 4.0, 10.0)
+    0.25
+    """
+    shares = (
+        (min(finished, ends) - max(started, begins)) / (finished - started)
+        for started, finished in requests
+        if finished > begins and started < ends
+    )
+    return sum(shares) / (ends - begins)
 
 
 def percentile(ordered: Sequence[float], percent: float) -> float:

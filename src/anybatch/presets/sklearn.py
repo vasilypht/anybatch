@@ -76,8 +76,9 @@ class _WithProbabilities(Protocol):
 def _blaming_single_row(rows: list[list[Value]]) -> Generator[None, None, None]:
     """Report a value the model cannot read as the client's mistake.
 
-    Models raise ``ValueError`` for a word in a numeric column. In a batch it
-    passes through, and the batcher then runs the rows separately.
+    Models raise ``ValueError`` for a word in a numeric column, ``TypeError``
+    for a number in a column of words, and ``OverflowError`` for a huge integer.
+    In a batch it passes through, and the batcher then runs the rows separately.
 
     Parameters
     ----------
@@ -92,11 +93,11 @@ def _blaming_single_row(rows: list[list[Value]]) -> Generator[None, None, None]:
     Raises
     ------
     InvalidInputError
-        Instead of a ``ValueError`` caused by a single row.
+        Instead of such an error caused by a single row.
     """
     try:
         yield
-    except ValueError as exc:
+    except (ValueError, TypeError, OverflowError) as exc:
         if len(rows) > 1:
             raise
         raise InvalidInputError("The model cannot read this row; check the types of its values.") from exc
@@ -166,6 +167,9 @@ class _Table:
         """
         if self._names is not None:
             frame = pd.DataFrame(rows, columns=self._names)
+            # Most rows are complete, and this takes longer than the frame itself.
+            if not any(None in row for row in rows):
+                return frame
             # A column of nothing but None would otherwise keep it as an object.
             return frame.where(frame.notna(), np.nan)
         is_numeric = all(isinstance(value, int | float | None) for row in rows for value in row)
@@ -211,8 +215,8 @@ class SklearnClassifier(Model[Row, ClassifyParams]):
             Probabilities of every class, or only the number of the best class
             for a model without probabilities, such as ``LinearSVC``.
         """
-        table = self._table.build(rows)
         with _blaming_single_row(rows):
+            table = self._table.build(rows)
             if self._has_scores:
                 return list(np.asarray(cast(_WithProbabilities, self._estimator).predict_proba(table)))
             # CatBoost returns a column instead of a flat array.

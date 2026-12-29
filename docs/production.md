@@ -17,6 +17,8 @@ anybatch serve my_model.py:Ocr --host 0.0.0.0 --port 8000 --api-keys-file client
 >   everyone who can reach the server.
 > - Serve only model files you trust. A model file is code.
 
+A [file for Docker Compose](docker.md#for-production) does all of this at once.
+
 ## Options
 
 | Option | Default | |
@@ -31,6 +33,7 @@ anybatch serve my_model.py:Ocr --host 0.0.0.0 --port 8000 --api-keys-file client
 | `--api-keys-file` | none | A key for each client |
 | `--max-batch-size` | from the model | `N` for all stages, or `STAGE=N` for one; repeatable |
 | `--max-wait-ms` | from the model | The same for the wait of an idle model |
+| `--prepare-ahead`, `--no-prepare-ahead` | on for `yolo` and `timm` | Prepare the next batch [while the GPU computes the current one](batching.md#preparing-batches-ahead) |
 | `--max-pending` | 256 | Unfinished inputs before the server answers 429 |
 | `--timeout` | 60 | Seconds before the server answers 504, waiting included |
 | `--max-decoded` | 64, or two full batches if that is more | Decoded images in memory; the others wait compressed |
@@ -143,12 +146,13 @@ Elasticsearch, and `jq` can read:
 | `unknown_environment_variables` | Variables that look like settings but are none, such as typos |
 | `preset_chosen` | The model was given as a file or a folder; has the preset that was chosen and the reason |
 | `model_options_ignored` | `ab.serve` got a ready model, so its options from variables and YAML have no effect |
-| `model_loaded` | The server is about to accept requests; has the stages, their batch limits, and the loading time |
+| `model_loaded` | The server is about to accept requests; has the stages, their batch limits, whether batches are prepared ahead, and the loading time |
 | `server_started` | With `--engine process`: all API servers accept connections; has the address |
 | `request_finished` | A finished request. Failed and slow ones are always logged, others are sampled |
 | `request_failed` | The model failed (500); `exception` has the stack |
 | `job_finished` | A background job reached its end; has its status and the number of failed inputs |
 | `job_input_failed` | The model failed on an input of a job |
+| `job_store_unreachable`, `job_store_failed` | The storage for background jobs did not answer or failed; the server tries again by itself |
 | `batch_split` | A batch failed and is retried in halves to find the input at fault |
 | `batch_finished` | Every batch, only at the level `debug` |
 | `drain_timeout` | Requests were still unfinished when the time to stop ran out |
@@ -178,7 +182,7 @@ logs of your own model are up to you.
 | `anybatch:requests_running` | gauge | Requests that have reached the model |
 | `anybatch:jobs_unfinished` | gauge | Background jobs that are queued or in progress; with Redis, those of all servers |
 | `anybatch:queue_seconds` | histogram, by `stage` | Wait of an item for its batch |
-| `anybatch:infer_seconds` | histogram, by `stage` | Run time of a batch |
+| `anybatch:infer_seconds` | histogram, by `stage` | Run time of a batch, without the time when the previous one was still running |
 | `anybatch:batch_size` | histogram, by `stage` | Items in a batch |
 
 On Linux there are also the `process_*` metrics for CPU time and memory. With `--engine process` they
@@ -197,6 +201,38 @@ sum by (instance) (rate(anybatch:infer_seconds_sum[5m]))
 # requests rejected because the queue is full
 sum(rate(anybatch:requests_total{status="429"}[5m]))
 ```
+
+### Dashboard for Grafana
+
+![The dashboard: requests per second, response time, batch size, and load of a server](images/grafana.png)
+
+To see it with a server of its own, start
+[examples/monitoring](https://github.com/vasilypht/anybatch/tree/main/examples/monitoring): a model for
+embeddings, Prometheus, and Grafana in one [Compose](docker.md#docker-compose) file.
+
+```bash
+git clone https://github.com/vasilypht/anybatch && cd anybatch/examples/monitoring
+docker compose up --detach --wait
+```
+
+Open <http://localhost:3000> and send some requests. If you have anybatch installed, its load generator can do that:
+
+```bash
+anybatch bench --input "How do I return an order?" --concurrency 1,8,32
+```
+
+- **Your own model:** change `image` and `command` in `compose.yaml`. For more servers, add services there and their
+  addresses to `prometheus.yml`; the dashboard can show all of them or some.
+- **With a Grafana you already have,** import
+  [anybatch.json](https://github.com/vasilypht/anybatch/blob/main/examples/monitoring/grafana/anybatch.json) under
+  **Dashboards > New > Import**, and let your Prometheus read `/metrics` of the servers.
+- **How to read it:** when `Model busy` is near 100%, the model is the limit. When requests wait although the model is
+  idle, look at the CPU: decoding or postprocessing takes the time.
+  [Batching and tuning](batching.md#tuning) says what to change.
+
+> [!WARNING]
+> The example is for your own machine: Grafana lets everybody look, and its administrator is `admin` with the password
+> `admin`. The ports are open only locally. Change this before others can reach it.
 
 ## Tracing
 
@@ -246,6 +282,14 @@ export OTEL_TRACES_SAMPLER=parentbased_traceidratio OTEL_TRACES_SAMPLER_ARG=0.01
 - For a [background job](background-jobs.md), only the request that submits it is traced, not the
   work on its inputs.
 - Spans have no inputs, results, or keys, and only the type of an exception.
+
+## Telemetry of ONNX Runtime
+
+ONNX Runtime 1.32 [sends telemetry](https://github.com/microsoft/onnxruntime/blob/main/docs/Privacy.md) to
+Microsoft by default. anybatch turns it off: it sets `ORT_DISABLE_TELEMETRY=1` when it is imported, unless
+the variable is already set. `ORT_DISABLE_TELEMETRY=0` turns the telemetry on again.
+
+In a script of your own, import `anybatch` before `onnxruntime`, which reads the variable only once.
 
 ## Starting and stopping
 

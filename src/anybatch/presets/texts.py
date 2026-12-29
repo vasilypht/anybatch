@@ -3,16 +3,18 @@
 from collections.abc import Collection, Mapping, Sequence
 from typing import cast
 
-import numpy as np
 import torch
 from tokenizers import Encoding, Tokenizer
 from transformers import PreTrainedTokenizerBase
 
 from anybatch.errors import InvalidInputError
+from anybatch.presets.devices import new_buffer, upload
 
 # Tokenizing a text up to this many characters takes less time than a trip to
 # another thread.
 SHORT_CHARACTERS = 500
+# From this many tokens on, groups are a quarter as wide; see length_group().
+_LONG = 128
 # What tokenizers return for most models, and where to read it from an encoding.
 _FIELDS = {"input_ids": "ids", "token_type_ids": "type_ids", "attention_mask": "attention_mask"}
 
@@ -25,6 +27,10 @@ def length_group(count: int, shortest: int = 1) -> int:
     gave 3 times more embeddings per second, although batches got half as
     large.
 
+    From 128 tokens on, every power of two is cut into four groups. On a GPU
+    a text of that length costs about as much in a batch of 4 as in one of 32,
+    so padding costs more than small batches do.
+
     Parameters
     ----------
     count : int
@@ -35,7 +41,7 @@ def length_group(count: int, shortest: int = 1) -> int:
     Returns
     -------
     int
-        The power of two that the length reaches.
+        Number of the group; longer texts have larger ones.
 
     Examples
     --------
@@ -43,8 +49,13 @@ def length_group(count: int, shortest: int = 1) -> int:
     (True, False)
     >>> length_group(3, 32) == length_group(31, 32), length_group(31, 32) == length_group(32, 32)
     (True, False)
+    >>> length_group(128) == length_group(159), length_group(159) == length_group(160)
+    (True, False)
     """
-    return max(count, shortest - 1).bit_length()
+    count = max(count, shortest - 1)
+    bits = count.bit_length()
+    quarter = (count >> (bits - 3)) % 4 if count >= _LONG else 0
+    return 4 * bits + quarter
 
 
 def copy_backend(tokenizer: PreTrainedTokenizerBase, names: Collection[str]) -> Tokenizer | None:
@@ -116,7 +127,12 @@ def samples(tokenizer: PreTrainedTokenizerBase) -> list[str]:
 
 
 def pad(
-    tokenizer: PreTrainedTokenizerBase, texts: Sequence[Mapping[str, list[int]]], device: torch.device
+    tokenizer: PreTrainedTokenizerBase,
+    texts: Sequence[Mapping[str, list[int]]],
+    device: torch.device,
+    *,
+    ahead: bool = False,
+    width: int | None = None,
 ) -> dict[str, torch.Tensor]:
     """Join tokenized texts into a batch.
 
@@ -131,6 +147,11 @@ def pad(
         Fields of each text, such as ``input_ids``; at least one text.
     device : torch.device
         Where to put the batch.
+    ahead : bool
+        Do not wait for the work queued on the device.
+    width : int | None
+        Pad to this many tokens, at least as many as the longest text has.
+        ``None`` pads to the longest text.
 
     Returns
     -------
@@ -144,17 +165,22 @@ def pad(
     }
     names = list(texts[0])
     if fillers["input_ids"] is None or not set(names) <= fillers.keys():
-        padded = tokenizer.pad([dict(text) for text in texts], return_tensors="pt")
+        padded = tokenizer.pad(
+            [dict(text) for text in texts],
+            padding=True if width is None else "max_length",
+            max_length=width,
+            return_tensors="pt",
+        )
         return {name: cast(torch.Tensor, value).to(device) for name, value in padded.items()}
-    width = max(len(text["input_ids"]) for text in texts)
+    width = width or max(len(text["input_ids"]) for text in texts)
     is_left = tokenizer.padding_side == "left"
-    batch = np.empty((len(names), len(texts), width), dtype=np.int64)
-    for field, name in zip(batch, names, strict=True):
+    batch = new_buffer((len(names), len(texts), width), torch.int64, ahead=ahead)
+    for field, name in zip(batch.numpy(), names, strict=True):
         field.fill(cast(int, fillers[name]))
         for row, text in zip(field, texts, strict=True):
             values = text[name]
             row[width - len(values) if is_left else 0 : width if is_left else len(values)] = values
-    return dict(zip(names, torch.from_numpy(batch).to(device).unbind(), strict=True))
+    return dict(zip(names, upload(batch, device, ahead=ahead).unbind(), strict=True))
 
 
 def check_length(count: int, limit: int | None) -> None:

@@ -10,6 +10,8 @@
   <a href="https://github.com/vasilypht/anybatch/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1f4ed8" alt="Apache-2.0 license"></a>
   <img src="https://img.shields.io/badge/typing-Pyright-1f4ed8" alt="Typed, checked with Pyright">
   <img src="https://img.shields.io/badge/status-early%20development-eb6834" alt="Status: early development">
+  <a href="https://pypistats.org/packages/anybatch"><img src="https://img.shields.io/pypi/dm/anybatch?label=PyPI%20downloads&color=1f4ed8" alt="Downloads from PyPI per month"></a>
+  <a href="https://hub.docker.com/r/vasilypht/anybatch"><img src="https://img.shields.io/docker/pulls/vasilypht/anybatch?label=Docker%20pulls&color=1f4ed8" alt="Pulls from Docker Hub"></a>
 </p>
 
 <p align="center">
@@ -32,6 +34,12 @@ the package:
 ```bash
 pip install "anybatch[paddleocr]"
 anybatch serve paddleocr
+```
+
+Or without installing it, in [Docker](https://vasilypht.github.io/anybatch/docker/):
+
+```bash
+docker run -p 127.0.0.1:8000:8000 vasilypht/anybatch paddleocr
 ```
 
 In another terminal, send it a [receipt](https://github.com/vasilypht/anybatch/blob/main/examples/receipt.png):
@@ -76,7 +84,9 @@ Or open <http://localhost:8000/playground> and drop the image there. Every model
 | `onnx` | `anybatch serve model.onnx` | Whatever the model returns; an exported YOLO answers like its `.pt` file |
 
 Install the extra of the model you need. [Presets](https://vasilypht.github.io/anybatch/presets/) has the options, parameters, and
-responses. A model of your own is [a Python class](https://vasilypht.github.io/anybatch/writing-models/) with a method that takes a list.
+responses. Step by step: [YOLO on photos and videos](https://vasilypht.github.io/anybatch/serve-yolo/),
+[PaddleOCR on PDF files](https://vasilypht.github.io/anybatch/serve-paddleocr/), and
+[search with embeddings and a reranker](https://vasilypht.github.io/anybatch/semantic-search/). A model of your own is [a Python class](https://vasilypht.github.io/anybatch/writing-models/) with a method that takes a list.
 
 > [!IMPORTANT]
 > The `yolo` extra installs [ultralytics](https://github.com/ultralytics/ultralytics), which is
@@ -85,11 +95,18 @@ responses. A model of your own is [a Python class](https://vasilypht.github.io/a
 
 ## Learn more
 
-With 32 clients on one GPU, a model for embeddings answered 4.5 times more requests than when the library
-was called for each of them; a single client gains nothing. [Batching and tuning](https://vasilypht.github.io/anybatch/batching/) has the
+With 32 clients on one GPU, a model for embeddings answered 5.3 times more requests than when the library
+was called for each of them, and 8.8 times more with 16-bit floats; a single client gains little. [Batching and tuning](https://vasilypht.github.io/anybatch/batching/) has the
 measurements. [The documentation](https://vasilypht.github.io/anybatch/) also covers the
 [HTTP API](https://vasilypht.github.io/anybatch/http-api/), the [Python client](https://vasilypht.github.io/anybatch/python-client/),
 [background jobs](https://vasilypht.github.io/anybatch/background-jobs/), and [Docker](https://vasilypht.github.io/anybatch/docker/).
+
+A ready-made [dashboard for Grafana](https://vasilypht.github.io/anybatch/production/#dashboard-for-grafana) shows the
+load, the batches, and the response time of your servers:
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/vasilypht/anybatch/main/docs/images/grafana.png" alt="The Grafana dashboard of anybatch: requests per second, response time, batch size, and load" width="100%">
+</p>
 
 > [!WARNING]
 > Without [API keys](https://vasilypht.github.io/anybatch/production/#api-keys) the API is open. Read
@@ -100,7 +117,7 @@ measurements. [The documentation](https://vasilypht.github.io/anybatch/) also co
 
 ```bash
 git clone https://github.com/vasilypht/anybatch && cd anybatch
-uv sync --all-extras
+uv sync --all-extras --no-extra tensorrt
 uv run ruff format && uv run ruff check && uv run pyright && uv run pytest
 ```
 

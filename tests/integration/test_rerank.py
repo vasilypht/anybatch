@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from compiled import COMPILE_OR_NOT, needs_compiler
 from sentence_transformers import CrossEncoder
 from sentence_transformers.base.modules import Transformer
 from sentence_transformers.cross_encoder.modules import LogitScore
@@ -107,7 +108,8 @@ def weights(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFac
     return request.param(tmp_path_factory.mktemp("reranker"))
 
 
-async def test_batch_matches_single_pairs(weights: str) -> None:
+@pytest.mark.parametrize("compile", COMPILE_OR_NOT)
+async def test_batch_matches_single_pairs(weights: str, compile: bool) -> None:
     generator = np.random.default_rng(0)
     texts = [" ".join(generator.choice(WORDS, int(size))) for size in generator.integers(1, 40, 60)] + ["", "unknown"]
     searches = [
@@ -115,7 +117,7 @@ async def test_batch_matches_single_pairs(weights: str) -> None:
         for start in range(0, 60, 9)
     ]
     prompts = [("find счёт : ", None)[index % 2] for index in range(len(searches))]
-    async with Engine(create(weights, device="cpu")) as engine:
+    async with Engine(create(weights, device="cpu", compile=compile)) as engine:
         results = await asyncio.gather(
             *(engine.infer(search, {"prompt": prompt}) for search, prompt in zip(searches, prompts, strict=True))
         )
@@ -135,6 +137,50 @@ async def test_batch_matches_single_pairs(weights: str) -> None:
         used = prompt or reference.prompts.get("search")
         tokens = [reference.preprocess([pair], prompt=used)["input_ids"].shape[1] for pair in pairs]
         assert result.tokens == sum(tokens)
+
+
+@pytest.mark.parametrize("prompt", [None, "find счёт : "])
+def test_tokens_equal_those_of_the_library(tmp_path: Path, prompt: str | None) -> None:
+    folder = save_classifier(tmp_path)
+    model = create(folder, device="cpu")
+    model.load()
+    assert model._backend is not None, "a classifier needs no code around the tokenizer"  # pyright: ignore[reportPrivateUsage]
+    documents = ["goods", "", "  Total,\n\tорder счёт ", "a [SEP] b", "total " * 100]
+    reference = CrossEncoder(folder, device="cpu")
+    tokenized = model._tokenize(  # pyright: ignore[reportPrivateUsage]
+        RerankInput(query="invoice", documents=documents), prompt, truncate=True
+    )
+    for document, pair in zip(documents, tokenized, strict=True):
+        expected = reference.preprocess([("invoice", document)], prompt=prompt)
+        assert {name: [values] for name, values in pair.fields.items()} == {
+            name: value.tolist() for name, value in expected.items() if isinstance(value, torch.Tensor)
+        }
+
+
+async def test_language_model_computes_only_the_last_word(tmp_path: Path) -> None:
+    model = create(save_language_model(tmp_path), device="cpu")
+    shapes: list[torch.Size] = []
+
+    def record(_module: torch.nn.Module, inputs: tuple[dict[str, torch.Tensor]]) -> None:
+        shapes.append(inputs[0]["causal_logits"].shape)
+
+    async with Engine(model) as engine:
+        _ = model._network[1].register_forward_pre_hook(record)  # pyright: ignore[reportPrivateUsage]
+        _ = await engine.infer(RerankInput(query="invoice", documents=["goods total", "order"]))
+    assert [shape[1] for shape in shapes] == [1] * len(shapes)
+    assert shapes
+
+
+@needs_compiler
+def test_requests_never_wait_for_the_compiler(weights: str) -> None:
+    model = create(weights, device="cpu", compile=True)
+    model.load()
+    # An error instead of compiling again, which would stop the server for seconds.
+    with torch.compiler.set_stance("fail_on_recompile"):
+        for count in (1, 3, 32):
+            _ = model.forward.direct(
+                [*model._tokenize(RerankInput(query="goods", documents=["order"]), None, truncate=False)] * count  # pyright: ignore[reportPrivateUsage]
+            )
 
 
 async def test_top_n_and_documents(weights: str) -> None:

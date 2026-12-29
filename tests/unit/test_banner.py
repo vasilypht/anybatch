@@ -1,6 +1,7 @@
 """The banner: what a person sees, and that programs do not."""
 
 import io
+import re
 import sys
 from typing import override
 
@@ -47,10 +48,12 @@ def test_old_encoding_gets_no_drawing() -> None:
     assert printed(100, "cp1252").isascii()
 
 
-def server_banner(monkeypatch: pytest.MonkeyPatch, config: ServerConfig, *, is_terminal: bool = True) -> str:
+def server_banner(
+    monkeypatch: pytest.MonkeyPatch, config: ServerConfig, *, is_terminal: bool = True, ahead: bool = False
+) -> str:
     stream = _Stream(is_terminal=is_terminal)
     monkeypatch.setattr(sys, "stderr", stream)
-    print_server_banner(config, "toy", "ocr")
+    print_server_banner(config, "toy", "ocr", prepares_ahead=ahead)
     return stream.getvalue()
 
 
@@ -64,6 +67,14 @@ def test_server_banner_names_addresses_that_open(monkeypatch: pytest.MonkeyPatch
 def test_server_banner_leaves_out_what_is_off_or_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "/docs" not in server_banner(monkeypatch, ServerConfig(docs=False))
     assert "http" not in server_banner(monkeypatch, ServerConfig(port=0))
+
+
+@pytest.mark.parametrize(("ahead", "word"), [(True, "on"), (False, "off")])
+def test_server_banner_tells_whether_batches_are_prepared_ahead(
+    monkeypatch: pytest.MonkeyPatch, ahead: bool, word: str
+) -> None:
+    text = re.sub(r"\x1b\[[\d;]*m", "", server_banner(monkeypatch, ServerConfig(), ahead=ahead))
+    assert ["prepare", "ahead", word] in [line.split() for line in text.splitlines()]
 
 
 def test_no_banner_without_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
