@@ -165,7 +165,7 @@ bar, the more times faster than the library.
 
 <div class="ab-bars">
   <div><b>Embeddings, multilingual-e5-small</b><p style="--w:11.3%"><i></i>294 library</p><p class="ab-plain" style="--w:59.7%"><i></i>1545 anybatch</p><p class="ab-fast" style="--w:100.0%"><i></i>2588 with --half</p></div>
-  <div><b>Text classifier, DistilBERT</b><p style="--w:11.3%"><i></i>477 library</p><p class="ab-plain" style="--w:35.3%"><i></i>1483 anybatch</p><p class="ab-fast" style="--w:74.6%"><i></i>3134 with --half</p></div>
+  <div><b>Text classifier, DistilBERT</b><p style="--w:11.3%"><i></i>476 library</p><p class="ab-plain" style="--w:35.3%"><i></i>1483 anybatch</p><p class="ab-fast" style="--w:74.6%"><i></i>3134 with --half</p></div>
   <div><b>Detection, yolo11n.pt</b><p style="--w:11.3%"><i></i>239 library</p><p class="ab-plain" style="--w:25.0%"><i></i>527 anybatch</p><p class="ab-fast" style="--w:64.4%"><i></i>1355 with --half --tensorrt</p></div>
   <div><b>Text in images, EasyOCR</b><p style="--w:11.3%"><i></i>8.4 library</p><p class="ab-plain" style="--w:23.6%"><i></i>17.5 anybatch</p><p class="ab-fast" style="--w:43.6%"><i></i>32.3 with --half</p></div>
 </div>
