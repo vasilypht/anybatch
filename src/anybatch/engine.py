@@ -15,7 +15,7 @@ state to it, and a single thread means model code needs no locks.
 import asyncio
 import os
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
@@ -23,13 +23,15 @@ from enum import StrEnum
 from types import TracebackType
 from typing import Generic, Self, cast
 
+import numpy as np
+import numpy.typing as npt
 import structlog
 from pydantic import ValidationError
 
 from anybatch.batcher import BatchConfig, Batcher, BatchReport, ModelSlot, Outcome
 from anybatch.context import RequestContext, StageTiming, Step, current_request
 from anybatch.errors import EngineStoppedError, InvalidInputError, OverloadedError, RequestTimeoutError
-from anybatch.inputs import InputParser, build_parser, describe_problems
+from anybatch.inputs import InputParser, Regions, box_area, build_parser, cut, describe_problems, snap_box
 from anybatch.model import (
     Deferred,
     InputT,
@@ -42,7 +44,11 @@ from anybatch.model import (
     attach_runtime,
     check_runnable,
 )
-from anybatch.remote import RemoteConnection, connect
+from anybatch.remote import RemoteModel, connect
+
+# Parts of one image that are cut out at a time may have this many pixels, or as
+# many as the image if it is larger. Parts that do not overlap always fit.
+_REGION_PIXELS = 12_000_000
 
 _logger = structlog.get_logger(__name__)
 
@@ -194,7 +200,7 @@ class Engine(Generic[InputT, ParamsT]):
         self._requests: set[RequestContext] = set()
         self._idle: asyncio.Event = asyncio.Event()
         self._batchers: dict[str, Batcher[object, object]] = {}
-        self._remotes: dict[str, RemoteConnection] = {}
+        self._remotes: Sequence[RemoteModel[object]] = ()
         self._model_thread: ThreadPoolExecutor | None = None
         self._result_thread: ThreadPoolExecutor | None = None
         self._cpu_pool: ThreadPoolExecutor | None = None
@@ -293,9 +299,9 @@ class Engine(Generic[InputT, ParamsT]):
         loop = asyncio.get_running_loop()
         started_at = loop.time()
         try:
-            self._remotes = connect(self._model)
             await loop.run_in_executor(self._model_thread, self._parser.prepare)
             await loop.run_in_executor(self._model_thread, self._model.load)
+            self._remotes = connect(self._model)
         except BaseException:
             await self._disconnect()
             self._shut_down(wait=False)
@@ -417,7 +423,8 @@ class Engine(Generic[InputT, ParamsT]):
         ----------
         inputs : Sequence[object]
             Raw inputs as a client sent them, such as the bytes of an image
-            file, or ready values of the model's input type.
+            file, or ready values of the model's input type. For parts of one
+            image, a single :class:`~anybatch.inputs.Regions`.
         params : Mapping[str, object] | None
             Request parameters, shared by all inputs.
         request : RequestContext | None
@@ -426,7 +433,8 @@ class Engine(Generic[InputT, ParamsT]):
         Returns
         -------
         list[object]
-            Outputs of ``Model.run`` in the order of `inputs`.
+            Outputs of ``Model.run`` in the order of `inputs`; one for each
+            part of ``Regions``.
 
         Raises
         ------
@@ -450,11 +458,12 @@ class Engine(Generic[InputT, ParamsT]):
         request = request or self.new_request()
         if request.is_background:
             return await self._run_in_background(inputs, validated, request)
-        if len(inputs) > self._max_pending:
-            raise InvalidInputError(f"A request may have at most {self._max_pending} inputs, got {len(inputs)}.")
-        if self._pending + len(inputs) > self._max_pending:
+        count = count_inputs(inputs)
+        if count > self._max_pending:
+            raise InvalidInputError(f"A request may have at most {self._max_pending} inputs, got {count}.")
+        if self._pending + count > self._max_pending:
             raise OverloadedError(f"{self._pending} inputs are already in progress; retry later.")
-        self._pending += len(inputs)
+        self._pending += count
         self._requests.add(request)
         token = current_request.set(request)
         limit = asyncio.timeout(self._timeout_seconds)
@@ -469,7 +478,7 @@ class Engine(Generic[InputT, ParamsT]):
         finally:
             current_request.reset(token)
             self._requests.discard(request)
-            self._pending -= len(inputs)
+            self._pending -= count
             if not self._pending:
                 self._idle.set()
 
@@ -489,28 +498,6 @@ class Engine(Generic[InputT, ParamsT]):
             Running batcher.
         """
         return self._batchers[stage]
-
-    def remote(self, name: str) -> RemoteConnection:
-        """Return a connection to another server, made for ``ab.use``.
-
-        Parameters
-        ----------
-        name : str
-            Attribute of the model.
-
-        Returns
-        -------
-        RemoteConnection
-            Open connection.
-
-        Raises
-        ------
-        EngineStoppedError
-            If the engine is not running.
-        """
-        if name not in self._remotes:
-            raise EngineStoppedError(f"The engine is {self._state}.")
-        return self._remotes[name]
 
     async def offload[T](self, func: Callable[[], T]) -> T:
         """Run a function in the CPU thread pool.
@@ -603,15 +590,38 @@ class Engine(Generic[InputT, ParamsT]):
             Outputs in the order of `inputs`.
         """
         if len(inputs) == 1:
+            if isinstance(inputs[0], Regions):
+                return await self._run_regions(inputs[0], params, request)
             return [await self._run_one(inputs[0], params, request)]
-        tasks = [asyncio.create_task(self._run_one(item, params, request)) for item in inputs]
+        return await self._run_together([self._run_one(item, params, request) for item in inputs], "input")
+
+    async def _run_together(
+        self, runs: Sequence[Coroutine[object, object, object]], name: str, first: int = 0
+    ) -> list[object]:
+        """Wait for parts of a request; if one fails, stop the others.
+
+        Parameters
+        ----------
+        runs : Sequence[Coroutine[object, object, object]]
+            The parts.
+        name : str
+            What to call them in the message about a wrong one.
+        first : int
+            Number of the first of them in the request.
+
+        Returns
+        -------
+        list[object]
+            Their outputs, in order.
+        """
+        tasks = [asyncio.create_task(run) for run in runs]
         try:
             _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
             for index, task in enumerate(tasks):
                 if not task.done() or not (error := task.exception()):
                     continue
                 if isinstance(error, InvalidInputError):
-                    raise InvalidInputError(f"input[{index}]: {error}") from error
+                    raise InvalidInputError(f"{name}[{first + index}]: {error}") from error
                 raise error
             return [task.result() for task in tasks]
         finally:
@@ -651,6 +661,53 @@ class Engine(Generic[InputT, ParamsT]):
             if request.steps is not None:
                 request.steps.append(Step("decode", started_at, ended_at))
             return await self._run_model(item, params)
+
+    async def _run_regions(self, regions: Regions, params: ParamsT, request: RequestContext) -> list[object]:
+        """Decode an image once and pass parts of it to the model.
+
+        Parameters
+        ----------
+        regions : Regions
+            The image and the boxes.
+        params : ParamsT
+            Validated parameters.
+        request : RequestContext
+            Record of the request.
+
+        Returns
+        -------
+        list[object]
+            Outputs in the order of the boxes.
+
+        Raises
+        ------
+        InvalidInputError
+            If the model does not take images, or a box is wrong.
+        """
+        decode = self._parser.decode_whole
+        if decode is None:
+            raise InvalidInputError("This model does not take images, so it has no regions.")
+        # One slot for all parts: together they take about as much memory as the image.
+        async with self._background_decode_slots if request.is_background else self._decode_slots:
+            loop = asyncio.get_running_loop()
+            started_at = loop.time()
+            pixels = cast(npt.NDArray[np.uint8], await self.offload(lambda: decode(regions.image)))
+            ended_at = loop.time()
+            request.decode_seconds += ended_at - started_at
+            if request.steps is not None:
+                request.steps.append(Step("decode", started_at, ended_at))
+            boxes: list[tuple[int, int, int, int]] = []
+            for index, box in enumerate(regions.boxes):
+                try:
+                    boxes.append(snap_box(box, pixels.shape[0], pixels.shape[1]))
+                except ValueError as exc:
+                    raise InvalidInputError(f"regions[{index}]: {exc}") from exc
+            outputs: list[object] = []
+            for group in _split_by_area(boxes, max(_REGION_PIXELS, pixels.shape[0] * pixels.shape[1])):
+                parts = await self.offload(lambda group=group: [self._parser.parse(cut(pixels, box)) for box in group])
+                runs = [self._run_model(part, params) for part in parts]
+                outputs += await self._run_together(runs, "regions", first=len(outputs))
+            return outputs
 
     async def _run_model(self, item: object, params: ParamsT) -> object:
         """Call ``Model.run`` and keep its crashes to this request; see :func:`_contain`.
@@ -749,8 +806,8 @@ class Engine(Generic[InputT, ParamsT]):
 
     async def _disconnect(self) -> None:
         """Close the connections to other servers."""
-        remotes, self._remotes = self._remotes, {}
-        for remote in remotes.values():
+        remotes, self._remotes = self._remotes, ()
+        for remote in remotes:
             await remote.close()
 
     def _shut_down(self, *, wait: bool) -> None:
@@ -770,6 +827,48 @@ class Engine(Generic[InputT, ParamsT]):
         self._result_thread = None
         self._cpu_pool = None
         attach_runtime(self._model, None)
+
+
+def count_inputs(inputs: Sequence[object]) -> int:
+    """Count the inputs the model will see.
+
+    Parameters
+    ----------
+    inputs : Sequence[object]
+        Raw inputs.
+
+    Returns
+    -------
+    int
+        Their number, with each part of an image as an input of its own.
+    """
+    return sum(len(item.boxes) if isinstance(item, Regions) else 1 for item in inputs)
+
+
+def _split_by_area(boxes: Sequence[tuple[int, int, int, int]], limit: int) -> list[list[tuple[int, int, int, int]]]:
+    """Split boxes into groups, so that copies of overlapping ones do not fill the memory.
+
+    Parameters
+    ----------
+    boxes : Sequence[tuple[int, int, int, int]]
+        Boxes inside of one image.
+    limit : int
+        Most pixels in a group; a larger box is alone in its group.
+
+    Returns
+    -------
+    list[list[tuple[int, int, int, int]]]
+        Groups in the order of `boxes`.
+    """
+    groups: list[list[tuple[int, int, int, int]]] = []
+    filled = limit
+    for box in boxes:
+        if not groups or filled + box_area(box) > limit:
+            groups.append([])
+            filled = 0
+        groups[-1].append(box)
+        filled += box_area(box)
+    return groups
 
 
 def _contain[T](func: Callable[[], T]) -> T:

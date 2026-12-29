@@ -436,3 +436,15 @@ def test_both_clients_have_the_same_methods() -> None:
         }
 
     assert methods(Client) == methods(AsyncClient)
+
+
+def test_regions_send_one_file_and_return_a_result_for_each() -> None:
+    requests: list[httpx2.Request] = []
+    texts = [{"text": "a", "lines": []}, {"text": "b", "lines": []}]
+    with FakeServerClient(recorder(requests, answer(*texts))) as client:
+        results = client.infer_regions("ocr", b"photo", [[0, 0, 5, 5], (5, 0, 9, 5)], result_type=ac.OcrResult)
+        assert client.infer_regions("ocr", b"photo", []) == []
+    assert [result.text for result in results] == ["a", "b"]
+    assert len(requests) == 1
+    assert requests[0].read().count(b"photo") == 1
+    assert b"[[0.0, 0.0, 5.0, 5.0], [5.0, 0.0, 9.0, 5.0]]" in requests[0].read()

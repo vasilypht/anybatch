@@ -4,28 +4,36 @@ Both forms carry the same things. In JSON, ``model``, ``input``, and
 ``background`` sit next to the model's own parameters; in a form, the inputs
 are the files named ``file`` and every other field is a parameter.
 
+For a model of images, ``regions`` are boxes in the only image. Each part is
+then an input of its own, as if the client had cut it out.
+
 A reranker also takes the body that other servers have settled on, with
 ``query`` and ``documents`` in place of ``input``.
 """
 
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from pydantic import TypeAdapter, ValidationError
 from pydantic_core import from_json
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import Request
 
 from anybatch.errors import InvalidInputError
-from anybatch.inputs import InputFormat
+from anybatch.inputs import InputFormat, Regions, describe_problems
 
 # Names the server reads itself; a model cannot use them for parameters.
 RESERVED_FIELDS = frozenset({"model", "input", "file", "background"})
+# The same, for models that take images.
+REGIONS_FIELD = "regions"
 RERANK_TASK = "rerank"
 _RERANK_FIELDS = ("query", "documents")
 # A form can only carry text.
 _FLAGS: Mapping[object, bool] = {True: True, False: False, "true": True, "false": False}
+
+_BOXES: TypeAdapter[list[tuple[float, float, float, float]]] = TypeAdapter(list[tuple[float, float, float, float]])
 
 
 class _MemoryParser(MultiPartParser):
@@ -49,8 +57,8 @@ class InferenceRequest:
     ----------
     model : str | None
         Model the client asked for, if it named one.
-    inputs : list[object]
-        Raw inputs; at least one.
+    inputs : Sequence[object]
+        Raw inputs; at least one. With ``regions``, a single ``Regions``.
     params : Mapping[str, object]
         Everything else in the body.
     is_background : bool
@@ -61,7 +69,7 @@ class InferenceRequest:
     """
 
     model: str | None
-    inputs: list[object]
+    inputs: Sequence[object]
     params: Mapping[str, object]
     is_background: bool = False
     is_bare: bool = False
@@ -110,9 +118,46 @@ async def read_request(request: Request, input_format: InputFormat, task: str) -
     # lists, which cannot be looked up.
     if not isinstance(background, bool | str) or background not in _FLAGS:
         raise InvalidInputError("background must be true or false.")
+    if input_format.takes_regions and params.get(REGIONS_FIELD) is not None:
+        if _FLAGS[background]:
+            raise InvalidInputError("A background job cannot have regions.")
+        inputs = [_read_regions(inputs, params[REGIONS_FIELD])]
+    if input_format.takes_regions:
+        _ = params.pop(REGIONS_FIELD, None)
     return InferenceRequest(
         model=model, inputs=inputs, params=params, is_background=_FLAGS[background], is_bare=is_bare
     )
+
+
+def _read_regions(inputs: list[object], regions: object) -> Regions:
+    """Check the field ``regions``.
+
+    Parameters
+    ----------
+    inputs : list[object]
+        Inputs of the request.
+    regions : object
+        Value of the field.
+
+    Returns
+    -------
+    Regions
+        The image with its boxes.
+
+    Raises
+    ------
+    InvalidInputError
+        If there are several images, or the value is not a list of boxes.
+    """
+    if len(inputs) != 1:
+        raise InvalidInputError("A request with regions must have exactly one image.")
+    try:
+        boxes = _BOXES.validate_python(regions)
+    except ValidationError as exc:
+        raise InvalidInputError(f"regions must be a list of [x1, y1, x2, y2]: {describe_problems(exc)}") from exc
+    if not boxes:
+        raise InvalidInputError("regions must have at least one box; leave it out for the whole image.")
+    return Regions(inputs[0], boxes)
 
 
 async def _read_json(request: Request) -> dict[str, object]:

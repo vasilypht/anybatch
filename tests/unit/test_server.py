@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import io
+import json
 import re
 import threading
 from collections.abc import Callable
@@ -346,7 +347,7 @@ async def test_documentation_shows_the_parameters_of_the_model(client_for: Clien
         schema = (await client.get("/openapi.json")).json()
     content = schema["paths"]["/v1/detect"]["post"]["requestBody"]["content"]
     body = content["application/json"]["schema"]
-    assert set(body["properties"]) == {"model", "input", "conf", "classes"}
+    assert set(body["properties"]) == {"model", "input", "conf", "classes", "regions"}
     assert body["properties"]["conf"]["maximum"] == 1
     assert body["required"] == ["input"]
     assert "file" in content["multipart/form-data"]["schema"]["properties"]
@@ -435,3 +436,78 @@ async def test_media_type_of_a_form_may_have_capitals(client_for: ClientFor) -> 
         request.headers["content-type"] = request.headers["content-type"].replace("multipart", "Multipart")
         response = await client.send(request)
     assert response.status_code == 200, response.text
+
+
+class Shapes(Model[Image, DetectParams]):
+    """Returns the shape and the sum of what it gets, and writes over it."""
+
+    task = "shapes"
+
+    @batched(max_batch_size=8, max_wait_ms=20)
+    def forward(self, images: list[Image]) -> list[list[int]]:
+        answers = [[*image.shape[:2], int(image.sum())] for image in images]
+        for image in images:
+            image[:] = 0
+        return answers
+
+
+PIXELS = np.arange(20 * 30 * 3).astype(np.uint8).reshape(20, 30, 3)
+
+
+def photo_file() -> bytes:
+    file = io.BytesIO()
+    PilImage.fromarray(PIXELS).save(file, "PNG")
+    return file.getvalue()
+
+
+@pytest.mark.parametrize("as_form", [True, False])
+async def test_regions_are_handled_as_images_of_their_own(client_for: ClientFor, as_form: bool) -> None:
+    regions = [[0, 0, 10, 20], [5.5, 2, 100, 19.1], [0, 0, 10, 20]]
+    async with client_for(Shapes(), SETTINGS) as client:
+        if as_form:
+            fields = {"regions": json.dumps(regions)}
+            response = await client.post("/v1/shapes", files={"file": photo_file()}, data=fields)
+        else:
+            body = {"input": base64.b64encode(photo_file()).decode(), "regions": regions}
+            response = await client.post("/v1/shapes", json=body)
+    first, second = PIXELS[:, :10], PIXELS[2:20, 5:]
+    expected = [[20, 10, int(first.sum())], [18, 25, int(second.sum())], [20, 10, int(first.sum())]]
+    assert [entry["output"] for entry in response.json()["data"]] == expected
+    assert [entry["index"] for entry in response.json()["data"]] == [0, 1, 2]
+    assert response.json()["usage"] == {"inputs": 3}
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"regions": []}, "at least one box"),
+        ({"regions": [1, 2, 3, 4]}, r"must be a list of \[x1, y1, x2, y2\]"),
+        ({"regions": [[1, 2, 3]]}, r"must be a list of \[x1, y1, x2, y2\]"),
+        ({"regions": [[0, 0, 5, 5], [9, 0, 5, 5]]}, r"regions\[1\]: A box must be"),
+        ({"regions": [[0, 0, 5, 5], [30, 0, 40, 5]]}, r"regions\[1\]: The box lies outside"),
+        ({"regions": [[0, 0, 5, 5]], "input": ["a", "b"]}, "exactly one image"),
+        ({"regions": [[0, 0, 5, 5]], "background": True}, "background job cannot have regions"),
+        ({"regions": [[0, 0, 5, 5]] * 300}, "at most 256 inputs, got 300"),
+    ],
+)
+async def test_wrong_regions_are_explained(client_for: ClientFor, change: dict[str, object], message: str) -> None:
+    async with client_for(Shapes(), SETTINGS) as client:
+        body = {"input": base64.b64encode(photo_file()).decode(), **change}
+        response = await client.post("/v1/shapes", json=body)
+    assert response.status_code == 400
+    assert re.search(message, response.json()["error"]["message"])
+
+
+async def test_models_without_images_know_no_regions(client_for: ClientFor) -> None:
+    async with client_for(Echo(), SETTINGS) as client:
+        response = await client.post("/v1/echo", json={"input": "a", "regions": [[0, 0, 5, 5]]})
+        schema = (await client.get("/openapi.json")).text
+    assert response.status_code == 400
+    assert "regions" in response.json()["error"]["message"]
+    assert "regions" not in schema
+
+
+async def test_regions_are_documented(client_for: ClientFor) -> None:
+    async with client_for(Shapes(), SETTINGS) as client:
+        body = (await client.get("/openapi.json")).json()["paths"]["/v1/shapes"]["post"]["requestBody"]
+    assert "regions" in body["content"]["multipart/form-data"]["schema"]["properties"]

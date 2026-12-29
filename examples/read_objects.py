@@ -1,4 +1,4 @@
-"""A model that connects two others: find objects, cut them out, read their text.
+"""A model that connects two others: find objects and read the text on each.
 
 Each model is a server of its own; this one needs no GPU::
 
@@ -7,47 +7,31 @@ Each model is a server of its own; this one needs no GPU::
     anybatch serve examples/read_objects.py --port 8000
 
     curl localhost:8000/v1/read-objects -F file=@photo.jpg
+
+The addresses are options: ``--yolo http://yolo:8000 --ocr http://ocr:8000``.
 """
 
-import math
-import os
 from typing import override
-
-import numpy as np
-from anybatch_client import Detection
 
 import anybatch as ab
 
 
-def cut(pixels: np.ndarray, objects: list[Detection]) -> list[np.ndarray]:
-    """Cut objects out of a photo.
+class ReadObjects(ab.Model):
+    """Reads the text on each object, or on the whole photo if there are none.
 
     Parameters
     ----------
-    pixels : np.ndarray
-        The photo.
-    objects : list[Detection]
-        What was found in it.
-
-    Returns
-    -------
-    list[np.ndarray]
-        An image for each object.
+    yolo : str
+        Address of the server that finds objects.
+    ocr : str
+        Address of the server that reads text.
     """
-    crops: list[np.ndarray] = []
-    for found in objects:
-        left, top, right, bottom = found.box
-        # Outwards, so that even a tiny object has pixels.
-        crops.append(pixels[int(top) : math.ceil(bottom), int(left) : math.ceil(right)])
-    return crops
-
-
-class ReadObjects(ab.Model):
-    """Reads the text on each object, or on the whole photo if there are none."""
 
     task = "read-objects"
-    find = ab.use(os.environ.get("YOLO_URL", "http://localhost:8001"), "detect")
-    read = ab.use(os.environ.get("OCR_URL", "http://localhost:8002"), "ocr")
+
+    def __init__(self, yolo: str = "http://localhost:8001", ocr: str = "http://localhost:8002") -> None:
+        self.find = ab.remote.detect(yolo)
+        self.read = ab.remote.ocr(ocr)
 
     @override
     async def run(self, photo: ab.ImageFile, params: ab.Params) -> object:
@@ -68,7 +52,7 @@ class ReadObjects(ab.Model):
         objects = (await self.find(photo)).detections
         if not objects:
             return {"objects": [], "text": (await self.read(photo)).text}
-        texts = await self.read.map(await self.offload(cut, photo.pixels, objects))
+        texts = await self.read.map(photo.crop(one.box) for one in objects)
         return {
             "objects": [{"label": one.label, "text": text.text} for one, text in zip(objects, texts, strict=True)],
             "text": "",

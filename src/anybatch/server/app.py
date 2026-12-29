@@ -25,7 +25,7 @@ from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from anybatch.context import RequestContext
-from anybatch.engine import Engine
+from anybatch.engine import Engine, count_inputs
 from anybatch.errors import (
     AnyBatchError,
     EngineStoppedError,
@@ -42,7 +42,7 @@ from anybatch.server.jobs import Job, JobStore, JobStoreFullError, JobStoreUnava
 from anybatch.server.logs import ReportedError, exception_field
 from anybatch.server.metrics import ServerMetrics
 from anybatch.server.playground import add_playground
-from anybatch.server.requests import RERANK_TASK, read_request
+from anybatch.server.requests import REGIONS_FIELD, RERANK_TASK, read_request
 from anybatch.server.tracing import RequestTracer, trace_id
 
 if TYPE_CHECKING:
@@ -393,7 +393,7 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
                 if client is None:
                     raise HTTPException(401, "Invalid API key.")
             parsed = await read_request(request, backend.input_format, task)
-            inputs = len(parsed.inputs)
+            inputs = count_inputs(parsed.inputs)
             if parsed.model not in (None, settings.model_name):
                 raise HTTPException(404, f"Model {parsed.model!r} is not served here; use {settings.model_name!r}.")
             if parsed.is_background:
@@ -619,7 +619,12 @@ def create_backend_app(backend: Backend, settings: ServerSettings) -> FastAPI:
             for part in (params, one_input):
                 definitions.update(part.pop("$defs", {}))
             schema["paths"][path]["post"]["requestBody"] = _request_body(
-                settings.model_name, one_input, params, has_jobs=jobs is not None, is_reranker=task == RERANK_TASK
+                settings.model_name,
+                one_input,
+                params,
+                has_jobs=jobs is not None,
+                is_reranker=task == RERANK_TASK,
+                has_regions=backend.input_format.takes_regions,
             )
             if settings.authenticator is not None:
                 # Adds the "Authorize" button to /docs.
@@ -885,7 +890,13 @@ def _error_response(status: int, message: str) -> Response:
 
 
 def _request_body(
-    model_name: str, one_input: Mapping[str, object], params: Mapping[str, object], *, has_jobs: bool, is_reranker: bool
+    model_name: str,
+    one_input: Mapping[str, object],
+    params: Mapping[str, object],
+    *,
+    has_jobs: bool,
+    is_reranker: bool,
+    has_regions: bool,
 ) -> dict[str, object]:
     """Describe the body of an inference request for OpenAPI.
 
@@ -901,6 +912,8 @@ def _request_body(
         Whether the server accepts background jobs.
     is_reranker : bool
         Whether to show that ``query`` and ``documents`` may replace ``input``.
+    has_regions : bool
+        Whether the inputs are images, of which a client may ask for parts.
 
     Returns
     -------
@@ -915,6 +928,10 @@ def _request_body(
     if has_jobs:
         about = "Answer 202 with the id of a job at once; ask for the result at /v1/jobs/{id}."
         properties["background"] = {"type": "boolean", "default": False, "description": about}
+    if has_regions:
+        box = {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}
+        about = "Handle these parts of the only image, [x1, y1, x2, y2] in pixels, as images of their own."
+        properties[REGIONS_FIELD] = {"type": "array", "items": box, "minItems": 1, "description": about}
 
     def body(name: str, schema: object) -> dict[str, object]:
         """Describe one variant of the body.

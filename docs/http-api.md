@@ -50,6 +50,19 @@ coordinates refer to the image as people see it.
 curl localhost:8000/v1/ocr -F file=@page1.jpg -F file=@page2.jpg
 ```
 
+**Parts of an image** go into `regions`, as boxes `[x1, y1, x2, y2]` in pixels. A model that takes images
+handles each as an image of its own, and `data` has one entry per box, in the same order:
+
+```bash
+curl localhost:8000/v1/ocr -F file=@photo.jpg -F 'regions=[[40,60,300,120],[320,60,610,118.5]]'
+```
+
+- The results are the same as for files cut out by the client, but the photo is sent and decoded once.
+- Coordinates in a result count from the corner of its part, not of the photo.
+- Boxes are rounded outwards and clipped to the image. One that lies outside of it is an error.
+- Each part counts as an input in `usage` and for `--max-pending`.
+- A request with `regions` has one image and cannot be a background job.
+
 If one row is itself a list, `[1, 2]` is one input and `[[1, 2], [3, 4]]` are two.
 
 > [!NOTE]

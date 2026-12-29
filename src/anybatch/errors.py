@@ -37,7 +37,7 @@ class EngineStoppedError(AnyBatchError):
 
 
 class ModelUnavailableError(AnyBatchError):
-    """Another server that the model calls with ``ab.use`` cannot be reached or is stopping."""
+    """Another server that the model calls with ``ab.remote`` cannot be reached or is stopping."""
 
 
 class StageError(AnyBatchError):
