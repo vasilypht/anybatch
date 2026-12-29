@@ -223,6 +223,10 @@ anybatch bench --input '[5.1, 3.5, 1.4, 0.2]' --seconds 5
 | `--api-key` | `ANYBATCH_API_KEY` | Key of the server |
 | `--output` | none | Also write the results to this JSON file |
 
+Before each measurement the server is loaded for at least a second and until every client has got an answer, so a slow
+model with many clients takes longer than `--seconds`. Requests that are only partly within the measurement count in
+part for the throughput.
+
 It prints throughput and latency, and what explains them:
 
 | Column | What it tells |
