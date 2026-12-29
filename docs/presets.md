@@ -25,10 +25,9 @@ not exist, such as `cuda:1`, is an error.
 
 > [!NOTE]
 > On a GPU, all presets for images and texts have been [measured](batching.md#on-a-gpu). The results of
-> `embeddings`, `rerank`, `transformers`, `timm`, and `yolo`, also as an ONNX file, have been compared with
-> the libraries there. `paddleocr` has been compared with its own results on a CPU, for English only.
-> The results of `easyocr` and `speech` have been checked only on a CPU, and the speed of `speech` on a GPU has
-> not been measured.
+> `embeddings`, `rerank`, `transformers`, `timm`, `yolo`, also as an ONNX file, and `speech` with GigaAM v4
+> have been compared with the libraries there. `paddleocr` has been compared with its own results on a CPU, for English only.
+> The results of `easyocr` have been checked only on a CPU.
 
 ## Which preset serves a file
 
@@ -545,6 +544,17 @@ anyway, so a batch never holds more than 16 clips of 20 seconds; `--max-batch-si
 | `gigaam-v4`, `gigaam-v3` | The version. `v3` knows only Russian |
 | `-e2e` | Punctuation, capital letters, and digits: `Мой заказ №21`. Without it, lowercase words |
 | `-ctc`, `-rnnt` | `ctc` reads a whole batch in one pass. `rnnt` makes [slightly fewer mistakes](https://huggingface.co/ai-sage/GigaAM-v4), but is slower: it finds the words one after another |
+
+Recordings per second on an RTX 5060 Ti with 16 CPU cores, for 128 Russian recordings of 11 seconds on
+average from FLEURS. The first number is calling onnx-asr for each request, the second is this preset:
+
+| | 1 client | 8 clients | 32 clients | 64 clients |
+|---|---|---|---|---|
+| `gigaam-v4-e2e-ctc` | 24 → 27 | 24 → 106 | 22 → 98 | 24 → 102 |
+| `gigaam-v4-e2e-rnnt` | 14 → 18 | 14 → 59 | 13 → 66 | 14 → 70 |
+
+All 128 texts and their times were the same as those of onnx-asr. One recording of 26 minutes took 3.7
+seconds with `ctc` and 4.1 with `rnnt`.
 
 | Parameter | Default | |
 |---|---|---|
