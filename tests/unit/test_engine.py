@@ -1,17 +1,21 @@
 """The engine with real threads; events, not sleeps, control the order."""
 
 import asyncio
+import io
 import threading
 from collections.abc import Iterable
 from typing import override
 
+import numpy as np
 import pytest
+from PIL import Image as PilImage
 from structlog.testing import capture_logs
 
 from anybatch import (
     BatchConfig,
     Engine,
     EngineStoppedError,
+    Image,
     InferenceResult,
     InvalidInputError,
     Model,
@@ -21,6 +25,7 @@ from anybatch import (
     StageError,
     batched,
 )
+from anybatch.inputs import Regions
 from anybatch.model import Deferred
 
 pytestmark = pytest.mark.anyio
@@ -304,3 +309,43 @@ async def test_crash_that_is_not_an_exception_fails_only_its_request(place: str)
         assert isinstance(first[1], StageError if place == "forward" else RuntimeError)
         assert [result.output for result in first if isinstance(result, InferenceResult)] == ["a", "b"]
         assert (await engine.infer("c")).output == "c"
+
+
+async def test_large_overlapping_regions_take_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("anybatch.engine._REGION_PIXELS", 1)
+    sizes: list[int] = []
+
+    class Count(Model):
+        task = "count"
+
+        @batched(max_batch_size=8, max_wait_ms=20)
+        def forward(self, images: list[Image]) -> list[int]:
+            sizes.append(len(images))
+            return [image.shape[1] for image in images]
+
+    photo = np.zeros((10, 10, 3), np.uint8)
+    boxes = [(0, 0, 4, 10), (4, 0, 10, 10), (0, 0, 9, 10), (0, 0, 10, 10)]
+    async with Engine(Count()) as engine:
+        assert await engine.infer_many([Regions(photo, boxes)]) == [4, 6, 9, 10]
+        assert engine.pending == 0
+    assert sizes == [2, 1, 1]
+
+
+async def test_regions_come_from_the_full_size() -> None:
+    """A model that takes photos decoded smaller still gets every pixel of a part."""
+
+    class Shrinks(Model):
+        task = "count"
+
+        def least_image_scale(self, height: int, width: int) -> float:
+            return 0.1
+
+        @batched()
+        def forward(self, images: list[Image]) -> list[tuple[int, ...]]:
+            return [image.shape for image in images]
+
+    file = io.BytesIO()
+    PilImage.new("RGB", (160, 80)).save(file, "JPEG")
+    async with Engine(Shrinks()) as engine:
+        assert await engine.infer_many([file.getvalue()]) == [(10, 20, 3)]
+        assert await engine.infer_many([Regions(file.getvalue(), [(0, 0, 160, 80)])]) == [(80, 160, 3)]

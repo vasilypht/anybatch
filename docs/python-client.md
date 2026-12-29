@@ -48,6 +48,14 @@ client.ocr_many(["page1.png", "page2.png"], min_score=0.5)
 client.predict_many([[5.1, 3.5], [6.2, 2.9]])
 ```
 
+**Parts of an image**, such as the objects a detector found, go with the image. It is sent and decoded once,
+and each part gets a result as if it were an image of its own:
+
+```python
+boxes = [found.box for found in detector.detect("photo.jpg").detections]
+reader.infer_regions("ocr", "photo.jpg", boxes, result_type=OcrResult)
+```
+
 **Several queries** for a reranker are requests of their own; sent at the same time, they share batches
 on the server. As one request or a [background job](#background-jobs), they are objects:
 

@@ -28,7 +28,7 @@ from anybatch.server.channel import Channel, Failure, Handler
 from anybatch.server.entries import data_entry, encode_json, entry_head
 from anybatch.server.jobs import Job, JobRunner, JobStore, Pace, error_entry
 from anybatch.server.metrics import ServerMetrics, render_metrics
-from anybatch.server.requests import RESERVED_FIELDS
+from anybatch.server.requests import REGIONS_FIELD, RESERVED_FIELDS
 
 # An API server answers in milliseconds unless it hangs.
 _METRICS_SECONDS = 5.0
@@ -218,7 +218,8 @@ class LocalBackend(Generic[InputT, ParamsT]):
         jobs_per_minute: float | None = None,
     ) -> None:
         params_type = engine.model.params_type
-        clash = RESERVED_FIELDS & params_type.model_fields.keys()
+        reserved = RESERVED_FIELDS | ({REGIONS_FIELD} if engine.parser.format.takes_regions else set())
+        clash = reserved & params_type.model_fields.keys()
         if clash:
             raise TypeError(f"{params_type.__name__} uses names reserved by the API: {sorted(clash)}.")
         self._engine: Engine[InputT, ParamsT] = engine
@@ -637,6 +638,7 @@ class RemoteBackend:
         answer = await self._channel.call("infer", request.request_id, inputs, params, request.steps is not None)
         entries, failure, record = cast(tuple[list[bytes], Failure | None, RequestContext], answer)
         request.stages = record.stages
+        request.remotes = record.remotes
         request.decode_seconds = record.decode_seconds
         request.has_reached_model = record.has_reached_model
         request.tokens = record.tokens

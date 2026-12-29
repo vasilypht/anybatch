@@ -557,6 +557,70 @@ class Client(_BaseClient):
         return self._run(task, items, params, result_type or Result)
 
     @overload
+    def infer_regions(
+        self,
+        task: str,
+        image: FileInput,
+        /,
+        regions: Sequence[Sequence[float]],
+        *,
+        result_type: None = None,
+        **params: object,
+    ) -> list[Result]: ...
+
+    @overload
+    def infer_regions[ResultT: Result](
+        self,
+        task: str,
+        image: FileInput,
+        /,
+        regions: Sequence[Sequence[float]],
+        *,
+        result_type: type[ResultT],
+        **params: object,
+    ) -> list[ResultT]: ...
+
+    def infer_regions(
+        self,
+        task: str,
+        image: FileInput,
+        /,
+        regions: Sequence[Sequence[float]],
+        *,
+        result_type: type[Result] | None = None,
+        **params: object,
+    ) -> Sequence[Result]:
+        """Run a model on parts of one image, as if each were an image of its own.
+
+        The image is sent and decoded once, which is faster than cutting the
+        parts out here.
+
+        Parameters
+        ----------
+        task : str
+            Task of the model, such as ``ocr``.
+        image : FileInput
+            Path or content of the image.
+        regions : Sequence[Sequence[float]]
+            ``x1, y1, x2, y2`` of each part, in pixels of the image.
+        result_type : type[Result] | None
+            Class of the result, such as ``OcrResult``. Without it, any fields
+            are accepted.
+        **params : object
+            Parameters of the model.
+
+        Returns
+        -------
+        Sequence[Result]
+            One result for each part, in order. Coordinates in it count from
+            the corner of the part.
+        """
+        boxes = [[float(number) for number in box] for box in regions]
+        if not boxes:
+            return []
+        return self._run(task, as_files([image]), {**params, "regions": boxes}, result_type or Result, len(boxes))
+
+    @overload
     def submit(
         self, task: Literal["detect"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
     ) -> Job[DetectResult]: ...
@@ -713,7 +777,12 @@ class Client(_BaseClient):
         return results
 
     def _run[ResultT: Result](
-        self, task: str, inputs: Sequence[object], params: Mapping[str, object], result_type: type[ResultT]
+        self,
+        task: str,
+        inputs: Sequence[object],
+        params: Mapping[str, object],
+        result_type: type[ResultT],
+        expected: int | None = None,
     ) -> list[ResultT]:
         """Send inputs and read their results.
 
@@ -727,15 +796,17 @@ class Client(_BaseClient):
             Parameters of the model.
         result_type : type[ResultT]
             Class of each result.
+        expected : int | None
+            Number of results, if it is not that of the inputs.
 
         Returns
         -------
         list[ResultT]
-            One result for each input, in order.
+            The results, in order.
         """
         payload = build_payload(inputs, params)
         content = self._request("POST", f"/v1/{quote(task, safe='')}", payload)
-        return parse_results(content, task, len(inputs), result_type)
+        return parse_results(content, task, expected or len(inputs), result_type)
 
     def _request(self, method: str, path: str, payload: Payload | None = None, *, is_repeatable: bool = True) -> bytes:
         """Send a request, repeating it after a passing error.
@@ -1220,6 +1291,70 @@ class AsyncClient(_BaseClient):
         return await self._run(task, items, params, result_type or Result)
 
     @overload
+    async def infer_regions(
+        self,
+        task: str,
+        image: FileInput,
+        /,
+        regions: Sequence[Sequence[float]],
+        *,
+        result_type: None = None,
+        **params: object,
+    ) -> list[Result]: ...
+
+    @overload
+    async def infer_regions[ResultT: Result](
+        self,
+        task: str,
+        image: FileInput,
+        /,
+        regions: Sequence[Sequence[float]],
+        *,
+        result_type: type[ResultT],
+        **params: object,
+    ) -> list[ResultT]: ...
+
+    async def infer_regions(
+        self,
+        task: str,
+        image: FileInput,
+        /,
+        regions: Sequence[Sequence[float]],
+        *,
+        result_type: type[Result] | None = None,
+        **params: object,
+    ) -> Sequence[Result]:
+        """Run a model on parts of one image, as if each were an image of its own.
+
+        The image is sent and decoded once, which is faster than cutting the
+        parts out here.
+
+        Parameters
+        ----------
+        task : str
+            Task of the model, such as ``ocr``.
+        image : FileInput
+            Path or content of the image.
+        regions : Sequence[Sequence[float]]
+            ``x1, y1, x2, y2`` of each part, in pixels of the image.
+        result_type : type[Result] | None
+            Class of the result, such as ``OcrResult``. Without it, any fields
+            are accepted.
+        **params : object
+            Parameters of the model.
+
+        Returns
+        -------
+        Sequence[Result]
+            One result for each part, in order. Coordinates in it count from
+            the corner of the part.
+        """
+        boxes = [[float(number) for number in box] for box in regions]
+        if not boxes:
+            return []
+        return await self._run(task, as_files([image]), {**params, "regions": boxes}, result_type or Result, len(boxes))
+
+    @overload
     async def submit(
         self, task: Literal["detect"], items: Sequence[FileInput], /, *, result_type: None = None, **params: object
     ) -> AsyncJob[DetectResult]: ...
@@ -1376,7 +1511,12 @@ class AsyncClient(_BaseClient):
         return results
 
     async def _run[ResultT: Result](
-        self, task: str, inputs: Sequence[object], params: Mapping[str, object], result_type: type[ResultT]
+        self,
+        task: str,
+        inputs: Sequence[object],
+        params: Mapping[str, object],
+        result_type: type[ResultT],
+        expected: int | None = None,
     ) -> list[ResultT]:
         """Send inputs and read their results.
 
@@ -1390,11 +1530,13 @@ class AsyncClient(_BaseClient):
             Parameters of the model.
         result_type : type[ResultT]
             Class of each result.
+        expected : int | None
+            Number of results, if it is not that of the inputs.
 
         Returns
         -------
         list[ResultT]
-            One result for each input, in order.
+            The results, in order.
         """
         if any(isinstance(item, PathLike) for item in inputs):
             # Reading files from a disk would stall the event loop.
@@ -1403,7 +1545,7 @@ class AsyncClient(_BaseClient):
             # The switch to a thread costs more than encoding a row.
             payload = build_payload(inputs, params)
         content = await self._request("POST", f"/v1/{quote(task, safe='')}", payload)
-        return parse_results(content, task, len(inputs), result_type)
+        return parse_results(content, task, expected or len(inputs), result_type)
 
     async def _request(
         self, method: str, path: str, payload: Payload | None = None, *, is_repeatable: bool = True

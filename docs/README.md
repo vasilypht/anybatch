@@ -14,6 +14,7 @@ one model and batches the requests that are in flight. These pages are easier to
 | [Serve a PyTorch model](serve-pytorch.md) | serve a network of your own with batching |
 | [Presets](presets.md) | serve YOLO, EasyOCR, PaddleOCR, timm, sentence-transformers, scikit-learn, or ONNX models without writing code |
 | [Writing a model](writing-models.md) | serve a model of your own |
+| [Pipelines of several models](pipelines.md) | connect models on several servers, such as YOLO and OCR |
 | [HTTP API](http-api.md) | look up requests, responses, and errors |
 | [Background jobs](background-jobs.md) | process many inputs without waiting for the answer |
 | [Running in production](production.md) | look up options, and set up API keys, logs, metrics, tracing, and scaling |

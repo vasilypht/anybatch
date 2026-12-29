@@ -8,6 +8,7 @@ Start at the simplest level that fits. The next one adds to it and changes nothi
 | [One stage](#one-stage) | `load` and a batched `forward` | classifiers, scikit-learn, embeddings |
 | [Request parameters](#request-parameters) | a `Params` class and `run` | a threshold for each request |
 | [Several stages](#several-stages) | more `@ab.batched` methods | OCR, detect-then-classify |
+| [Models on other servers](#models-on-other-servers) | `ab.remote` in `__init__` | YOLO and OCR that scale separately |
 
 anybatch does not care what runs inside a method: PyTorch, ONNX Runtime, scikit-learn, or plain Python.
 The examples here are toys that run anywhere; [Serve a PyTorch model](serve-pytorch.md) has a real network.
@@ -206,6 +207,12 @@ commented version of it.
 `key` decides which items may share a batch. Use it when a batch must have one shape,
 `key=lambda image: image.shape`, or to keep items of similar size together. It runs for every item, so
 keep it cheap.
+
+## Models on other servers
+
+A model can also call models that run on other anybatch servers, so that each can be scaled separately.
+Create them in `__init__`, `self.read = ab.remote.ocr(ocr)`, and call them in `run`,
+`await self.read(photo)`: see [Pipelines of several models](pipelines.md).
 
 ## Results
 
